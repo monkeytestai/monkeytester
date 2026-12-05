@@ -39,6 +39,10 @@ const DETAILS: Record<Exclude<AuthOutcome, 'authenticated'>, { reason: OutcomeRe
     reason: 'auth_egress_proxy_required',
     detail: 'Our test couldn\'t complete the run because hosted sign-in has no egress proxy. Nothing was opened. Set egressProxy or MTAI_EGRESS_PROXY. This is not a verified run.',
   },
+  credential_leak: {
+    reason: 'auth_credential_leak',
+    detail: 'Our test couldn\'t complete the run because a request to another origin included a credential. That request was blocked. This is not a verified run.',
+  },
 };
 
 export function authStatus(outcome: AuthOutcome): AuthStatus {
@@ -52,6 +56,7 @@ export function authStatus(outcome: AuthOutcome): AuthStatus {
     case 'credentials_rejected': return 'credentials_rejected';
     case 'storage_unsafe': return 'storage_unsafe';
     case 'egress_proxy_required': return 'egress_proxy_required';
+    case 'credential_leak': return 'credential_leak';
   }
 }
 
@@ -96,6 +101,9 @@ export function publicMetadata(input: {
   sessionReused?: boolean;
   expiresAt?: string;
   detail?: string;
+  thirdPartyOrigins?: string[];
+  thirdPartyRequestCount?: number;
+  thirdPartyDeniedCount?: number;
 }): AuthPublicMetadata {
   const fallback = input.outcome === 'authenticated'
     ? 'Signed in for this process only. The session was not uploaded. Reports can contain private application data and are not scrubbed of that data. Screenshots and video are off. The hosted product does not hold this session.'
@@ -117,6 +125,9 @@ export function publicMetadata(input: {
     hostedProduct: false,
     interaction: 'read-mostly',
     detail: input.detail || fallback,
+    ...(input.thirdPartyOrigins && input.thirdPartyOrigins.length > 0 ? { thirdPartyOrigins: input.thirdPartyOrigins } : {}),
+    ...(input.thirdPartyRequestCount ? { thirdPartyRequestCount: input.thirdPartyRequestCount } : {}),
+    ...(input.thirdPartyDeniedCount ? { thirdPartyDeniedCount: input.thirdPartyDeniedCount } : {}),
   };
 }
 

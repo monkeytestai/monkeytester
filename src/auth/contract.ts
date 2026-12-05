@@ -20,7 +20,8 @@ export type AuthOutcome =
   | 'not_authorized'
   | 'target_rejected'
   | 'storage_unsafe'
-  | 'egress_proxy_required';
+  | 'egress_proxy_required'
+  | 'credential_leak';
 
 /**
  * Coarse status a host can switch on.
@@ -34,7 +35,8 @@ export type AuthStatus =
   | 'auth_required'
   | 'credentials_rejected'
   | 'storage_unsafe'
-  | 'egress_proxy_required';
+  | 'egress_proxy_required'
+  | 'credential_leak';
 
 export type AuthCustody = 'customer-local' | 'in-memory';
 
@@ -64,6 +66,16 @@ export interface AuthPublicMetadata {
   hostedProduct: false;
   interaction: 'read-mostly';
   detail: string;
+  /**
+   * Origins of credential-free subresources loaded during sign-in.
+   * Origins only, never a URL or query string. Omitted when none loaded.
+   * Additive.
+   */
+  thirdPartyOrigins?: string[];
+  /** How many of those subresource requests were allowed. Additive. */
+  thirdPartyRequestCount?: number;
+  /** How many third-party subresources were aborted without failing sign-in. Additive. */
+  thirdPartyDeniedCount?: number;
 }
 
 export interface AuthCookie {
@@ -159,6 +171,12 @@ export const AUTH_PROVIDER_ABI = Object.freeze({
    * `explicit-required` so existing readers keep that value.
    */
   hostedProxyOptOut: 'explicit' as const,
+  /**
+   * Sign-in may load credential-free third-party scripts, styles, images,
+   * fonts, media, and GET/HEAD fetch or XHR. Cross-origin navigation,
+   * mutating requests, and credential material stay blocked.
+   */
+  authSubresources: 'third-party-allowed' as const,
   /** `RuntimeAuthProvider.open` may repeat until `close`. That is not `createAuthProvider`. */
   runtimeSession: 'repeatable-until-close' as const,
   hostedProduct: false as const,

@@ -114,6 +114,22 @@ export async function prepareEgress(policy: AuthOriginPolicy): Promise<
   };
 }
 
+/**
+ * DNS check for a cross-origin subresource. The target pin does not apply.
+ * Hosted mode allows only public addresses. Local mode allows only loopback.
+ */
+export async function subresourceAddressAllowed(url: URL, pin: EgressPin): Promise<boolean> {
+  if (url.protocol === 'about:' || url.protocol === 'data:' || url.protocol === 'blob:') return true;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  let addresses: string[];
+  try { addresses = await lookupHost(host); }
+  catch { return false; }
+  if (addresses.length === 0) return false;
+  if (pin.mode === 'local-loopback') return addresses.every(address => isLoopbackAddress(address));
+  return addresses.every(address => !addressIsNonPublic(address));
+}
+
 export async function connectionAllowed(url: URL, policy: AuthOriginPolicy, pin: EgressPin): Promise<boolean> {
   if (url.protocol === 'about:' || url.protocol === 'data:' || url.protocol === 'blob:') return true;
   if (!originAllowed(url, policy)) return false;

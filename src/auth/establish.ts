@@ -13,7 +13,7 @@ import type {
 import { blockUnroutableEgress } from './browser.js';
 import { launchFencedBrowser } from './egress.js';
 import { loginProved } from './proof.js';
-import { installLoginFence, type FenceState } from './fence.js';
+import { emptyFenceState, installLoginFence, type FenceState } from './fence.js';
 import { acceptSessionMaterial, assertSessionBound, originAllowed, policyFrom } from './origins.js';
 import { assertPublicSafe, redactError, storageContainsSecret } from './redact.js';
 import { publicMetadata } from './report.js';
@@ -93,7 +93,7 @@ export async function establishFormAuth(input: {
       return failure('form', 'target_rejected', policy, true, 'Sign-in could not pin the target. Nothing was typed.');
     }
     let context: BrowserContext | undefined;
-    const fence: FenceState = { originRejected: false };
+    const fence: FenceState = emptyFenceState();
     const onAbort = () => {
       void context?.close().catch(() => {});
       void browser.close().catch(() => {});
@@ -119,7 +119,8 @@ export async function establishFormAuth(input: {
         if (navigationRejected(err, fence, await onPolicy(page, policy))) return failure('form', 'origin_rejected', policy, false);
         throw redactError(err, secrets);
       }
-      if (fence.originRejected || !(await onPolicy(page, policy))) return failure('form', 'origin_rejected', policy, false);
+      if (fence.credentialLeak) return failure('form', 'credential_leak', policy, false, undefined, 'customer-local', fence);
+      if (fence.originRejected || !(await onPolicy(page, policy))) return failure('form', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
       const before = await classifyPage(page, policy, 'before');
       if (before === 'off') return failure('form', 'origin_rejected', policy, false);
       if (before === 'mfa' || before === 'sso') return failure('form', 'mfa_required', policy, false);
@@ -130,15 +131,18 @@ export async function establishFormAuth(input: {
         return failure('form', 'origin_rejected', policy, false, 'Our test couldn\'t complete the run because the sign-in form posts off the authorized origin. The password was not typed. This is not a verified run.');
       }
       try {
-        await fillLogin(page, taken.username, taken.password, timeout);
+        await fillLogin(page, policy, taken.username, taken.password, timeout);
       } catch (err) {
         if (input.signal?.aborted) return failure('form', 'not_authorized', policy, false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
-        if (navigationRejected(err, fence, true)) return failure('form', 'origin_rejected', policy, false);
+        if (fence.credentialLeak) return failure('form', 'credential_leak', policy, false, undefined, 'customer-local', fence);
+        if (navigationRejected(err, fence, true)) return failure('form', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
         throw redactError(err, secrets);
       }
-      if (fence.originRejected) return failure('form', 'origin_rejected', policy, false);
+      if (fence.credentialLeak) return failure('form', 'credential_leak', policy, false, undefined, 'customer-local', fence);
+      if (fence.originRejected) return failure('form', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
       const after = await classifyPage(page, policy, 'after');
-      if (fence.originRejected || after === 'off') return failure('form', 'origin_rejected', policy, false);
+      if (fence.credentialLeak) return failure('form', 'credential_leak', policy, false, undefined, 'customer-local', fence);
+      if (fence.originRejected || after === 'off') return failure('form', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
       if (after === 'mfa') return failure('form', 'mfa_required', policy, false);
       if (after === 'login') return failure('form', 'credentials_rejected', policy, false);
       const state = await snapshot(context);
@@ -153,13 +157,13 @@ export async function establishFormAuth(input: {
         return failure('form', 'credentials_rejected', policy, false, `Our test couldn't complete the run. ${material.detail} This is not a verified run.`);
       }
       if (!(await loginProved(page, policy, input.postLoginUrl, input.postLoginSelector))) {
-        return failure('form', 'credentials_rejected', policy, false, 'Our test couldn\'t complete the run because the target did not show the configured post-login URL or selector. The session was not kept. This is not a verified run.');
+        return failure('form', 'credentials_rejected', policy, false, 'Our test couldn\'t complete the run because the target did not show the configured post-login URL or selector. The session was not kept. This is not a verified run.', 'customer-local', fence);
       }
-      if (storageContainsSecret(state, secrets)) return failure('form', 'storage_unsafe', policy, false);
+      if (storageContainsSecret(state, secrets)) return failure('form', 'storage_unsafe', policy, false, undefined, 'customer-local', fence);
       const bound = assertSessionBound(state, policy);
-      if (!bound.ok) return failure('form', 'origin_rejected', policy, false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`);
+      if (!bound.ok) return failure('form', 'origin_rejected', policy, false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`, 'customer-local', fence);
       rememberSecrets(state, [...secrets, ...secretValues(state)]);
-      return success('form', policy, state, input.custody ?? 'customer-local', false, input.expiresAt);
+      return success('form', policy, state, input.custody ?? 'customer-local', false, input.expiresAt, fence);
     } finally {
       input.signal?.removeEventListener('abort', onAbort);
       input.provider.release();
@@ -208,7 +212,7 @@ export async function establishManualAuth(input: {
       return failure('manual', 'target_rejected', policy, true, 'Sign-in could not pin the target. Nothing was typed.');
     }
     let context: BrowserContext | undefined;
-    const fence: FenceState = { originRejected: false };
+    const fence: FenceState = emptyFenceState();
     try {
       context = await browser.newContext({
         viewport: { width: 1280, height: 800 },
@@ -222,13 +226,16 @@ export async function establishManualAuth(input: {
       try {
         await page.goto(input.targetUrl, { waitUntil: 'domcontentloaded', timeout });
       } catch (err) {
-        if (navigationRejected(err, fence, await onPolicy(page, policy))) return failure('manual', 'origin_rejected', policy, false);
+        if (fence.credentialLeak) return failure('manual', 'credential_leak', policy, false, undefined, 'customer-local', fence);
+        if (navigationRejected(err, fence, await onPolicy(page, policy))) return failure('manual', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
         throw redactError(err, []);
       }
-      if (fence.originRejected) return failure('manual', 'origin_rejected', policy, false);
+      if (fence.credentialLeak) return failure('manual', 'credential_leak', policy, false, undefined, 'customer-local', fence);
+      if (fence.originRejected) return failure('manual', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
       await input.settle!(page);
       await page.waitForLoadState('domcontentloaded', { timeout }).catch(() => {});
-      if (fence.originRejected) return failure('manual', 'origin_rejected', policy, false);
+      if (fence.credentialLeak) return failure('manual', 'credential_leak', policy, false, undefined, 'customer-local', fence);
+      if (fence.originRejected) return failure('manual', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
       const after = await classifyPage(page, policy, 'after');
       if (after === 'off') return failure('manual', 'origin_rejected', policy, false);
       if (after === 'mfa' || after === 'login') {
@@ -245,7 +252,7 @@ export async function establishManualAuth(input: {
       const bound = assertSessionBound(state, policy);
       if (!bound.ok) return failure('manual', 'origin_rejected', policy, false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`);
       rememberSecrets(state, secretValues(state));
-      return success('manual', policy, state, 'customer-local');
+      return success('manual', policy, state, 'customer-local', false, undefined, fence);
     } finally {
       await context?.close().catch(() => {});
       await browser.close().catch(() => {});
@@ -274,6 +281,15 @@ export async function establishWithRuntimeProvider(
   return success('session', policyResult.policy, opened.storageState, 'in-memory', true);
 }
 
+function ledgerInput(ledger?: FenceState) {
+  if (!ledger || (ledger.thirdPartyRequestCount === 0 && ledger.thirdPartyDeniedCount === 0)) return {};
+  return {
+    ...(ledger.thirdPartyOrigins.length ? { thirdPartyOrigins: [...ledger.thirdPartyOrigins] } : {}),
+    thirdPartyRequestCount: ledger.thirdPartyRequestCount,
+    thirdPartyDeniedCount: ledger.thirdPartyDeniedCount,
+  };
+}
+
 function success(
   mode: AuthPublicMetadata['mode'],
   policy: AuthOriginPolicy,
@@ -281,6 +297,7 @@ function success(
   custody: AuthPublicMetadata['custody'],
   sessionReused = false,
   expiresAt?: string,
+  ledger?: FenceState,
 ): AuthSuccess {
   const metadata = publicMetadata({
     mode,
@@ -289,6 +306,7 @@ function success(
     custody,
     sessionReused,
     ...(expiresAt ? { expiresAt } : {}),
+    ...ledgerInput(ledger),
   });
   assertPublicSafe(metadata, secretValues(storageState));
   return {
@@ -308,42 +326,65 @@ function failure(
   setup: boolean,
   detail?: string,
   custody: AuthPublicMetadata['custody'] = 'customer-local',
+  ledger?: FenceState,
 ): AuthFailure {
-  return { ok: false, setup, metadata: publicMetadata({ mode, outcome, policy, custody, detail }) };
+  return { ok: false, setup, metadata: publicMetadata({ mode, outcome, policy, custody, detail, ...ledgerInput(ledger) }) };
 }
 
-async function fillLogin(page: Page, username: string, password: string, timeout: number): Promise<void> {
-  const user = page.locator('input[type="email"], input[autocomplete="username"], input[name="email" i], input[name="username" i], input[type="text"]').first();
-  const pass = page.locator('input[type="password"]').first();
-  await user.fill(username, { timeout });
-  await pass.fill(password, { timeout });
-  const submit = page.locator('button[type="submit"], input[type="submit"]').first();
-  if (await submit.count()) {
-    await Promise.all([
-      page.waitForLoadState('domcontentloaded', { timeout }).catch(() => {}),
-      submit.click({ timeout }),
-    ]);
-  } else {
-    await pass.press('Enter');
+function frameOnPolicy(frame: { url(): string }, policy: AuthOriginPolicy): boolean {
+  try { return originAllowed(new URL(frame.url()), policy); }
+  catch { return false; }
+}
+
+async function fillLogin(page: Page, policy: AuthOriginPolicy, username: string, password: string, timeout: number): Promise<void> {
+  for (const frame of page.frames()) {
+    if (!frameOnPolicy(frame, policy)) continue;
+    const pass = frame.locator('input[type="password"]').first();
+    if (!(await pass.count())) continue;
+    const user = frame.locator('input[type="email"], input[autocomplete="username"], input[name="email" i], input[name="username" i], input[type="text"]').first();
+    if (await user.count()) await user.fill(username, { timeout });
+    await pass.fill(password, { timeout });
+    const submit = frame.locator('button[type="submit"], input[type="submit"]').first();
+    if (await submit.count()) {
+      await Promise.all([
+        page.waitForLoadState('domcontentloaded', { timeout }).catch(() => {}),
+        submit.click({ timeout }),
+      ]);
+    } else {
+      await pass.press('Enter');
+    }
+    await page.waitForLoadState('domcontentloaded', { timeout }).catch(() => {});
+    return;
   }
-  await page.waitForLoadState('domcontentloaded', { timeout }).catch(() => {});
+  throw new Error('No password field on an authorized origin.');
 }
 
 async function formPostsToPolicy(page: Page, policy: AuthOriginPolicy): Promise<boolean> {
-  const form = page.locator('form').filter({ has: page.locator('input[type="password"]') }).first();
-  if (!(await form.count())) return true;
-  const action = await form.getAttribute('action');
-  if (!action || action === '#') return true;
-  try { return originAllowed(new URL(action, page.url()), policy); }
-  catch { return false; }
+  for (const frame of page.frames()) {
+    if (!frameOnPolicy(frame, policy)) continue;
+    const form = frame.locator('form').filter({ has: frame.locator('input[type="password"]') }).first();
+    if (!(await form.count())) continue;
+    const action = await form.getAttribute('action');
+    if (!action || action === '#') return true;
+    try { return originAllowed(new URL(action, frame.url()), policy); }
+    catch { return false; }
+  }
+  return true;
 }
 
 async function classifyPage(page: Page, policy: AuthOriginPolicy, phase: 'before' | 'after'): Promise<'off' | 'mfa' | 'sso' | 'login' | 'in'> {
   if (!(await onPolicy(page, policy))) return 'off';
-  const otp = await page.locator('input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="totp" i], input[name*="mfa" i]').count();
-  const text = await page.locator('body').innerText().catch(() => '');
+  let otp = 0;
+  let passwords = 0;
+  let text = '';
+  for (const frame of page.frames()) {
+    if (!frameOnPolicy(frame, policy)) continue;
+    otp += await frame.locator('input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="totp" i], input[name*="mfa" i]').count();
+    passwords += await frame.locator('input[type="password"]').count();
+    text += `\n${await frame.locator('body').innerText().catch(() => '')}`;
+  }
   if (otp > 0 || /\b(verification code|authenticator app|two-factor|2-step verification|one-time code|enter the code)\b/i.test(text)) return 'mfa';
-  if (await page.locator('input[type="password"]').count()) return 'login';
+  if (passwords > 0) return 'login';
   if (phase === 'before' && /\b(continue with|sign in with|log in with|single sign-on|\bsso\b)\b/i.test(text)) return 'sso';
   return 'in';
 }
