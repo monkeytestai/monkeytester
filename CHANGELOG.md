@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Sign-in allows credential-free third-party scripts, styles, images, fonts, media, and GET/HEAD fetch or XHR, including when a hosted egress proxy is set. Cross-origin top-level navigation and POST/PUT/PATCH stay blocked. A cross-origin POST, PUT, or PATCH that carries a username, password, OTP, or canary fails the run as `credential_leak`. A GET or HEAD that carries one is aborted and counted, and does not by itself fail the run. Allowed origins are recorded as `thirdPartyOrigins` with `thirdPartyRequestCount` and `thirdPartyDeniedCount`, never a full URL. `AUTH_PROVIDER_ABI.authSubresources` is `third-party-allowed`. The contract string is unchanged.
+
 ## [0.7.2-beta.5] — 2026-11-17
 
 ### Fixed

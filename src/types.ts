@@ -594,6 +594,7 @@ export type OutcomeReason =
   | 'auth_target_rejected'
   | 'auth_storage_unsafe'
   | 'auth_egress_proxy_required'
+  | 'auth_credential_leak'
   /**
    * The caller aborted the run. The browser was closed. Not a verified run.
    * Additive. `outcome` stays `could_not_test`.
