@@ -160,6 +160,7 @@ const REASON_PRIORITY: OutcomeReason[] = [
   'auth_storage_unsafe',
   'auth_egress_proxy_required',
   'auth_credential_leak',
+  'auth_fields_not_found',
   'site_unreachable',
   'invalid_url',
   'blocked_by_bot_protection',

@@ -3,7 +3,7 @@
  * That is not a verified run and it does not say the site has no bugs.
  */
 
-import type { AuthOutcome, AuthPublicMetadata, AuthStatus } from './contract.js';
+import type { AuthOutcome, AuthPublicMetadata, AuthRejectContext, AuthRejectReason, AuthStatus } from './contract.js';
 import type { OutcomeReason, RunOutcome, RunResult } from '../types.js';
 
 const DETAILS: Record<Exclude<AuthOutcome, 'authenticated'>, { reason: OutcomeReason; detail: string }> = {
@@ -22,6 +22,10 @@ const DETAILS: Record<Exclude<AuthOutcome, 'authenticated'>, { reason: OutcomeRe
   credentials_rejected: {
     reason: 'auth_rejected',
     detail: 'Our test couldn\'t complete the run because the sign-in form did not accept the supplied credentials. The password was not saved. This is not a verified run.',
+  },
+  fields_not_found: {
+    reason: 'auth_fields_not_found',
+    detail: 'Our test couldn\'t complete the run because the sign-in fields could not be identified or filled, so that scenario was skipped. Nothing was submitted. This is not a rejected login and not a verified run.',
   },
   not_authorized: {
     reason: 'auth_not_authorized',
@@ -54,6 +58,7 @@ export function authStatus(outcome: AuthOutcome): AuthStatus {
     case 'expired': return 'expired';
     case 'not_authorized': return 'auth_required';
     case 'credentials_rejected': return 'credentials_rejected';
+    case 'fields_not_found': return 'fields_not_found';
     case 'storage_unsafe': return 'storage_unsafe';
     case 'egress_proxy_required': return 'egress_proxy_required';
     case 'credential_leak': return 'credential_leak';
@@ -104,6 +109,8 @@ export function publicMetadata(input: {
   thirdPartyOrigins?: string[];
   thirdPartyRequestCount?: number;
   thirdPartyDeniedCount?: number;
+  rejectReason?: AuthRejectReason;
+  rejectContext?: AuthRejectContext;
 }): AuthPublicMetadata {
   const fallback = input.outcome === 'authenticated'
     ? 'Signed in for this process only. The session was not uploaded. Reports can contain private application data and are not scrubbed of that data. Screenshots and video are off. The hosted product does not hold this session.'
@@ -128,6 +135,8 @@ export function publicMetadata(input: {
     ...(input.thirdPartyOrigins && input.thirdPartyOrigins.length > 0 ? { thirdPartyOrigins: input.thirdPartyOrigins } : {}),
     ...(input.thirdPartyRequestCount ? { thirdPartyRequestCount: input.thirdPartyRequestCount } : {}),
     ...(input.thirdPartyDeniedCount ? { thirdPartyDeniedCount: input.thirdPartyDeniedCount } : {}),
+    ...(input.rejectReason ? { rejectReason: input.rejectReason } : {}),
+    ...(input.rejectContext ? { rejectContext: input.rejectContext } : {}),
   };
 }
 

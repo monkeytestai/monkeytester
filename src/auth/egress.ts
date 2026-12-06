@@ -15,6 +15,7 @@ import {
   isLoopbackAddress,
   isLoopbackHost,
   originAllowed,
+  sameSiteUrl,
 } from './origins.js';
 import {
   bypassForPin,
@@ -130,9 +131,16 @@ export async function subresourceAddressAllowed(url: URL, pin: EgressPin): Promi
   return addresses.every(address => !addressIsNonPublic(address));
 }
 
-export async function connectionAllowed(url: URL, policy: AuthOriginPolicy, pin: EgressPin): Promise<boolean> {
+export async function connectionAllowed(
+  url: URL,
+  policy: AuthOriginPolicy,
+  pin: EgressPin,
+  sameSite = false,
+): Promise<boolean> {
   if (url.protocol === 'about:' || url.protocol === 'data:' || url.protocol === 'blob:') return true;
-  if (!originAllowed(url, policy)) return false;
+  const onOrigin = originAllowed(url, policy);
+  const twin = sameSite && !onOrigin && sameSiteUrl(url, policy);
+  if (!onOrigin && !twin) return false;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return false;
   let addresses: string[];
@@ -141,6 +149,7 @@ export async function connectionAllowed(url: URL, policy: AuthOriginPolicy, pin:
   if (addresses.length === 0) return false;
   if (pin.mode === 'local-loopback') return addresses.every(address => isLoopbackAddress(address));
   if (addresses.some(address => addressIsNonPublic(address))) return false;
+  if (twin) return true;
   const allowed = pin.hosts[host];
   if (!allowed || allowed.length === 0) return false;
   return addresses.every(address => allowed.includes(address));

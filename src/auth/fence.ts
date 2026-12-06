@@ -11,7 +11,7 @@ import type { BrowserContext, Page, Route } from 'playwright';
 import type { AuthOriginPolicy } from './contract.js';
 import type { EgressPin } from './egress.js';
 import { connectionAllowed, subresourceAddressAllowed } from './egress.js';
-import { originAllowed } from './origins.js';
+import { originAllowed, sameSiteUrl } from './origins.js';
 import { activeNeedles, registerSecrets } from './secrets.js';
 import { blockSensitiveRequest } from '../runner/sensitive.js';
 
@@ -102,8 +102,10 @@ async function allowRequest(
   policy: AuthOriginPolicy,
   pin: EgressPin,
   onReject?: () => void,
+  sameSite = false,
 ): Promise<boolean> {
-  if (!originAllowed(url, policy) || secretInUrl(url) || !(await connectionAllowed(url, policy, pin))) {
+  const allowed = originAllowed(url, policy) || (sameSite && sameSiteUrl(url, policy));
+  if (!allowed || secretInUrl(url) || !(await connectionAllowed(url, policy, pin, sameSite))) {
     onReject?.();
     return false;
   }
@@ -128,6 +130,7 @@ async function safeFulfill(
   policy: AuthOriginPolicy,
   pin: EgressPin,
   onReject?: () => void,
+  sameSite = false,
 ): Promise<void> {
   let url: URL;
   try { url = new URL(route.request().url()); }
@@ -136,7 +139,7 @@ async function safeFulfill(
     await deny(route);
     return;
   }
-  if (!(await allowRequest(url, policy, pin, onReject))) {
+  if (!(await allowRequest(url, policy, pin, onReject, sameSite))) {
     await deny(route);
     return;
   }
@@ -154,7 +157,7 @@ async function safeFulfill(
     if (location) {
       try { next = new URL(location, url); } catch { next = undefined; }
     }
-    if (!next || !(await allowRequest(next, policy, pin, onReject))) {
+    if (!next || !(await allowRequest(next, policy, pin, onReject, true))) {
       onReject?.();
       await deny(route);
       return;
@@ -220,6 +223,16 @@ async function dispatchAuth(route: Route, policy: AuthOriginPolicy, pin: EgressP
     const page = request.frame()?.page();
     if (page && await blockSensitiveRequest(route, page)) return;
     await safeFulfill(route, policy, pin);
+    return;
+  }
+
+  if (mainDocument && (method === 'GET' || method === 'HEAD') && sameSiteUrl(url, policy)) {
+    if (secretInUrl(url) || !(await connectionAllowed(url, policy, pin, true))) {
+      state.originRejected = true;
+      await deny(route);
+      return;
+    }
+    await safeFulfill(route, policy, pin, undefined, true);
     return;
   }
 

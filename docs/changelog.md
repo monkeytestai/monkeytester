@@ -4,6 +4,7 @@ The full history is [CHANGELOG.md](https://github.com/monkeytestai/monkeytester/
 
 ## Unreleased
 
+- Form sign-in skips the scenario when the username and password fields are not confidently identified or do not accept input (`auth_fields_not_found`). A rejected password stays `auth_rejected`. `rejectReason` adds `field_not_interactable`.
 - Sign-in loads credential-free third-party subresources and records their origins (`thirdPartyOrigins`). A cross-origin POST, PUT, or PATCH that carries a credential is `credential_leak`. A credentialed GET is blocked and does not by itself fail the run.
 - Hosted sign-in can opt out of the egress proxy with `allowHostedAuthWithoutProxy` or `MTAI_ALLOW_HOSTED_AUTH_WITHOUT_PROXY=true`. The default is still fail closed. The opt-in warns once and sets `hostedEgress` to `unproxied-opt-in`.
 

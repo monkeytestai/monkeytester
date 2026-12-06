@@ -17,6 +17,7 @@ export type AuthOutcome =
   | 'expired'
   | 'origin_rejected'
   | 'credentials_rejected'
+  | 'fields_not_found'
   | 'not_authorized'
   | 'target_rejected'
   | 'storage_unsafe'
@@ -34,11 +35,38 @@ export type AuthStatus =
   | 'expired'
   | 'auth_required'
   | 'credentials_rejected'
+  | 'fields_not_found'
   | 'storage_unsafe'
   | 'egress_proxy_required'
   | 'credential_leak';
 
 export type AuthCustody = 'customer-local' | 'in-memory';
+
+/** Why form sign-in stopped. No secret values. Additive. */
+export type AuthRejectReason =
+  | 'username_field_not_found'
+  | 'password_field_not_found'
+  | 'submit_not_found'
+  | 'field_not_interactable'
+  | 'still_on_login_page'
+  | 'post_login_url_mismatch'
+  | 'session_not_detected'
+  | 'error_text_detected';
+
+/** A control the login filler selected. Values are never included. */
+export interface AuthFieldDescriptor {
+  tag: string;
+  type: string;
+  name: string;
+  id: string;
+}
+
+export interface AuthRejectContext {
+  field?: AuthFieldDescriptor;
+  /** Path only. No query string. */
+  path?: string;
+  sessionSignals?: Array<'cookie' | 'localStorage' | 'sessionStorage'>;
+}
 
 export type AuthSecretSource = 'env' | 'stdin' | 'manual' | 'memory';
 
@@ -76,6 +104,10 @@ export interface AuthPublicMetadata {
   thirdPartyRequestCount?: number;
   /** How many third-party subresources were aborted without failing sign-in. Additive. */
   thirdPartyDeniedCount?: number;
+  /** Stable code for a rejected form sign-in. Omitted on success. Additive. */
+  rejectReason?: AuthRejectReason;
+  /** Field descriptor, path, and session signals for that rejection. Additive. */
+  rejectContext?: AuthRejectContext;
 }
 
 export interface AuthCookie {
@@ -92,6 +124,8 @@ export interface AuthCookie {
 export interface AuthStorageOrigin {
   origin: string;
   localStorage: Array<{ name: string; value: string }>;
+  /** Present when the page kept auth state in sessionStorage. Playwright does not restore it on its own. */
+  sessionStorage?: Array<{ name: string; value: string }>;
 }
 
 /** Bearer secret. Memory or a chmod-600 session file only. Never a plan or run. */

@@ -238,6 +238,9 @@ function secretValues(state: AuthStorageState): string[] {
   const values: string[] = [];
   for (const cookie of state.cookies || []) if (cookie.value) values.push(cookie.value);
   for (const origin of state.origins || []) {
+    for (const item of origin.sessionStorage || []) if (item.value) values.push(item.value);
+  }
+  for (const origin of state.origins || []) {
     for (const item of origin.localStorage || []) if (item.value) values.push(item.value);
   }
   return values;

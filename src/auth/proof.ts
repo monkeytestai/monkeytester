@@ -7,7 +7,7 @@
 import type { BrowserContext, Page } from 'playwright';
 import type { AuthOriginPolicy, AuthStorageState } from './contract.js';
 import { launchFencedBrowser } from './egress.js';
-import { originAllowed } from './origins.js';
+import { originAllowed, sameSiteUrl } from './origins.js';
 import { openFencedContext } from './browser.js';
 
 const provedJars = new WeakSet<object>();
@@ -29,14 +29,14 @@ export async function loginProved(
   let pageUrl: URL;
   try { pageUrl = new URL(page.url()); }
   catch { return false; }
-  if (!originAllowed(pageUrl, policy)) return false;
+  if (!sameSiteUrl(pageUrl, policy) && !originAllowed(pageUrl, policy)) return false;
   if (postLoginUrl) {
     let want: URL;
     try { want = new URL(postLoginUrl, policy.targetOrigin); }
     catch { return false; }
-    if (want.origin !== pageUrl.origin) return false;
-    const wanted = want.pathname.replace(/\/$/, '') || '/';
-    const got = pageUrl.pathname.replace(/\/$/, '') || '/';
+    if (!sameSiteUrl(want, policy) && want.origin !== pageUrl.origin) return false;
+    const wanted = want.pathname.replace(/\/+$/, '') || '/';
+    const got = pageUrl.pathname.replace(/\/+$/, '') || '/';
     if (got !== wanted && !got.startsWith(`${wanted}/`)) return false;
   }
   if (postLoginSelector) {
@@ -47,8 +47,12 @@ export async function loginProved(
 }
 
 export async function passwordFieldVisible(page: Page): Promise<boolean> {
-  const count = await page.locator('input[type="password"]').count().catch(() => 0);
-  return count > 0;
+  const fields = page.locator('input[type="password"]');
+  const count = await fields.count().catch(() => 0);
+  for (let i = 0; i < count; i++) {
+    if (await fields.nth(i).isVisible().catch(() => false)) return true;
+  }
+  return false;
 }
 
 export interface SessionWatch {

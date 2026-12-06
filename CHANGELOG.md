@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Form sign-in identifies the username and password inside the same form or container, and it does not submit unless both accept the typed value. A search box or a header field outside that container is ignored. If the fields cannot be identified, or the value does not stick, the scenario is skipped (`could_not_test`, `auth_fields_not_found`) instead of a rejected password. A stored username is ignored by the storage check unless that same value is also the password or another secret. Other secrets, including an OTP, are still flagged. Comparison is trimmed and case-insensitive.
+
+### Added
+- Rejected or skipped form sign-in adds `rejectReason` and `rejectContext` on the auth report. Skip reasons are `username_field_not_found`, `password_field_not_found`, `submit_not_found`, and `field_not_interactable` (`auth_fields_not_found`). After a real submit, `error_text_detected` and `still_on_login_page` stay `auth_rejected`. The context is a field tag, type, name, and id, the path without a query string, and which session signals were present. No typed values.
+
 ## [0.7.2-beta.6] — 2026-12-05
 
 ### Added
