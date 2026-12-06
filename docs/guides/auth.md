@@ -43,6 +43,8 @@ Environment variables are visible to the shell, to CI logs, and to other users w
 
 A later `rerun` or `verify` does not load that session unless you pass `--use-session` again or supply a new password reference. `--session-ttl 12h` is optional. There is no default expiry. `monkeytest auth logout --delete` removes the local file. It does not sign the account out on the website.
 
+Form login types into the password field's own form. It prefers an email or username control and skips a search box. It waits for the next page before deciding the login failed. `www` and the apex host match, and so does a trailing slash. A cookie, `localStorage`, or `sessionStorage` can prove the session. A login link without a visible password field is not a login page. When form sign-in is rejected, `auth.rejectReason` says which check failed and `auth.rejectContext` describes the field and the path. Neither includes the password.
+
 Form login stops when the site asks for a second factor or SSO. Use `auth login` for that. The engine does not store an OTP seed. An expired or rejected sign-in is `could_not_test` with an auth reason. It is not a verified run and it does not mean the site has no bugs.
 
 While a session is bound, screenshots and video are not recorded, and requests that would carry the session or a known secret off the authorized origin are blocked. Dedicated workers, shared workers, and WebRTC are disabled so they cannot open their own sockets. Reports can still contain private application data from the signed-in pages. That data is not scrubbed. `auth.privateDataScrubbed` is `false`. The runner still sends scrubbed signed-in page text to the model provider you configured. That provider is yours.

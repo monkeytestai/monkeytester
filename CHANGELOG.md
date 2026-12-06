@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Form sign-in no longer types the username into a header search box, and it waits for the post-login navigation before deciding the form is still on screen. Reaching the configured post-login URL counts, including a `www` and apex host and a trailing slash. A session in `localStorage` or `sessionStorage` counts as well as a cookie. A login link by itself is not a login page. A stored username is not treated as a password left in browser storage.
+
+### Added
+- Rejected form sign-in adds `rejectReason` and `rejectContext` on the auth report (`username_field_not_found`, `password_field_not_found`, `submit_not_found`, `still_on_login_page`, `post_login_url_mismatch`, `session_not_detected`, `error_text_detected`). The context is a field tag, type, name, and id, the path without a query string, and which session signals were present. No typed values.
+
 ## [0.7.2-beta.6] — 2026-12-05
 
 ### Added

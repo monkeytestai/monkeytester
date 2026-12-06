@@ -67,7 +67,7 @@ export function assertPublicSafe(value: unknown, secrets: string[]): void {
 }
 
 export function storageContainsSecret(
-  state: { cookies?: Array<{ value?: string }>; origins?: Array<{ localStorage?: Array<{ value?: string }> }> },
+  state: { cookies?: Array<{ value?: string }>; origins?: Array<{ localStorage?: Array<{ value?: string }>; sessionStorage?: Array<{ value?: string }> }> },
   secrets: string[],
 ): boolean {
   const needles = secrets.filter(secret => secret.length >= 8);
@@ -76,7 +76,7 @@ export function storageContainsSecret(
     if (needles.some(secret => (cookie.value || '').includes(secret))) return true;
   }
   for (const origin of state.origins || []) {
-    for (const item of origin.localStorage || []) {
+    for (const item of [...(origin.localStorage || []), ...(origin.sessionStorage || [])]) {
       if (needles.some(secret => (item.value || '').includes(secret))) return true;
     }
   }
@@ -84,13 +84,14 @@ export function storageContainsSecret(
 }
 
 export function secretNeedles(
-  state?: { cookies?: Array<{ value?: string }>; origins?: Array<{ localStorage?: Array<{ value?: string }> }> },
+  state?: { cookies?: Array<{ value?: string }>; origins?: Array<{ localStorage?: Array<{ value?: string }>; sessionStorage?: Array<{ value?: string }> }> },
   extra: string[] = [],
 ): string[] {
   const values = [...extra];
   for (const cookie of state?.cookies || []) if (cookie.value) values.push(cookie.value);
   for (const origin of state?.origins || []) {
     for (const item of origin.localStorage || []) if (item.value) values.push(item.value);
+    for (const item of origin.sessionStorage || []) if (item.value) values.push(item.value);
   }
   return [...new Set(values.filter(value => value.length >= 8))];
 }

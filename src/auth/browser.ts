@@ -52,7 +52,15 @@ export function authContextExtras(opts: {
   }
   const bound = assertSessionBound(opts.storageState, opts.authOrigin);
   if (!bound.ok) throw new Error(bound.detail);
-  return { storageState: opts.storageState };
+  return {
+    storageState: {
+      cookies: opts.storageState.cookies,
+      origins: opts.storageState.origins.map(origin => ({
+        origin: origin.origin,
+        localStorage: origin.localStorage,
+      })),
+    },
+  };
 }
 
 export async function openFencedContext(browser: Browser, opts: FencedContextOptions): Promise<BrowserContext> {
@@ -81,6 +89,19 @@ export async function openFencedContext(browser: Browser, opts: FencedContextOpt
   });
   if (opts.storageState && opts.authOrigin && pin) {
     await blockUnroutableEgress(context);
+    const sessionRows = opts.storageState.origins
+      .filter(origin => origin.sessionStorage && origin.sessionStorage.length > 0)
+      .map(origin => ({ origin: origin.origin, items: origin.sessionStorage }));
+    if (sessionRows.length) {
+      await context.addInitScript({
+        content: `(() => {
+          const rows = ${JSON.stringify(sessionRows)};
+          const row = rows.find(entry => entry.origin === location.origin);
+          if (!row) return;
+          for (const item of row.items) sessionStorage.setItem(item.name, item.value);
+        })();`,
+      });
+    }
     const needles = [...secretNeedles(opts.storageState), ...attachedSecrets(opts.storageState)];
     context.on('page', page => rememberPageSecrets(page, needles, true));
     await installSessionFence(context, opts.authOrigin, pin);

@@ -263,6 +263,25 @@ export function originAllowed(url: URL, policy: AuthOriginPolicy): boolean {
   return url.origin === policy.targetOrigin || policy.idpOrigins.includes(url.origin);
 }
 
+/** `www.example.com` and `example.com` only. Other subdomains stay distinct. */
+export function siteHostKey(hostname: string): string {
+  return hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
+}
+
+/**
+ * The target origin, an allowed IdP, or the www/apex twin of the target.
+ * Same protocol and port. `shop.example.com` does not match `example.com`.
+ */
+export function sameSiteUrl(url: URL, policy: AuthOriginPolicy): boolean {
+  if (originAllowed(url, policy)) return true;
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  let target: URL;
+  try { target = new URL(policy.targetOrigin); }
+  catch { return false; }
+  if (url.protocol !== target.protocol || url.port !== target.port) return false;
+  return siteHostKey(url.hostname) === siteHostKey(target.hostname);
+}
+
 export interface BindingCheck {
   ok: boolean;
   detail: string;
@@ -276,14 +295,16 @@ export function assertSessionBound(state: AuthStorageState, policy: AuthOriginPo
       return { ok: false, detail: 'The session has a parent-domain cookie, which could be sent to another tenant. It was not loaded.' };
     }
     const domain = String(cookie.domain || '').replace(/^\./, '').toLowerCase();
-    if (!domain || !hosts.includes(domain)) {
+    if (!domain || !hostOnPolicy(domain, policy, hosts)) {
       return { ok: false, detail: 'The session has a cookie for a host outside the authorized origin. It was not loaded.' };
     }
   }
   for (const entry of state.origins || []) {
     let origin = '';
     try { origin = new URL(entry.origin).origin; } catch { origin = ''; }
-    if (!origin || (origin !== policy.targetOrigin && !policy.idpOrigins.includes(origin))) {
+    let parsed: URL | undefined;
+    try { parsed = new URL(entry.origin); } catch { parsed = undefined; }
+    if (!origin || !parsed || !sameSiteUrl(parsed, policy)) {
       return { ok: false, detail: 'The session has web storage for an origin that was not authorized. It was not loaded.' };
     }
   }
@@ -292,12 +313,30 @@ export function assertSessionBound(state: AuthStorageState, policy: AuthOriginPo
 
 const COOKIE_FIELDS = ['name', 'value', 'domain', 'path', 'expires', 'httpOnly', 'secure', 'sameSite'] as const;
 const STATE_FIELDS = new Set(['cookies', 'origins']);
-const ORIGIN_FIELDS = new Set(['origin', 'localStorage']);
+const ORIGIN_FIELDS = new Set(['origin', 'localStorage', 'sessionStorage']);
 const STORE_FIELDS = new Set(['name', 'value']);
 const SAME_SITE = new Set(['Strict', 'Lax', 'None']);
 
 function csrfName(name: string): boolean {
   return /csrf|xsrf/i.test(name);
+}
+
+function hostOnPolicy(domain: string, policy: AuthOriginPolicy, hosts: string[]): boolean {
+  if (hosts.includes(domain)) return true;
+  let target: URL;
+  try { target = new URL(policy.targetOrigin); }
+  catch { return false; }
+  return siteHostKey(domain) === siteHostKey(target.hostname);
+}
+
+function storageItemsOk(items: Array<{ name: string; value: string }>): boolean {
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || !exactKeys(item, STORE_FIELDS)) return false;
+    if (typeof item.name !== 'string' || typeof item.value !== 'string' || !item.name || item.name.length > 256 || item.value.length > 8192) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function exactKeys(value: object, allowed: ReadonlySet<string>): boolean {
@@ -341,17 +380,18 @@ export function acceptSessionMaterial(state: AuthStorageState): BindingCheck {
     let parsed = '';
     try { parsed = new URL(entry.origin).origin; } catch { parsed = ''; }
     if (!parsed || parsed !== entry.origin) return { ok: false, detail: bad };
-    for (const item of entry.localStorage) {
-      if (!item || typeof item !== 'object' || Array.isArray(item) || !exactKeys(item, STORE_FIELDS)) {
-        return { ok: false, detail: 'The session has an unexpected storage field. It was not loaded.' };
+    if (!storageItemsOk(entry.localStorage)) return { ok: false, detail: 'The session has an unexpected storage field. It was not loaded.' };
+    if (entry.sessionStorage !== undefined) {
+      if (!Array.isArray(entry.sessionStorage) || entry.sessionStorage.length > 200) {
+        return { ok: false, detail: 'The session is too large. It was not loaded.' };
       }
-      if (typeof item.name !== 'string' || typeof item.value !== 'string' || !item.name || item.name.length > 256 || item.value.length > 8192) {
-        return { ok: false, detail: bad };
-      }
+      if (!storageItemsOk(entry.sessionStorage)) return { ok: false, detail: 'The session has an unexpected storage field. It was not loaded.' };
     }
   }
   const usefulCookie = state.cookies.some(cookie => cookie.value && !csrfName(cookie.name));
-  const usefulStore = state.origins.some(origin => origin.localStorage.some(item => item.value && !csrfName(item.name)));
+  const usefulStore = state.origins.some(origin =>
+    origin.localStorage.some(item => item.value && !csrfName(item.name))
+    || (origin.sessionStorage || []).some(item => item.value && !csrfName(item.name)));
   if (!usefulCookie && !usefulStore) {
     return { ok: false, detail: 'The browser did not store an application session. An empty jar or only a CSRF cookie is not signed in.' };
   }
