@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2-beta.7] — 2026-12-06
+
 ### Fixed
 - Form sign-in identifies the username and password inside the same form or container, and it does not submit unless both accept the typed value. A search box or a header field outside that container is ignored. If the fields cannot be identified, or the value does not stick, the scenario is skipped (`could_not_test`, `auth_fields_not_found`) instead of a rejected password. A stored username is ignored by the storage check unless that same value is also the password or another secret. Other secrets, including an OTP, are still flagged. Comparison is trimmed and case-insensitive.
 
