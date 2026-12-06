@@ -17,6 +17,7 @@ export type AuthOutcome =
   | 'expired'
   | 'origin_rejected'
   | 'credentials_rejected'
+  | 'fields_not_found'
   | 'not_authorized'
   | 'target_rejected'
   | 'storage_unsafe'
@@ -34,6 +35,7 @@ export type AuthStatus =
   | 'expired'
   | 'auth_required'
   | 'credentials_rejected'
+  | 'fields_not_found'
   | 'storage_unsafe'
   | 'egress_proxy_required'
   | 'credential_leak';
@@ -45,6 +47,7 @@ export type AuthRejectReason =
   | 'username_field_not_found'
   | 'password_field_not_found'
   | 'submit_not_found'
+  | 'field_not_interactable'
   | 'still_on_login_page'
   | 'post_login_url_mismatch'
   | 'session_not_detected'

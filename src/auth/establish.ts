@@ -16,9 +16,9 @@ import { launchFencedBrowser } from './egress.js';
 import { loginProved, passwordFieldVisible } from './proof.js';
 import { emptyFenceState, installLoginFence, type FenceState } from './fence.js';
 import { acceptSessionMaterial, assertSessionBound, originAllowed, policyFrom, sameSiteUrl } from './origins.js';
-import { assertPublicSafe, redactError, storageContainsSecret } from './redact.js';
+import { assertPublicSafe, credentialStorageNeedles, redactError, storageContainsSecret } from './redact.js';
 import { publicMetadata } from './report.js';
-import { rememberSecrets, withSensitiveSinks } from './secrets.js';
+import { activeNeedles, rememberSecrets, withSensitiveSinks } from './secrets.js';
 
 export interface AuthSuccess {
   ok: true;
@@ -78,6 +78,7 @@ export async function establishFormAuth(input: {
     return failure('form', 'not_authorized', policy, true, 'Sign-in is not treated as success without a post-login URL or selector on the target. Nothing was typed. This is not a verified run.');
   }
   return withSensitiveSinks(secrets, () => withLoginCaptureOff(async () => {
+    const credentialBaseline = [...activeNeedles()];
     const launched = await launchFencedBrowser({
       headless: input.headless !== false,
       policy,
@@ -126,7 +127,7 @@ export async function establishFormAuth(input: {
       if (before === 'off') return failure('form', 'origin_rejected', policy, false);
       if (before === 'mfa' || before === 'sso') return failure('form', 'mfa_required', policy, false);
       if (before !== 'login') {
-        return failure('form', 'credentials_rejected', policy, false, 'Our test couldn\'t complete the run because the authorized page has no password field. Nothing was typed. This is not a verified run.', 'customer-local', undefined, {
+        return failure('form', 'fields_not_found', policy, false, undefined, 'customer-local', undefined, {
           rejectReason: 'password_field_not_found',
           rejectContext: await rejectContext(page),
         });
@@ -138,7 +139,7 @@ export async function establishFormAuth(input: {
       try {
         const filled = await fillLogin(page, policy, taken.username, taken.password, timeout);
         if (!filled.ok) {
-          return failure('form', 'credentials_rejected', policy, false, undefined, 'customer-local', fence, {
+          return failure('form', 'fields_not_found', policy, false, undefined, 'customer-local', fence, {
             rejectReason: filled.reason,
             rejectContext: await rejectContext(page, filled.field),
           });
@@ -185,7 +186,14 @@ export async function establishFormAuth(input: {
           rejectContext: await rejectContext(page, filledField, signals),
         });
       }
-      if (storageContainsSecret(state, [taken.password])) return failure('form', 'storage_unsafe', policy, false, undefined, 'customer-local', fence);
+      if (storageContainsSecret(state, credentialStorageNeedles({
+        secrets,
+        baseline: credentialBaseline,
+        username: taken.username,
+        password: taken.password,
+      }))) {
+        return failure('form', 'storage_unsafe', policy, false, undefined, 'customer-local', fence);
+      }
       const bound = assertSessionBound(state, policy);
       if (!bound.ok) return failure('form', 'origin_rejected', policy, false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`, 'customer-local', fence);
       rememberSecrets(state, [...secrets, ...secretValues(state)]);
@@ -355,8 +363,38 @@ function failure(
   ledger?: FenceState,
   reject?: { rejectReason: AuthRejectReason; rejectContext: AuthRejectContext },
 ): AuthFailure {
-  if (reject) console.debug(`[monkeytester] auth reject ${reject.rejectReason} ${JSON.stringify(reject.rejectContext)}`);
-  return { ok: false, setup, metadata: publicMetadata({ mode, outcome, policy, custody, detail, ...ledgerInput(ledger), ...reject }) };
+  const safeReject = reject
+    ? { rejectReason: reject.rejectReason, rejectContext: scrubRejectContext(reject.rejectContext) }
+    : undefined;
+  if (safeReject) console.debug(formatRejectDebug(safeReject.rejectReason, safeReject.rejectContext));
+  return { ok: false, setup, metadata: publicMetadata({ mode, outcome, policy, custody, detail, ...ledgerInput(ledger), ...safeReject }) };
+}
+
+/** Debug line. Only tag, type, name, id, path, and session signals. No typed values. */
+export function formatRejectDebug(reason: AuthRejectReason, context: AuthRejectContext): string {
+  const safe = scrubRejectContext(context);
+  return `[monkeytester] auth reject ${reason} ${JSON.stringify(safe)}`;
+}
+
+function scrubRejectContext(context: AuthRejectContext): AuthRejectContext {
+  const clean = (value: string) => {
+    const lower = value.toLowerCase();
+    if (activeNeedles().some(secret => secret.trim().length >= 4 && lower.includes(secret.trim().toLowerCase()))) return '';
+    return value;
+  };
+  const path = (context.path || '').split('?')[0]?.split('#')[0] || '';
+  return {
+    ...(context.field ? {
+      field: {
+        tag: clean(context.field.tag),
+        type: clean(context.field.type),
+        name: clean(context.field.name),
+        id: clean(context.field.id),
+      },
+    } : {}),
+    ...(path ? { path } : {}),
+    ...(context.sessionSignals ? { sessionSignals: [...context.sessionSignals] } : {}),
+  };
 }
 
 function frameOnPolicy(frame: { url(): string }, policy: AuthOriginPolicy): boolean {
@@ -365,6 +403,8 @@ function frameOnPolicy(frame: { url(): string }, policy: AuthOriginPolicy): bool
 }
 
 const SEARCH_NAMES = new Set(['q', 's', 'search', 'query']);
+const MIN_USERNAME_SCORE = 40;
+const SCORE_GAP = 15;
 
 interface LoginCandidate {
   index: number;
@@ -374,17 +414,40 @@ interface LoginCandidate {
   id: string;
   autocomplete: string;
   role: string;
+  placeholder: string;
+  ariaLabel: string;
+  label: string;
   inSearch: boolean;
+  inChrome: boolean;
   formIndex: number;
+  container: string;
   visible: boolean;
+  enabled: boolean;
+  top: number;
 }
 
 async function loginCandidates(frame: Frame): Promise<LoginCandidate[]> {
   return frame.locator('input, button').evaluateAll(elements => elements.map((el, index) => {
     const input = el as HTMLInputElement;
-    const form = input.form;
+    const form = input.form ?? el.closest('form');
     const action = form?.getAttribute('action') || '';
     const formRole = form?.getAttribute('role') || '';
+    const formIndex = form ? Array.from(document.forms).indexOf(form as HTMLFormElement) : -1;
+    let container = formIndex >= 0 ? `form:${formIndex}` : '';
+    if (!container) {
+      let node = el.parentElement;
+      let depth = 0;
+      while (node && node !== document.body && depth < 6) {
+        if (node.querySelector('input[type="password"]')) {
+          container = node.id ? `id:${node.id}` : `tag:${node.tagName.toLowerCase()}:${depth}`;
+          break;
+        }
+        node = node.parentElement;
+        depth += 1;
+      }
+    }
+    const labelEl = input.labels && input.labels.length ? input.labels[0] : el.closest('label');
+    const box = el.getBoundingClientRect();
     return {
       index,
       tag: el.tagName.toLowerCase(),
@@ -393,9 +456,16 @@ async function loginCandidates(frame: Frame): Promise<LoginCandidate[]> {
       id: el.id || '',
       autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
       role: el.getAttribute('role') || '',
+      placeholder: el.getAttribute('placeholder') || '',
+      ariaLabel: el.getAttribute('aria-label') || '',
+      label: (labelEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
       inSearch: formRole === 'search' || Boolean(el.closest('[role="search"]')) || /(?:^|\/)search(?:\/|$|\?)/i.test(action),
-      formIndex: form ? Array.from(document.forms).indexOf(form) : -1,
-      visible: !!(input.offsetWidth || input.offsetHeight || input.getClientRects().length),
+      inChrome: Boolean(el.closest('header, nav')),
+      formIndex,
+      container,
+      visible: !!(box.width || box.height),
+      enabled: !input.disabled && !input.readOnly,
+      top: box.top,
     };
   }));
 }
@@ -407,18 +477,40 @@ function searchControl(field: LoginCandidate): boolean {
   return SEARCH_NAMES.has(name) || SEARCH_NAMES.has(id);
 }
 
-function usernameScore(field: LoginCandidate): number {
+function sameContainer(field: LoginCandidate, password: LoginCandidate): boolean {
+  if (field.formIndex >= 0 && field.formIndex === password.formIndex) return true;
+  return Boolean(field.container) && field.container === password.container;
+}
+
+function usernameScore(field: LoginCandidate, password: LoginCandidate, submit?: LoginCandidate): number {
   if (!field.visible || field.tag !== 'input' || searchControl(field)) return -1;
+  if (field.inChrome && !sameContainer(field, password)) return -1;
   if (['hidden', 'password', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'range', 'color'].includes(field.type)) return -1;
+  if (!sameContainer(field, password)) return -1;
   let score = 0;
-  if (field.type === 'email') score += 100;
-  if (field.autocomplete === 'username' || field.autocomplete === 'email') score += 80;
-  if (/(email|user|login)/i.test(field.name) || /(email|user|login)/i.test(field.id)) score += 60;
+  if (field.type === 'email') score += 50;
+  if (field.autocomplete === 'username' || field.autocomplete === 'email') score += 40;
+  const hints = `${field.name} ${field.id} ${field.ariaLabel} ${field.label} ${field.placeholder}`;
+  if (/email/i.test(hints)) score += 30;
+  else if (/user|login/i.test(hints)) score += 25;
+  else if (/phone|tel/i.test(hints) || field.type === 'tel') score += 20;
+  if (field.formIndex >= 0 && field.formIndex === password.formIndex) score += 20;
+  if (Math.abs(field.top - password.top) < 240) score += 10;
+  if (submit && Math.abs(field.top - submit.top) < 280) score += 6;
   return score;
 }
 
 function descriptor(field: LoginCandidate): AuthFieldDescriptor {
   return { tag: field.tag, type: field.type, name: field.name, id: field.id };
+}
+
+async function valueStuck(locator: ReturnType<Frame['locator']>, expected: string, password: boolean): Promise<boolean> {
+  return locator.evaluate((el, args) => {
+    const input = el as HTMLInputElement;
+    if (input.disabled || input.readOnly) return false;
+    if (input.value !== args.expected) return false;
+    return !args.password || input.value.length === args.expected.length;
+  }, { expected, password }).catch(() => false);
 }
 
 async function fillLogin(
@@ -431,34 +523,47 @@ async function fillLogin(
   for (const frame of page.frames()) {
     if (!frameOnPolicy(frame, policy)) continue;
     const fields = await loginCandidates(frame);
-    const passwords = fields.filter(field => field.tag === 'input' && field.type === 'password' && field.visible);
+    const passwords = fields.filter(field => field.tag === 'input' && field.type === 'password' && field.visible && field.enabled);
     if (!passwords.length) continue;
-    let best: { password: LoginCandidate; user: LoginCandidate; score: number } | undefined;
-    for (const pass of passwords) {
-      const users = fields.filter(field => field.formIndex === pass.formIndex && field.formIndex >= 0);
-      for (const user of users) {
-        const score = usernameScore(user);
-        if (score > 0 && (!best || score > best.score)) best = { password: pass, user, score };
-      }
-    }
-    if (!best) {
-      return { ok: false, reason: 'username_field_not_found', field: descriptor(passwords[0]!) };
-    }
-    const chosen = best;
+    if (passwords.length > 1) return { ok: false, reason: 'password_field_not_found', field: descriptor(passwords[0]!) };
+    const pass = passwords[0]!;
     const submits = fields.filter(field =>
-      field.formIndex === chosen.password.formIndex
+      sameContainer(field, pass)
       && field.visible
+      && field.enabled
       && (
         (field.tag === 'button' && (field.type === 'submit' || field.type === ''))
         || (field.tag === 'input' && field.type === 'submit')
       ));
-    if (!submits.length) return { ok: false, reason: 'submit_not_found', field: descriptor(chosen.user) };
+    const submit = submits.sort((a, b) => Math.abs(a.top - pass.top) - Math.abs(b.top - pass.top))[0];
+    const ranked = fields
+      .map(field => ({ field, score: usernameScore(field, pass, submit) }))
+      .filter(item => item.score >= MIN_USERNAME_SCORE)
+      .sort((a, b) => b.score - a.score);
+    if (!ranked.length) return { ok: false, reason: 'username_field_not_found', field: descriptor(pass) };
+    if (ranked.length > 1 && ranked[0]!.score - ranked[1]!.score < SCORE_GAP) {
+      return { ok: false, reason: 'username_field_not_found', field: descriptor(ranked[0]!.field) };
+    }
+    if (!submit) return { ok: false, reason: 'submit_not_found', field: descriptor(ranked[0]!.field) };
+    const chosen = ranked[0]!.field;
+    if (!chosen.enabled || !pass.enabled || !submit.enabled) {
+      return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
+    }
     const controls = frame.locator('input, button');
-    await controls.nth(chosen.user.index).fill(username, { timeout });
-    await controls.nth(chosen.password.index).fill(password, { timeout });
+    const userLoc = controls.nth(chosen.index);
+    const passLoc = controls.nth(pass.index);
+    try {
+      await userLoc.fill(username, { timeout });
+      await passLoc.fill(password, { timeout });
+    } catch {
+      return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
+    }
+    if (!(await valueStuck(userLoc, username, false)) || !(await valueStuck(passLoc, password, true))) {
+      return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
+    }
     const startUrl = page.url();
     const budget = Math.min(timeout, 5_000);
-    await controls.nth(submits[0]!.index).click({ timeout });
+    await controls.nth(submit.index).click({ timeout });
     const started = Date.now();
     let networkIdle = false;
     const idleDone = page.waitForLoadState('networkidle', { timeout: budget }).then(() => { networkIdle = true; }).catch(() => {});
@@ -473,7 +578,7 @@ async function fillLogin(
     }
     await idleDone;
     await page.waitForLoadState('domcontentloaded', { timeout }).catch(() => {});
-    return { ok: true, field: descriptor(chosen.user) };
+    return { ok: true, field: descriptor(chosen) };
   }
   return { ok: false, reason: 'password_field_not_found' };
 }

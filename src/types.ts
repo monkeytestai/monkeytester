@@ -596,6 +596,12 @@ export type OutcomeReason =
   | 'auth_egress_proxy_required'
   | 'auth_credential_leak'
   /**
+   * Sign-in fields were not confidently identified, or they would not take
+   * input, so that scenario was skipped. Not a rejected password.
+   * Additive. `outcome` stays `could_not_test`.
+   */
+  | 'auth_fields_not_found'
+  /**
    * The caller aborted the run. The browser was closed. Not a verified run.
    * Additive. `outcome` stays `could_not_test`.
    */

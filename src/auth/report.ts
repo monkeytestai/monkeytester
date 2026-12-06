@@ -23,6 +23,10 @@ const DETAILS: Record<Exclude<AuthOutcome, 'authenticated'>, { reason: OutcomeRe
     reason: 'auth_rejected',
     detail: 'Our test couldn\'t complete the run because the sign-in form did not accept the supplied credentials. The password was not saved. This is not a verified run.',
   },
+  fields_not_found: {
+    reason: 'auth_fields_not_found',
+    detail: 'Our test couldn\'t complete the run because the sign-in fields could not be identified or filled, so that scenario was skipped. Nothing was submitted. This is not a rejected login and not a verified run.',
+  },
   not_authorized: {
     reason: 'auth_not_authorized',
     detail: 'Our test couldn\'t complete the run because this attempt was not authorized to reuse a sign-in. Pass --use-session or a new --password-env / --password-stdin. This is not a verified run.',
@@ -54,6 +58,7 @@ export function authStatus(outcome: AuthOutcome): AuthStatus {
     case 'expired': return 'expired';
     case 'not_authorized': return 'auth_required';
     case 'credentials_rejected': return 'credentials_rejected';
+    case 'fields_not_found': return 'fields_not_found';
     case 'storage_unsafe': return 'storage_unsafe';
     case 'egress_proxy_required': return 'egress_proxy_required';
     case 'credential_leak': return 'credential_leak';
