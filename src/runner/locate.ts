@@ -92,6 +92,10 @@ export async function locateActionTarget(page: Page, action: ResolvedAction): Pr
     if ('locator' in aria) {
       return retarget(action, aria.locator, 'css', `[aria-label="${cssAttr(text)}" i]`, 'aria-label');
     }
+    const titled = await probe(page.locator(`[title="${cssAttr(text)}" i]`));
+    if ('locator' in titled) {
+      return retarget(action, titled.locator, 'css', `[title="${cssAttr(text)}" i]`, 'title');
+    }
   }
 
   if (strategy !== 'css') {
@@ -271,6 +275,7 @@ async function matchRole(
         .trim()
         .toLowerCase();
     }
+    document.querySelectorAll('[data-monkey-target]').forEach(node => node.removeAttribute('data-monkey-target'));
     const nodes = Array.from(document.querySelectorAll('button, a[href], input[type="submit"], input[type="search"], [role="button"], [role="link"], [role="searchbox"]'));
     const hits = nodes.filter(visible).map(el => {
       const name = nameOf(el);
@@ -291,8 +296,9 @@ async function matchRole(
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'search' ? 'searchbox' : 'button');
     if (el.id) return JSON.stringify({ css: `#${CSS.escape(el.id)}`, role });
-    el.setAttribute('data-monkey-target', '1');
-    return JSON.stringify({ css: '[data-monkey-target="1"]', role });
+    const token = `t${Math.random().toString(36).slice(2, 10)}`;
+    el.setAttribute('data-monkey-target', token);
+    return JSON.stringify({ css: `[data-monkey-target="${token}"]`, role });
   }, text).catch(() => '');
   if (!css) return undefined;
   let parsed: { css?: string; role?: string } = {};
@@ -491,13 +497,22 @@ export async function installPageNameHelper(context: { addInitScript: (script: (
   });
 }
 
-/** Runs in the page. Must not close over Node state. Disabled controls stay visible so a strict oracle can report them. */
+/**
+ * Runs in the page. Must not close over Node state.
+ * A hidden, off-screen, or zero-size control is not a click target.
+ * Disabled controls stay in the snapshot so a strict oracle can report them.
+ */
 function isVisible(el: Element): boolean {
   const html = el as HTMLElement;
   const style = window.getComputedStyle(html);
   const rect = html.getBoundingClientRect();
   if (style.visibility === 'hidden' || style.display === 'none' || html.hidden) return false;
+  if (Number(style.opacity) === 0) return false;
   if (rect.width < 1 || rect.height < 1) return false;
+  if (rect.bottom <= 0 || rect.right <= 0) return false;
+  const width = window.visualViewport?.width ?? window.innerWidth;
+  const height = window.visualViewport?.height ?? window.innerHeight;
+  if (rect.top >= height || rect.left >= width) return false;
   return true;
 }
 
@@ -621,7 +636,7 @@ function snapshotControls(): SnapControl[] {
       inputName: html.name || '',
       preceding: ctx.preceding,
       heading: ctx.heading,
-      text: (txt(el) || el.getAttribute('aria-label') || '').slice(0, 80),
+      text: (el.getAttribute('aria-label') || el.getAttribute('title') || txt(el) || '').slice(0, 80),
       css: cssFor(el),
       visible: visibleInPage(el),
       enabled: !html.disabled && el.getAttribute('aria-disabled') !== 'true',

@@ -141,6 +141,22 @@ export function directActionFromStep(
   skeleton: PageSkeletonForLLM,
   explicitValue?: string,
 ): ResolvedAction | null {
+  const keyed = action.match(/\bpress\s+(Enter|Return|Tab|Escape|Esc|Space)\s+on\s+(?:the\s+)?["“]([^"”]+)["”]\s+field/i);
+  if (keyed) {
+    const key = pressKeyName(keyed[1]);
+    const field = keyed[2].trim();
+    const input = findInput(skeleton.inputs, field);
+    if (!input) return null;
+    const filled = fillActionForInput(input, undefined, `Press ${key} on "${field}".`);
+    return {
+      tool: 'press',
+      locator: filled.locator,
+      target: filled.target,
+      value: key,
+      rationale: `Press ${key} on the "${field}" field.`,
+    };
+  }
+
   const fill = action.match(/\bfill(?:\s+in)?\s+the\s+["“]([^"”]+)["”]\s+field/i);
   if (fill) {
     const field = fill[1].trim();
@@ -189,6 +205,15 @@ export function clickAsksForButton(text: string | undefined, action?: ResolvedAc
   if (nameIsSubmitControl(bareControlName(target))) return true;
   if (wordingAsksForSubmit(text)) return true;
   return wordingAsksForSubmit(action?.rationale);
+}
+
+function pressKeyName(raw: string): string {
+  const key = raw.toLowerCase();
+  if (key === 'return' || key === 'enter') return 'Enter';
+  if (key === 'esc' || key === 'escape') return 'Escape';
+  if (key === 'tab') return 'Tab';
+  if (key === 'space') return 'Space';
+  return raw;
 }
 
 function clickAction(role: 'button' | 'link', label: string): ResolvedAction {
@@ -569,13 +594,29 @@ export async function executeAction(
             acted,
           );
         }
+        const visible = await locator.isVisible().catch(() => false);
+        if (!visible) {
+          return miss(`The match for ${describeTarget(acted)} is not visible, so it was not clicked.`);
+        }
         const blocked = await blockSensitiveClick(page, `${label.text}\n${acted.target || ''}\n${acted.value || ''}`, { ...label, locator });
         if (blocked) return guardSkip(blocked, 'sensitive-submit');
         const prior = submissionPolicy(page)?.blocked;
+        const beforeUrl = safePageUrl(page);
+        const href = await linkHref(locator);
+        const destination = navigationPath(beforeUrl, href);
         await locator.click({ timeout: timeoutMs });
+        const moved = await waitForClickEffect(page, beforeUrl, destination, timeoutMs);
         await settleSPA(page).catch(() => {});
         const guarded = guardAfterNavigation(page, prior);
         if (guarded) return guarded;
+        if (destination && !moved) {
+          return {
+            status: 'skipped',
+            observation: `Clicked ${describeTarget(acted)}, but that visible control did not open ${destination}. The URL stayed ${safePageUrl(page)}.`,
+            error: 'locator-unresolved',
+            resolved: acted,
+          };
+        }
         return done('passed', `Clicked ${describeTarget(acted)}.`, acted);
       }
 
@@ -622,7 +663,10 @@ export async function executeAction(
             resolved: acted,
           };
         }
-        return done('passed', `Typed "${truncate(safeValue, 40)}" into ${describeTarget(acted)}.`, acted);
+        const typed = isPasswordFill(meta, acted)
+          ? 'a secret (redacted)'
+          : `"${truncate(safeValue, 40)}"`;
+        return done('passed', `Typed ${typed} into ${describeTarget(acted)}.`, acted);
       }
 
       case 'goto': {
@@ -895,8 +939,24 @@ export async function skeletonForLLM(page: Page): Promise<PageSkeletonForLLM> {
     const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
       .map(txt).filter(Boolean).slice(0, 12);
 
-    const buttons = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'))
-      .map(b => txt(b) || b.getAttribute('aria-label') || (b as HTMLInputElement).value || '')
+    function isShown(el: Element): boolean {
+      const html = el as HTMLElement;
+      if (html.hidden) return false;
+      const style = window.getComputedStyle(html);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = html.getBoundingClientRect();
+      return rect.width >= 1 && rect.height >= 1;
+    }
+
+    const buttons = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]'))
+      .filter(isShown)
+      .map(b => {
+        const aria = (b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        if (aria) return aria;
+        const title = (b.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+        if (title) return title;
+        return txt(b) || (b as HTMLInputElement).value || '';
+      })
       .filter(Boolean).slice(0, 25);
 
     const links = Array.from(document.querySelectorAll('a[href]'))
@@ -996,6 +1056,73 @@ export async function skeletonForLLM(page: Page): Promise<PageSkeletonForLLM> {
     ...collected,
   }, secretsFor(page));
 
+}
+
+function navigationPath(fromUrl: string, href: string): string {
+  if (!href) return '';
+  let target: URL;
+  let from: URL;
+  try {
+    from = new URL(fromUrl);
+    target = new URL(href, fromUrl);
+  } catch {
+    return '';
+  }
+  if (target.origin !== from.origin) return '';
+  const path = trimPath(target.pathname);
+  if (!path || path === trimPath(from.pathname)) return '';
+  return path;
+}
+
+function trimPath(path: string): string {
+  if (path.length > 1 && path.endsWith('/')) return path.slice(0, -1);
+  return path || '/';
+}
+
+function urlHasPath(url: string, path: string): boolean {
+  try {
+    const current = trimPath(new URL(url).pathname);
+    return current === path || current.startsWith(`${path}/`);
+  } catch {
+    return false;
+  }
+}
+
+async function linkHref(locator: Locator): Promise<string> {
+  return locator.evaluate(el => {
+    const link = el.closest('a[href]') || (el.tagName === 'A' ? el : null);
+    return link ? (link as HTMLAnchorElement).href : '';
+  }).catch(() => '');
+}
+
+/**
+ * A client-side router updates the URL after the click event returns.
+ * A link to another path waits for that path. Any other click waits briefly
+ * for the URL or the visible text to change, then returns.
+ */
+async function waitForClickEffect(page: Page, beforeUrl: string, destination: string, timeoutMs: number): Promise<boolean> {
+  const limit = destination ? Math.min(Math.max(timeoutMs, 1_000), 4_000) : 800;
+  const beforeText = destination
+    ? ''
+    : await page.evaluate(() => (document.body?.innerText || '').slice(0, 500)).catch(() => '');
+  await page.waitForFunction((expect: { beforeUrl: string; beforeText: string; path: string }) => {
+    const path = location.pathname.length > 1 && location.pathname.endsWith('/')
+      ? location.pathname.slice(0, -1)
+      : (location.pathname || '/');
+    if (expect.path && (path === expect.path || path.startsWith(`${expect.path}/`))) return true;
+    if (location.href !== expect.beforeUrl) return true;
+    if (!expect.path && (document.body?.innerText || '').slice(0, 500) !== expect.beforeText) return true;
+    return false;
+  }, { beforeUrl, beforeText, path: destination }, { timeout: limit }).catch(() => {});
+  if (!destination) return true;
+  if (!urlHasPath(safePageUrl(page), destination)) {
+    await page.waitForURL(url => urlHasPath(typeof url === 'string' ? url : url.toString(), destination), {
+      timeout: 1_000,
+      waitUntil: 'commit',
+    }).catch(() => {});
+  }
+  await page.waitForLoadState('domcontentloaded', { timeout: 1_000 }).catch(() => {});
+  return urlHasPath(safePageUrl(page), destination);
 }
 
 export async function settleSPA(page: Page): Promise<void> {

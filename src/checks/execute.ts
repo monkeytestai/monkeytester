@@ -12,7 +12,8 @@ import { join } from 'node:path';
 import type { Browser, Page, Response } from 'playwright';
 import { openFencedContext } from '../auth/browser.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
-import { captureDisabled } from '../auth/redact.js';
+import { captureDisabled, secretsFor } from '../auth/redact.js';
+import { partySourceUrl, reportSignedInConsole, reportSignedInNetwork } from './consoleReport.js';
 import type {
   ConsoleErrorEvidence,
   FlowResult,
@@ -89,15 +90,8 @@ export interface ExecuteChecksOptions {
 
 const buckets = new WeakMap<Page, Collected>();
 
-function stripSignedInUrl(value: string): string {
-  try {
-    const url = new URL(value);
-    url.search = '';
-    url.hash = '';
-    return url.href;
-  } catch {
-    return 'omitted while signed in';
-  }
+function stripSignedInUrl(value: string, secrets: string[]): string {
+  return reportSignedInNetwork(value, undefined, secrets).url;
 }
 
 function bucket(page: Page): Collected {
@@ -108,19 +102,38 @@ function bucket(page: Page): Collected {
     const target = found;
     page.on('console', message => {
       if (message.type() !== 'error') return;
-      const quiet = captureDisabled(page);
+      const sourceUrl = message.location()?.url;
+      if (captureDisabled(page)) {
+        const reported = reportSignedInConsole(message.text(), sourceUrl, secretsFor(page));
+        const party = partySourceUrl(sourceUrl);
+        target.hits.push({
+          kind: 'console',
+          message: reported.message || 'console error',
+          ...(party ? { sourceUrl: party } : {}),
+        });
+        return;
+      }
       target.hits.push({
         kind: 'console',
-        message: quiet ? 'omitted while signed in' : message.text(),
-        ...(quiet ? {} : { sourceUrl: message.location()?.url }),
+        message: message.text(),
+        ...(sourceUrl ? { sourceUrl } : {}),
       });
     });
     page.on('pageerror', error => {
-      const quiet = captureDisabled(page);
-      const sourceUrl = quiet ? undefined : scriptUrlFromError(error);
+      const sourceUrl = scriptUrlFromError(error);
+      if (captureDisabled(page)) {
+        const reported = reportSignedInConsole(error.message, sourceUrl, secretsFor(page));
+        const party = partySourceUrl(sourceUrl);
+        target.hits.push({
+          kind: 'pageerror',
+          message: reported.message || 'page error',
+          ...(party ? { sourceUrl: party } : {}),
+        });
+        return;
+      }
       target.hits.push({
         kind: 'pageerror',
-        message: quiet ? 'omitted while signed in' : error.message,
+        message: error.message,
         ...(sourceUrl ? { sourceUrl } : {}),
       });
     });
@@ -128,18 +141,24 @@ function bucket(page: Page): Collected {
       const status = response.status();
       if (status < 400) return;
       const request = response.request();
+      const quiet = captureDisabled(page);
+      const secrets = secretsFor(page);
       target.requests.push({
-        url: captureDisabled(page) ? stripSignedInUrl(response.url()) : response.url(),
+        url: quiet ? stripSignedInUrl(response.url(), secrets) : response.url(),
         method: request.method(),
         status,
         resourceType: request.resourceType(),
       });
     });
     page.on('requestfailed', request => {
+      const quiet = captureDisabled(page);
+      const reported = quiet
+        ? reportSignedInNetwork(request.url(), request.failure()?.errorText, secretsFor(page))
+        : undefined;
       target.requests.push({
-        url: request.url(),
+        url: reported ? reported.url : request.url(),
         method: request.method(),
-        failureText: request.failure()?.errorText,
+        failureText: reported ? reported.failureText : request.failure()?.errorText,
         resourceType: request.resourceType(),
       });
     });
@@ -371,11 +390,17 @@ async function assessLoadedPage(
   if ((kind === 'axe' || kind === 'meta') && !pageLevelAllowed(context.contentType, url, page.url())) {
     return skipped('This response is not HTML, so this check was not run.');
   }
-  if (kind === 'console') return judgeConsoleStep(collected, url);
+  if (kind === 'console') return judgeConsoleStep(collected, url, page);
   if (kind === 'http') return judgeHttpStep(page, url, collected, linkBudget, status, context.sitemapOnlyUrls);
   if (kind === 'axe') return judgeAxeStep(page);
   if (kind === 'mobile') return judgeMobileStep(page);
   return judgeMetaStep(page);
+}
+
+function auditIgnoredConsole(hit: ConsoleHit, secrets: string[]): string {
+  const reported = reportSignedInConsole(hit.message, hit.sourceUrl, secrets);
+  const where = reported.pathname ? ` (${reported.pathname})` : '';
+  return `${reported.message || hit.message}${where}`;
 }
 
 function pageLevelAllowed(contentType: string | undefined, requestedUrl: string, landedUrl: string): boolean {
@@ -401,10 +426,24 @@ function sitemapOnlyUrls(flows: TestFlow[]): string[] {
   return urls;
 }
 
-function judgeConsoleStep(collected: Collected, url: string): CheckStepOutcome {
+function judgeConsoleStep(collected: Collected, url: string, page: Page): CheckStepOutcome {
   const judged = judgeConsole(collected.hits, url);
+  const quiet = captureDisabled(page);
+  const secrets = secretsFor(page);
+  const show = (hit: ConsoleHit): ConsoleHit => {
+    if (!quiet) return hit;
+    const reported = reportSignedInConsole(hit.message, hit.sourceUrl, secrets);
+    return {
+      ...hit,
+      message: reported.message || hit.message,
+      ...(reported.pathname ? { sourceUrl: reported.pathname } : { sourceUrl: undefined }),
+    };
+  };
+  const thirdParty = judged.thirdParty.map(show);
+  const unattributed = judged.unattributed.map(show);
+  const bugs = judged.bugs.map(show);
   const suggestions = [
-    ...judged.thirdParty.map(hit => note(
+    ...thirdParty.map(hit => note(
       'third-party-error',
       url,
       'Third-party page error',
@@ -412,26 +451,32 @@ function judgeConsoleStep(collected: Collected, url: string): CheckStepOutcome {
         ? `Uncaught error from ${hit.sourceUrl}: ${hit.message}`
         : `Uncaught error: ${hit.message}`,
     )),
-    ...judged.unattributed.map(hit => note(
+    ...unattributed.map(hit => note(
       'unattributed-error',
       url,
       'Unattributed page error',
       `Uncaught error with no script URL: ${hit.message}`,
     )),
+    ...judged.ignoredHits.map(hit => note(
+      'ignored-console',
+      url,
+      'Ignored console message',
+      auditIgnoredConsole(hit, secrets),
+    )),
   ];
-  if (judged.bugs.length === 0) {
+  if (bugs.length === 0) {
     const ignored = judged.ignored ? [`Ignored ${judged.ignored} third-party or automation message${judged.ignored === 1 ? '' : 's'}.`] : [];
     return passed('No first-party console error or uncaught exception on load.', ignored, suggestions);
   }
-  const lines = judged.bugs.slice(0, 4).map(hit =>
+  const lines = bugs.slice(0, 4).map(hit =>
     hit.kind === 'pageerror' ? `Uncaught page error: ${hit.message}` : `Console error: ${hit.message}`,
   );
-  const first = judged.bugs[0];
+  const first = bugs[0];
   const error = first.kind === 'pageerror'
     ? `pageerror: ${first.message}`
     : `console-error: ${first.message}`;
   return failed(lines.join(' '), error, {
-    consoleErrors: consoleEvidence(judged.bugs),
+    consoleErrors: consoleEvidence(bugs),
     ...(suggestions.length ? { suggestions } : {}),
   });
 }

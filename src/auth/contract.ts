@@ -249,5 +249,5 @@ export const MODEL_CREDENTIAL_RULE =
 
 export function signedInPlanRules(signedIn: boolean): string {
   if (!signedIn) return '';
-  return 'A customer session is already signed in. Plan journeys on the crawled pages, including account pages that need this session. Do not ask for, invent, or repeat a password, OTP, cookie, or token. Do not plan logout, password changes, payment, account deletion, or a new sign-up. Do not skip a page only because it needs the session that is already signed in, and do not return an empty flow list when the crawl lists a usable control.';
+  return 'A customer session is already signed in. Plan safe journeys inside the signed-in area, including /account, profile, order history, and settings, when the crawl shows those controls. Do not ask for, invent, or repeat a password, OTP, cookie, or token. Do not plan logout, credential changes, password changes, payment, checkout submits, account deletion, or a new sign-up. Paths such as /logout, /password, /checkout, and /payment are out. The engine drops those by label and by path. Do not skip a page only because it needs the session that is already signed in, and do not return an empty flow list when the crawl lists a usable control.';
 }

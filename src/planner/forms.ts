@@ -9,11 +9,15 @@
  * When that form sits on a help, contact, or support page, this flow is the
  * help exploration. A model flow that only reads such a page is dropped after
  * shop flows, so it survives a full quota.
+ *
+ * A planner flow that already clicks that form's submit label, or names its
+ * action URL, is the journey. The engine does not add a second
+ * "Submit the form on Help" for dedupe to collapse.
  */
 
 import type { SiteMap, SiteMapForm, SiteMapPage, TestFlow } from '../types.js';
 import { isFormSurfaceLink, looksLikeAuthUrl, sameCrawlPage } from '../explorer/queue.js';
-import { formHasPassword } from './signedInSafety.js';
+import { formHasPassword, isUnsafeSignedInAction, isUnsafeSignedInPath } from './signedInSafety.js';
 import { isAuthNegativeFlowId } from './authNegative.js';
 import { isPageCheckFlowId } from '../checks/plan.js';
 import { isSignupFlowId } from '../signup/plan.js';
@@ -58,8 +62,11 @@ export function bestPublicForm(siteMap: SiteMap, signedIn = false): RankedForm |
   let best: RankedForm | undefined;
   for (const page of siteMap.pages) {
     if (page.authGated || looksLikeAuthUrl(page.url)) continue;
+    if (signedIn && isUnsafeSignedInPath(page.url)) continue;
     for (const form of page.forms ?? []) {
       if (signedIn && formHasPassword(form)) continue;
+      if (signedIn && form.action && isUnsafeSignedInPath(form.action)) continue;
+      if (signedIn && isUnsafeSignedInAction(form.submitLabel || '')) continue;
       const score = scorePublicForm(page.url, form);
       if (score < 30) continue;
       if (!best || score > best.score) best = { page, form, score };
@@ -80,7 +87,7 @@ export function flowCoversForm(flow: TestFlow, pageUrl: string): boolean {
 
 /** Form and fault flows stay. Shop flows are what a full quota gives up. */
 export function isReservedFlowId(id: string): boolean {
-  return id === 'public-form-submit' || id.startsWith('fault-') || isAuthNegativeFlowId(id) || isPageCheckFlowId(id) || isSignupFlowId(id);
+  return id === 'public-form-submit' || id.startsWith('fault-') || id.startsWith('signed-in-') || isAuthNegativeFlowId(id) || isPageCheckFlowId(id) || isSignupFlowId(id);
 }
 
 export function ensurePublicFormFlow(
@@ -92,6 +99,10 @@ export function ensurePublicFormFlow(
   if (maxFlows < 1) return { flows: [], injected: false };
   const target = bestPublicForm(siteMap, signedIn);
   if (!target) return { flows: fitModelFlows(flows, maxFlows), injected: false };
+
+  if (flows.some(flow => plannerOwnsForm(flow, target))) {
+    return { flows: fitModelFlows(flows, maxFlows), injected: false };
+  }
 
   const grounded = buildFormFlow(target);
   const rest = flows.filter(flow => flow.id !== grounded.id && !flowCoversForm(flow, target.page.url) && !sameFormTarget(flow, target.form));
@@ -176,6 +187,17 @@ function buildFormFlow(target: RankedForm): TestFlow {
     outcomeCheck: { kind: 'observable_response' },
     severityIfFails: 'critical',
   };
+}
+
+/**
+ * The planner already clicks this form's submit control or names its action.
+ * Adding the engine flow would be the duplicate dedupe drops.
+ */
+function plannerOwnsForm(flow: TestFlow, target: RankedForm): boolean {
+  if (flow.id === 'public-form-submit') return false;
+  const label = (target.form.submitLabel || '').trim().toLowerCase();
+  if (!label || !sameCrawlPage(flow.startUrl, target.page.url)) return false;
+  return flow.steps.some(step => step.action.toLowerCase().includes(label));
 }
 
 /** A second "submit this form" journey for the same action URL is the same test. */

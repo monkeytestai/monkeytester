@@ -119,6 +119,14 @@ describe('planner public form flow', () => {
     expect(ensured.flows[0].startUrl).toBe(HELP);
   });
 
+  it('keeps a planner submit that already names the crawled button and does not add a second one', () => {
+    const existing = flow('ask-help', HELP, 'Click "Send message"');
+    const ensured = ensurePublicFormFlow([existing, shop], siteMap, 2);
+    expect(ensured.injected).toBe(false);
+    expect(ensured.flows.map(item => item.id)).toEqual(['ask-help', 'browse-tees']);
+    expect(ensured.flows.some(item => item.id === 'public-form-submit' || /Submit the form on Help/.test(item.name))).toBe(false);
+  });
+
   it('replaces a vague submit on the form page with the grounded contact action', () => {
     const existing = flow('ask-help', HELP, 'Fill email and submit the contact form');
     const ensured = ensurePublicFormFlow([existing, shop], siteMap, 2);

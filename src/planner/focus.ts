@@ -9,7 +9,7 @@
 import type { SiteMap, SiteMapForm, SiteMapPage, TestFlow } from '../types.js';
 import { looksLikeAuthUrl, sameCrawlPage } from '../explorer/queue.js';
 import { isSearchBox } from './forms.js';
-import { formHasPassword, isUnsafeSignedInAction } from './signedInSafety.js';
+import { formHasPassword, isUnsafeSignedInControl } from './signedInSafety.js';
 
 const CTA_RE = /\b(get started|sign up|signup|apply|buy now|contact|book|subscribe|try|start free|shop now|add to|search|send|continue|checkout|donate|join)\b/i;
 
@@ -122,7 +122,7 @@ function primaryCtas(siteMap: SiteMap, flows: TestFlow[], signedIn = false): Tes
       if (control.disabled) continue;
       const label = control.label.trim();
       if (!label || submits.has(label.toLowerCase())) continue;
-      if (signedIn && isUnsafeSignedInAction(label)) continue;
+      if (signedIn && isUnsafeSignedInControl(label, control.href)) continue;
       if (authPage) {
         if (control.kind === 'button' && /\b(sign[\s-]*in|log[\s-]*in|submit)\b/i.test(label)) continue;
         if (!AUTH_CTA_RE.test(label)) continue;

@@ -287,7 +287,7 @@ describe('signed-in SPA crawl', () => {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       res.setHeader('content-type', 'text/html; charset=utf-8');
       if (url.pathname === '/account') {
-        res.end(html(`<p>${SECRET_BODY}</p><button>Order history</button><a href="/shop?page=2">Shop</a><a href="/shop#reviews">Reviews</a>`));
+        res.end(html(`<p>${SECRET_BODY}</p><button>Order history</button><a href="/shop?page=2">Shop</a><a href="/shop#reviews">Reviews</a><a href="/account/secret" style="display:none">Secret menu</a><button aria-label="Menu"><svg></svg></button><button title="Open menu" style="display:none"></button><button>☰</button>`));
         return;
       }
       if (url.pathname === '/shop') {
@@ -349,6 +349,11 @@ describe('signed-in SPA crawl', () => {
       expect(home?.interactive.map(item => item.label)).toContain('Add to cart');
       expect(home?.summary).not.toMatch(/no visible content/i);
       expect(siteMap.pages.some(page => new URL(page.url).pathname === '/account')).toBe(true);
+      const account = siteMap.pages.find(page => new URL(page.url).pathname === '/account');
+      const labels = account?.controls?.map(control => control.label) || [];
+      expect(labels).toEqual(expect.arrayContaining(['Menu', '☰']));
+      expect(labels).not.toContain('Open menu');
+      expect(labels).not.toContain('Secret menu');
       const shopVisits = siteMap.pages.filter(page => new URL(page.url).pathname === '/shop');
       expect(shopVisits).toHaveLength(1);
       expect(shopVisits[0].url).not.toContain('?');

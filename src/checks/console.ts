@@ -19,6 +19,12 @@ export interface ConsoleJudgement {
   thirdParty: ConsoleHit[];
   /** Page errors with no script URL. A suggestion, not a bug. */
   unattributed: ConsoleHit[];
+  /**
+   * Console lines that were not filed. The text is kept so a third-party
+   * or automation message can be audited. A first-party error is a bug,
+   * not an entry here.
+   */
+  ignoredHits: ConsoleHit[];
   ignored: number;
 }
 
@@ -26,6 +32,7 @@ export function judgeConsole(hits: ConsoleHit[], pageUrl: string): ConsoleJudgem
   const bugs: ConsoleHit[] = [];
   const thirdParty: ConsoleHit[] = [];
   const unattributed: ConsoleHit[] = [];
+  const ignoredHits: ConsoleHit[] = [];
   const seen = new Set<string>();
   let ignored = 0;
   for (const hit of hits) {
@@ -43,8 +50,11 @@ export function judgeConsole(hits: ConsoleHit[], pageUrl: string): ConsoleJudgem
         continue;
       }
     }
+    // Party checks use the host. A pathname-only source is not third-party,
+    // so a first-party error is not dropped here.
     if (isIgnoredConsoleMessage(message, hit.sourceUrl, pageUrl)) {
       ignored += 1;
+      ignoredHits.push({ ...hit, message });
       continue;
     }
     const key = message.slice(0, 180);
@@ -52,7 +62,7 @@ export function judgeConsole(hits: ConsoleHit[], pageUrl: string): ConsoleJudgem
     seen.add(key);
     bugs.push({ ...hit, message });
   }
-  return { bugs, thirdParty, unattributed, ignored };
+  return { bugs, thirdParty, unattributed, ignoredHits, ignored };
 }
 
 export function consoleEvidence(bugs: ConsoleHit[]): ConsoleErrorEvidence[] {

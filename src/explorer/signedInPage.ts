@@ -64,15 +64,16 @@ export function signedInSummary(
   interactive: SiteMapInteractive[] = [],
 ): string {
   const path = pathOf(url);
-  const fromControls = uniqueLabels(controls.map(control => control.label));
-  const all = fromControls.length > 0 ? fromControls : uniqueLabels(interactive.map(item => item.label));
-  const labels = all.slice(0, 8);
-  if (labels.length === 0) {
+  const listed = controls.map(control => control.label.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const names = listed.length > 0 ? listed : interactive.map(item => item.label.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const unique = uniqueLabels(names);
+  const labels = unique.slice(0, 8);
+  if (names.length === 0) {
     return `Signed-in page ${path}. No interactive controls were in the DOM after the page settled.`;
   }
   const shown = labels.map(label => `"${label}"`).join(', ');
-  const more = all.length > labels.length ? `, …` : '';
-  return `Signed-in page ${path}. ${all.length} control${all.length === 1 ? '' : 's'}, including ${shown}${more}.`;
+  const more = unique.length > labels.length ? `, …` : '';
+  return `Signed-in page ${path}. ${names.length} control${names.length === 1 ? '' : 's'}, including ${shown}${more}.`;
 }
 
 function interactiveFromStructure(
