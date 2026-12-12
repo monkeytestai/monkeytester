@@ -16,6 +16,7 @@ import type { LLM } from '../llm/index.js';
 import type { SiteMap, SiteMapFormInput, SiteMapPage, TestPlan, TestFlow } from '../types.js';
 import { type EventBus, noopBus } from '../events.js';
 import { ensurePublicFormFlow } from './forms.js';
+import { ensureSignedInAreaFlows } from './signedInJourneys.js';
 import { ensureFaultSurfaceFlows } from './faults.js';
 import { applyFormsSearchCtaFocus } from './focus.js';
 import { reconcileModelFlows } from './inventory.js';
@@ -24,11 +25,11 @@ import { buildAuthNegativeFlows, isAuthNegativeFlowId } from './authNegative.js'
 import { dedupePlannedFlows } from './dedupe.js';
 import { buildPageCheckFlows, isPageCheckFlowId } from '../checks/plan.js';
 import { buildSignupFlows } from '../signup/plan.js';
-import { humanStepLabel } from '../trace/stepLabel.js';
+import { composeStepAction, humanStepLabel } from '../trace/stepLabel.js';
 import { plansCompleteSignup } from '../signup/detect.js';
 import { plansDisallowedSensitiveSubmit } from '../runner/sensitive.js';
 import { MODEL_CREDENTIAL_RULE, signedInPlanRules } from '../auth/contract.js';
-import { formHasPassword, isUnsafeSignedInAction } from './signedInSafety.js';
+import { signedInFlowIsUnsafe } from './signedInSafety.js';
 import { BASIC_PRESET, type PlanFocus } from '../depth.js';
 
 export interface PlannerOptions {
@@ -244,11 +245,11 @@ Reply with JSON:
       modelProblem = [modelProblem, `Dropped sensitive submit flow${unsafeSensitive.length === 1 ? '' : 's'} (${names}). Validation-only checks remain.`].filter(Boolean).join(' ');
     }
     if (opts.signedIn) {
-      const unsafe = flows.filter(flow => isUnsafeSignedInAction([flow.name, flow.description, ...flow.steps.map(step => step.action)].join(' ')));
+      const unsafe = flows.filter(signedInFlowIsUnsafe);
       if (unsafe.length > 0) {
         flows = flows.filter(flow => !unsafe.includes(flow));
         const names = unsafe.map(flow => flow.name).join(', ');
-        modelProblem = [modelProblem, `Dropped signed-in flow${unsafe.length === 1 ? '' : 's'} that would log out, change a password, pay, or delete an account (${names}).`].filter(Boolean).join(' ');
+        modelProblem = [modelProblem, `Dropped signed-in flow${unsafe.length === 1 ? '' : 's'} that would log out, change credentials or a password, pay, check out, or delete an account (${names}).`].filter(Boolean).join(' ');
       }
     }
     modelNotes = typeof result.notes === 'string' ? result.notes : undefined;
@@ -294,7 +295,7 @@ Reply with JSON:
         .filter(flow => !isAuthNegativeFlowId(flow.id) && !isPageCheckFlowId(flow.id))
         .filter(flow => !plansCompleteSignup(flow))
         .filter(flow => !plansDisallowedSensitiveSubmit(flow, { inbox: opts.signupInbox === true }))
-        .filter(flow => !opts.signedIn || !isUnsafeSignedInAction([flow.name, flow.description, ...flow.steps.map(step => step.action)].join(' ')));
+        .filter(flow => !opts.signedIn || !signedInFlowIsUnsafe(flow));
       flows = mergeById(flows, extra);
     } catch {
       // The thin plan is still usable. Grounding adds the crawl floor.
@@ -322,7 +323,7 @@ Reply with JSON:
     modelNotes,
     plannerFallback
       ? plannerFallbackNotes(siteMap, modelProblem)
-      : (modelProblem ? `Planner model response could not be used in full. ${truncate(modelProblem, 400)}` : ''),
+      : (modelProblem ? `Planner used the model flows. ${truncate(modelProblem, 400)}` : ''),
     reconciled.note,
     grounded.note,
   ].filter(Boolean).join(' ') || undefined;
@@ -383,8 +384,23 @@ export function groundedTestPlan(
 function labelFlow(flow: TestFlow): TestFlow {
   return {
     ...flow,
-    steps: flow.steps.map(step => step.label?.trim() ? step : { ...step, label: humanStepLabel(step) }),
+    steps: flow.steps.map(step => {
+      const action = composeStepAction(step.action, undefined, step.value);
+      const next = action === step.action ? { ...step } : { ...step, action };
+      const field = next.action.match(/\bfill(?:\s+in)?\s+the\s+["“]([^"”]+)["”]/i)?.[1] || '';
+      if (/password|passwd|secret|token|otp|credential/i.test(field)) delete next.value;
+      return finishLabel(next);
+    }),
   };
+}
+
+function finishLabel(step: TestFlow['steps'][number]): TestFlow['steps'][number] {
+  const label = step.label?.trim() || '';
+  const bare = !label || /^(?:fill|press|type|enter|press enter)$/i.test(label);
+  const fillNeedsIntent = /\bfill\b/i.test(step.action) && !/\bwith\b/i.test(label);
+  const pressNeedsTarget = /^\s*press\b/i.test(step.action) && !/["“]/.test(label);
+  if (!bare && !fillNeedsIntent && !pressNeedsTarget) return step;
+  return { ...step, label: humanStepLabel({ ...step, label: undefined }) };
 }
 
 function expandPrompt(flows: TestFlow[], floor: number, maxFlows: number): string {
@@ -432,7 +448,10 @@ function groundFlows(
 ): { flows: TestFlow[]; note?: string } {
   const capped = modelFlows.slice(0, Math.max(0, maxFlows));
   const ensured = ensurePublicFormFlow(capped, siteMap, maxFlows, signedIn);
-  const faults = ensureFaultSurfaceFlows(ensured.flows, siteMap, maxFlows, signedIn);
+  const signedInArea = signedIn
+    ? ensureSignedInAreaFlows(ensured.flows, siteMap, maxFlows)
+    : { flows: ensured.flows, added: [] as string[] };
+  const faults = ensureFaultSurfaceFlows(signedInArea.flows, siteMap, maxFlows, signedIn);
   const focused = focus === 'forms-search-cta'
     ? applyFormsSearchCtaFocus(faults.flows, siteMap, maxFlows, signedIn)
     : undefined;
@@ -452,6 +471,9 @@ function groundFlows(
     : faults.added;
   const note = [
     ensured.injected ? 'Added a form-submit flow for a public form found in the crawl.' : '',
+    signedInArea.added.length
+      ? `Added signed-in journeys (${signedInArea.added.join(', ')}).`
+      : '',
     added.length
       ? `Added fault-surface flows for controls the crawl saw (${added.join(', ')}).`
       : '',

@@ -848,9 +848,33 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
       };
     });
 
+    function buttonLabel(el: Element): string {
+      const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      if (aria) return aria.slice(0, 80);
+      const labelledBy = el.getAttribute('aria-labelledby');
+      if (labelledBy) {
+        const text = labelledBy.split(/\s+/).map(id => {
+          const node = document.getElementById(id);
+          return node ? txt(node) : '';
+        }).filter(Boolean).join(' ').trim();
+        if (text) return text.slice(0, 80);
+      }
+      const title = (el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      if (title) return title.slice(0, 80);
+      const alt = el.querySelector('img[alt]');
+      const altText = (alt?.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
+      if (altText) return altText.slice(0, 80);
+      const nested = el.querySelector('[aria-label], [title]');
+      const nestedName = (nested?.getAttribute('aria-label') || nested?.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      if (nestedName) return nestedName.slice(0, 80);
+      const text = txt(el);
+      if (text) return text.slice(0, 80);
+      return ((el as HTMLInputElement).value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    }
+
     const buttonControls = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]'))
       .map(b => {
-        const label = (txt(b) || (b as HTMLInputElement).value || '').slice(0, 80);
+        const label = buttonLabel(b);
         const disabled = Boolean((b as HTMLButtonElement).disabled) || b.getAttribute('aria-disabled') === 'true';
         return { kind: 'button' as const, label, ...(disabled ? { disabled: true } : {}) };
       })

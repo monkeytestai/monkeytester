@@ -92,6 +92,10 @@ export async function locateActionTarget(page: Page, action: ResolvedAction): Pr
     if ('locator' in aria) {
       return retarget(action, aria.locator, 'css', `[aria-label="${cssAttr(text)}" i]`, 'aria-label');
     }
+    const titled = await probe(page.locator(`[title="${cssAttr(text)}" i]`));
+    if ('locator' in titled) {
+      return retarget(action, titled.locator, 'css', `[title="${cssAttr(text)}" i]`, 'title');
+    }
   }
 
   if (strategy !== 'css') {
@@ -621,7 +625,7 @@ function snapshotControls(): SnapControl[] {
       inputName: html.name || '',
       preceding: ctx.preceding,
       heading: ctx.heading,
-      text: (txt(el) || el.getAttribute('aria-label') || '').slice(0, 80),
+      text: (el.getAttribute('aria-label') || el.getAttribute('title') || txt(el) || '').slice(0, 80),
       css: cssFor(el),
       visible: visibleInPage(el),
       enabled: !html.disabled && el.getAttribute('aria-disabled') !== 'true',

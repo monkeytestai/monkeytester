@@ -18,7 +18,7 @@
 import type { SiteMap, SiteMapPage, TestFlow } from '../types.js';
 import { isFormSurfaceLink, isSameCrawlSite, looksLikeAuthUrl, sameCrawlPage } from '../explorer/queue.js';
 import { isReservedFlowId } from './forms.js';
-import { isUnsafeSignedInAction } from './signedInSafety.js';
+import { isUnsafeSignedInControl } from './signedInSafety.js';
 
 const NAV_LABEL = /^(home|back|back home|back to home|menu|skip|skip to content|logo)$/i;
 
@@ -79,7 +79,7 @@ function faultCandidates(siteMap: SiteMap, signedIn = false): Candidate[] {
     for (const control of page.controls ?? []) {
       const label = control.label.trim();
       if (!label) continue;
-      if (signedIn && isUnsafeSignedInAction(label)) continue;
+      if (signedIn && isUnsafeSignedInControl(label, control.href)) continue;
       const key = `${control.kind}:${label.toLowerCase()}`;
       if (seen.has(key)) continue;
 

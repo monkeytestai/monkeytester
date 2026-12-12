@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2-beta.10] — 2026-12-12
+
+### Fixed
+- A signed-in plan adds safe journeys for account, profile, order history, and settings views the crawl saw. Logout, credential changes, password changes, account deletion, payment, and checkout submits are dropped by a deny-list of labels and paths. The prompt is not the only check.
+- Plan notes say the model flows were used when `plannerFallback` is false, including when an unsafe flow was dropped. The "could not be used in full" line is only for a real fallback.
+- A signed-in console error keeps the message text and the script pathname. Query strings are not stored. Known secrets are redacted. The line is not replaced with "omitted while signed in".
+- The engine does not add "Submit the form on Help" when a planner flow already clicks that form's submit control or names its action URL.
+- Icon-only buttons are found from `aria-label`, `title`, image alt, or glyph text such as ☰.
+- A signed-in page summary counts the controls it lists. Repeated labels are not subtracted from that count.
+- Fill and press steps name the control and the kind of value. A password, token, or other secret is not copied into the step.
+
 ## [0.7.2-beta.9] — 2026-12-12
 
 ### Fixed

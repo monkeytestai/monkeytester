@@ -10,6 +10,7 @@
 import { z } from 'zod';
 import { coerceEnum } from '../llm/coerce.js';
 import { parseOutcomeCheck, withRepairedCheck } from '../outcome/check.js';
+import { composeStepAction } from '../trace/stepLabel.js';
 import type { FlowKind, TestFlow, TestStep } from '../types.js';
 
 const KINDS = ['happy_path', 'edge_case', 'auth_required', 'destructive', 'accessibility', 'visual'] as const;
@@ -53,7 +54,14 @@ function coerceFlow(raw: unknown, index: number): TestFlow | undefined {
     ? parseOutcomeCheck((raw as { outcomeCheck?: unknown }).outcomeCheck)
     : undefined;
   const strict = StrictFlowSchema.safeParse(raw);
-  if (strict.success) return withRepairedCheck({ ...strict.data, ...(outcomeCheck ? { outcomeCheck } : {}) });
+  if (strict.success) {
+    const steps = usableSteps((raw as { steps?: unknown }).steps);
+    return withRepairedCheck({
+      ...strict.data,
+      steps: steps.length > 0 ? steps : strict.data.steps,
+      ...(outcomeCheck ? { outcomeCheck } : {}),
+    });
+  }
 
   if (!raw || typeof raw !== 'object') return undefined;
   const record = raw as Record<string, unknown>;
@@ -101,10 +109,17 @@ function usableSteps(raw: unknown): TestStep[] {
     }
     if (!item || typeof item !== 'object') continue;
     const record = item as Record<string, unknown>;
-    const action = text(record.action, 3) || text(record.instruction, 3) || text(record.step, 3);
+    const rawAction = text(record.action, 1) || text(record.instruction, 1) || text(record.step, 1);
+    const target = text(record.target, 1) || text(record.field, 1) || text(record.element, 1) || text(record.control, 1);
+    const value = text(record.value, 1);
+    const action = composeStepAction(rawAction, target, value);
     if (action.length < 3) continue;
     const expectation = text(record.expectation, 1) || undefined;
-    steps.push(expectation ? { action, expectation } : { action });
+    const field = action.match(/\bfill(?:\s+in)?\s+the\s+["“]([^"”]+)["”]/i)?.[1] || target;
+    const secret = /password|passwd|secret|token|otp|credential/i.test(field);
+    const step: TestStep = expectation ? { action, expectation } : { action };
+    if (value && !secret && /\bfill\b/i.test(action)) step.value = value;
+    steps.push(step);
   }
   return steps;
 }

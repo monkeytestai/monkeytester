@@ -141,6 +141,22 @@ export function directActionFromStep(
   skeleton: PageSkeletonForLLM,
   explicitValue?: string,
 ): ResolvedAction | null {
+  const keyed = action.match(/\bpress\s+(Enter|Return|Tab|Escape|Esc|Space)\s+on\s+(?:the\s+)?["“]([^"”]+)["”]\s+field/i);
+  if (keyed) {
+    const key = pressKeyName(keyed[1]);
+    const field = keyed[2].trim();
+    const input = findInput(skeleton.inputs, field);
+    if (!input) return null;
+    const filled = fillActionForInput(input, undefined, `Press ${key} on "${field}".`);
+    return {
+      tool: 'press',
+      locator: filled.locator,
+      target: filled.target,
+      value: key,
+      rationale: `Press ${key} on the "${field}" field.`,
+    };
+  }
+
   const fill = action.match(/\bfill(?:\s+in)?\s+the\s+["“]([^"”]+)["”]\s+field/i);
   if (fill) {
     const field = fill[1].trim();
@@ -189,6 +205,15 @@ export function clickAsksForButton(text: string | undefined, action?: ResolvedAc
   if (nameIsSubmitControl(bareControlName(target))) return true;
   if (wordingAsksForSubmit(text)) return true;
   return wordingAsksForSubmit(action?.rationale);
+}
+
+function pressKeyName(raw: string): string {
+  const key = raw.toLowerCase();
+  if (key === 'return' || key === 'enter') return 'Enter';
+  if (key === 'esc' || key === 'escape') return 'Escape';
+  if (key === 'tab') return 'Tab';
+  if (key === 'space') return 'Space';
+  return raw;
 }
 
 function clickAction(role: 'button' | 'link', label: string): ResolvedAction {
@@ -622,7 +647,10 @@ export async function executeAction(
             resolved: acted,
           };
         }
-        return done('passed', `Typed "${truncate(safeValue, 40)}" into ${describeTarget(acted)}.`, acted);
+        const typed = isPasswordFill(meta, acted)
+          ? 'a secret (redacted)'
+          : `"${truncate(safeValue, 40)}"`;
+        return done('passed', `Typed ${typed} into ${describeTarget(acted)}.`, acted);
       }
 
       case 'goto': {
@@ -895,8 +923,14 @@ export async function skeletonForLLM(page: Page): Promise<PageSkeletonForLLM> {
     const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
       .map(txt).filter(Boolean).slice(0, 12);
 
-    const buttons = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'))
-      .map(b => txt(b) || b.getAttribute('aria-label') || (b as HTMLInputElement).value || '')
+    const buttons = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]'))
+      .map(b => {
+        const aria = (b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        if (aria) return aria;
+        const title = (b.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+        if (title) return title;
+        return txt(b) || (b as HTMLInputElement).value || '';
+      })
       .filter(Boolean).slice(0, 25);
 
     const links = Array.from(document.querySelectorAll('a[href]'))

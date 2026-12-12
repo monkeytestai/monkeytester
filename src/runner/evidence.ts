@@ -11,7 +11,8 @@
 import type { ConsoleMessage, Page, Request, Response } from 'playwright';
 import { isDifferentRegistrableDomain, scriptUrlFromError } from '../checks/party.js';
 import type { ConsoleErrorEvidence, NetworkFailureEvidence, Suggestion } from '../types.js';
-import { captureDisabled } from '../auth/redact.js';
+import { captureDisabled, secretsFor } from '../auth/redact.js';
+import { partySourceUrl, reportSignedInConsole, signedInConsoleEvidence } from '../checks/consoleReport.js';
 import type { ActionOutcome } from './actions.js';
 
 const ACTION_RESOURCE_TYPES = new Set(['document', 'xhr', 'fetch']);
@@ -55,23 +56,42 @@ export function attachStepEvidence(page: Page): StepEvidence {
 
   page.on('console', (msg: ConsoleMessage) => {
     if (msg.type() !== 'error' && msg.type() !== 'warning') return;
-    const quiet = captureDisabled(page);
+    const level = msg.type() === 'error' ? 'error' : 'warning';
+    const lineNumber = msg.location()?.lineNumber;
+    if (captureDisabled(page)) {
+      push(state.consoleByStep, state.stepIndex, signedInConsoleEvidence(
+        msg.text(),
+        msg.location()?.url,
+        level,
+        secretsFor(page),
+        lineNumber,
+      ));
+      return;
+    }
     push(state.consoleByStep, state.stepIndex, {
-      message: quiet ? 'omitted while signed in' : msg.text().slice(0, 500),
-      level: msg.type() === 'error' ? 'error' : 'warning',
-      ...(quiet ? {} : { url: msg.location()?.url, lineNumber: msg.location()?.lineNumber }),
+      message: msg.text().slice(0, 500),
+      level,
+      ...(msg.location()?.url ? { url: msg.location()?.url } : {}),
+      ...(typeof lineNumber === 'number' ? { lineNumber } : {}),
     });
   });
 
   page.on('pageerror', (err: Error) => {
-    const quiet = captureDisabled(page);
-    const message = quiet ? 'omitted while signed in' : (err?.message || String(err)).slice(0, 500);
-    const sourceUrl = quiet ? undefined : scriptUrlFromError(err);
-    push(state.pageErrorsByStep, state.stepIndex, sourceUrl ? { message, sourceUrl } : { message });
+    const rawMessage = (err?.message || String(err)).slice(0, 500);
+    const rawSource = scriptUrlFromError(err);
+    if (captureDisabled(page)) {
+      const reported = reportSignedInConsole(rawMessage, rawSource, secretsFor(page));
+      const message = reported.message || 'page error';
+      const party = partySourceUrl(rawSource);
+      push(state.pageErrorsByStep, state.stepIndex, party ? { message, sourceUrl: party } : { message });
+      push(state.consoleByStep, state.stepIndex, signedInConsoleEvidence(rawMessage, rawSource, 'error', secretsFor(page)));
+      return;
+    }
+    push(state.pageErrorsByStep, state.stepIndex, rawSource ? { message: rawMessage, sourceUrl: rawSource } : { message: rawMessage });
     push(state.consoleByStep, state.stepIndex, {
-      message,
+      message: rawMessage,
       level: 'error',
-      ...(sourceUrl ? { url: sourceUrl } : {}),
+      ...(rawSource ? { url: rawSource } : {}),
     });
   });
 
@@ -135,8 +155,8 @@ export function isUnattributedPageError(hit: PageErrorHit): boolean {
   return !resolvePageErrorSource(hit);
 }
 
-export function suggestionForThirdPartyError(hit: PageErrorHit, pageUrl: string): Suggestion {
-  const source = resolvePageErrorSource(hit);
+export function suggestionForThirdPartyError(hit: PageErrorHit, pageUrl: string, shownSource?: string): Suggestion {
+  const source = shownSource ?? resolvePageErrorSource(hit);
   const where = source ? ` from ${source}` : '';
   return {
     pageUrl,
@@ -214,9 +234,13 @@ export async function applyPassedOracles(
   if (outcome.status !== 'passed') return outcome;
   await flushStepEvents(page);
   const pageUrl = page.url();
+  const quiet = captureDisabled(page);
   const errors = evidence.pageErrorsByStep.get(stepIndex) ?? [];
   const suggestions = errors.flatMap(hit => {
-    if (isThirdPartyPageError(hit, pageUrl)) return [suggestionForThirdPartyError(hit, pageUrl)];
+    const shown = quiet
+      ? reportSignedInConsole(hit.message, resolvePageErrorSource(hit), secretsFor(page)).pathname
+      : undefined;
+    if (isThirdPartyPageError(hit, pageUrl)) return [suggestionForThirdPartyError(hit, pageUrl, shown)];
     if (isUnattributedPageError(hit)) return [suggestionForUnattributedError(hit, pageUrl)];
     return [];
   });
