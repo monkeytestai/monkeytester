@@ -22,7 +22,8 @@ import {
   writeAuthSession,
 } from '../src/index.js';
 import { saveRun } from '../src/persistence/index.js';
-import { checkHostedTarget, policyFrom } from '../src/auth/origins.js';
+import { checkHostedTarget, policyFrom, resolveLoginUrl } from '../src/auth/origins.js';
+import { outcomeFromAuth } from '../src/auth/report.js';
 import { redactValue } from '../src/auth/redact.js';
 import { withSensitiveSinks } from '../src/auth/secrets.js';
 import { assertEnvName } from '../src/auth/provider.js';
@@ -59,6 +60,7 @@ describe('AUTH_PROVIDER_CONTRACT', () => {
     expect(AUTH_PROVIDER_ABI.hostedProxy).toBe('explicit-required');
     expect(AUTH_PROVIDER_ABI.hostedProxyOptOut).toBe('explicit');
     expect(AUTH_PROVIDER_ABI.authSubresources).toBe('third-party-allowed');
+    expect(AUTH_PROVIDER_ABI.authLoginUrl).toBe(true);
     expect(AUTH_PROVIDER_ABI.runtimeSession).toBe('repeatable-until-close');
     expect(AUTH_PROVIDER_ABI.open).toBe('once');
     expect(JSON.stringify(AUTH_PROVIDER_ABI)).not.toContain('loopback-allowed');
@@ -120,6 +122,39 @@ describe('createAuthProvider', () => {
     if (!otp.ok) expect(otp.metadata.status).toBe('auth_required');
     expect(JSON.stringify(otp)).not.toContain(seed);
     expect(JSON.stringify(otp)).not.toContain(PASSWORD);
+
+    const cross = await createAuthProvider({
+      mode: 'hosted_credentials',
+      targetOrigin: 'https://www.bananabeings.com',
+      username: 'ada@example.test',
+      password: PASSWORD,
+      expiresAt: future,
+      postLoginUrl: '/account',
+      loginUrl: `https://evil.example/login?password=${PASSWORD}#frag`,
+    }).open();
+    expect(cross.ok).toBe(false);
+    if (!cross.ok) {
+      expect(cross.metadata.outcome).toBe('target_rejected');
+      expect(cross.metadata.status).toBe('unsafe_origin');
+      expect(outcomeFromAuth(cross.metadata)?.outcome_reason).toBe('auth_target_rejected');
+      expect(cross.metadata.detail).toMatch(/login URL/);
+      expect(cross.metadata.detail).not.toMatch(/evil\.example/);
+    }
+    expect(JSON.stringify(cross)).not.toContain(PASSWORD);
+    expect(JSON.stringify(cross)).not.toContain('evil.example');
+    expect(JSON.stringify(cross)).not.toContain('?');
+
+    const session = await createAuthProvider({
+      mode: 'local_session',
+      targetOrigin: 'https://app.example.com',
+      storageState: jar('app.example.com'),
+      expiresAt: future,
+      loginUrl: 'https://evil.example/login',
+    }).open();
+    expect(session.ok).toBe(false);
+    if (!session.ok) expect(session.metadata.outcome).toBe('target_rejected');
+    expect(JSON.stringify(session)).not.toContain(COOKIE);
+    expect(JSON.stringify(session)).not.toContain('evil.example');
 
     const sensitive = await createAuthProvider({
       mode: 'local_session',
@@ -237,6 +272,46 @@ describe('createAuthProvider', () => {
     expect(triaged.outcome_detail).toMatch(/not a verified run/);
     expect(triaged.outcome_detail).not.toMatch(/no confirmed bugs/);
     expect(triaged.bugs).toEqual([]);
+  });
+});
+
+describe('loginUrl resolution', () => {
+  it('accepts a path and a www/apex twin, and rejects another origin', () => {
+    const path = resolveLoginUrl('https://www.bananabeings.com', '/login#session');
+    expect(path.ok).toBe(true);
+    if (path.ok) {
+      expect(path.url).toBe('https://www.bananabeings.com/login');
+      expect(path.path).toBe('/login');
+      expect(path.url).not.toContain('#');
+    }
+    const absolute = resolveLoginUrl('https://www.bananabeings.com', 'https://www.bananabeings.com/login?next=/account#x');
+    expect(absolute.ok).toBe(true);
+    if (absolute.ok) {
+      expect(absolute.path).toBe('/login');
+      expect(absolute.url).toBe('https://www.bananabeings.com/login?next=/account');
+    }
+    const twin = resolveLoginUrl('https://www.bananabeings.com', 'https://bananabeings.com/login#x');
+    expect(twin.ok).toBe(true);
+    if (twin.ok) {
+      expect(twin.url).toBe('https://bananabeings.com/login');
+      expect(twin.path).toBe('/login');
+    }
+    const apex = resolveLoginUrl('https://bananabeings.com', 'https://www.bananabeings.com/account/login');
+    expect(apex.ok).toBe(true);
+    if (apex.ok) expect(apex.path).toBe('/account/login');
+    const shop = resolveLoginUrl('https://www.bananabeings.com', 'https://shop.bananabeings.com/login');
+    expect(shop.ok).toBe(false);
+    if (!shop.ok) {
+      expect(shop.detail).toMatch(/login URL/);
+      expect(shop.detail).not.toMatch(/shop\.bananabeings/);
+    }
+    const scheme = resolveLoginUrl('https://www.bananabeings.com', 'javascript:alert(1)');
+    expect(scheme.ok).toBe(false);
+    const http = resolveLoginUrl('https://www.bananabeings.com', 'http://bananabeings.com/login');
+    expect(http.ok).toBe(false);
+    const leaked = resolveLoginUrl('https://www.bananabeings.com', `/login?password=${PASSWORD}`);
+    expect(leaked.ok).toBe(false);
+    if (!leaked.ok) expect(leaked.detail).not.toContain(PASSWORD);
   });
 });
 

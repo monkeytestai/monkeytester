@@ -96,6 +96,7 @@ export {
 } from './auth/index.js';
 export type {
   AuthBindInput,
+  AuthLoginPathSource,
   AuthProvider,
   AuthOriginPolicy,
   AuthOutcome,

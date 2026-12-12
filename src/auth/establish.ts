@@ -8,14 +8,14 @@
 
 import type { BrowserContext, Frame, Page } from 'playwright';
 import type {
-  AuthFieldDescriptor, AuthOriginPolicy, AuthPublicMetadata, AuthRejectContext, AuthRejectReason,
+  AuthFieldDescriptor, AuthLoginPathSource, AuthOriginPolicy, AuthPublicMetadata, AuthRejectContext, AuthRejectReason,
   AuthSecretProvider, AuthStorageState, RuntimeAuthProvider,
 } from './contract.js';
 import { blockUnroutableEgress } from './browser.js';
 import { launchFencedBrowser } from './egress.js';
 import { loginProved, passwordFieldVisible } from './proof.js';
 import { emptyFenceState, installLoginFence, type FenceState } from './fence.js';
-import { acceptSessionMaterial, assertSessionBound, originAllowed, policyFrom, sameSiteUrl } from './origins.js';
+import { acceptSessionMaterial, assertSessionBound, policyFrom, resolveLoginUrl, sameSiteUrl } from './origins.js';
 import { assertPublicSafe, credentialStorageNeedles, redactError, storageContainsSecret } from './redact.js';
 import { publicMetadata } from './report.js';
 import { activeNeedles, rememberSecrets, withSensitiveSinks } from './secrets.js';
@@ -56,12 +56,25 @@ export async function establishFormAuth(input: {
   egressProxy?: string;
   /** Wins over `MTAI_ALLOW_HOSTED_AUTH_WITHOUT_PROXY`, including `false`. Ignored when a proxy is set. */
   allowHostedAuthWithoutProxy?: boolean;
+  /** Path or absolute http(s) URL. Resolved against the target origin. Fragment removed. */
+  loginUrl?: string;
 }): Promise<AuthResult> {
   const policyResult = policyFrom(input.targetUrl, input.idpOrigins ?? []);
   if (!policyResult.ok) {
     return failure('form', 'target_rejected', { targetOrigin: 'https://invalid.invalid', idpOrigins: [] }, true, policyResult.detail);
   }
   const policy = policyResult.policy;
+  let startUrl = input.targetUrl;
+  let loginPathSource: AuthLoginPathSource = 'root';
+  if (input.loginUrl && input.loginUrl.trim()) {
+    const resolved = resolveLoginUrl(policy.targetOrigin, input.loginUrl);
+    if (!resolved.ok) {
+      input.provider.release();
+      return failure('form', 'target_rejected', policy, true, resolved.detail);
+    }
+    startUrl = resolved.url;
+    loginPathSource = 'loginUrl';
+  }
   const taken = input.provider.takeSecrets();
   if (!taken || 'missing' in taken) {
     const name = taken && 'missing' in taken ? taken.missing : 'the password variable';
@@ -114,74 +127,103 @@ export async function establishFormAuth(input: {
       await installLoginFence(context, policy, fence, pin);
       const page = await context.newPage();
       const timeout = input.timeoutMs ?? 20_000;
-      try {
-        await page.goto(input.targetUrl, { waitUntil: 'domcontentloaded', timeout });
-      } catch (err) {
-        if (input.signal?.aborted) return failure('form', 'not_authorized', policy, false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
-        if (navigationRejected(err, fence, await onPolicy(page, policy))) return failure('form', 'origin_rejected', policy, false);
-        throw redactError(err, secrets);
+      const located: { loginPathSource: AuthLoginPathSource; loginPath: string } = { loginPathSource, loginPath: '' };
+      const failForm = (
+        outcome: Exclude<AuthPublicMetadata['outcome'], 'authenticated'>,
+        setup: boolean,
+        detail?: string,
+        ledger?: FenceState,
+        reject?: { rejectReason: AuthRejectReason; rejectContext: AuthRejectContext },
+      ) => failure('form', outcome, policy, setup, detail, 'customer-local', ledger, reject, located);
+      const openDocument = async (url: string): Promise<AuthFailure | undefined> => {
+        try {
+          await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+        } catch (err) {
+          if (input.signal?.aborted) return failForm('not_authorized', false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
+          if (navigationRejected(err, fence, await onPolicy(page, policy))) return failForm('origin_rejected', false, undefined, fence);
+          throw redactError(err, secrets);
+        }
+        located.loginPath = safePath(page);
+        if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
+        if (fence.originRejected || !(await onPolicy(page, policy))) return failForm('origin_rejected', false, undefined, fence);
+        return undefined;
+      };
+      const opened = await openDocument(startUrl);
+      if (opened) return opened;
+      let before = await classifyPage(page, policy, 'before');
+      if (before === 'off') return failForm('origin_rejected', false);
+      if (before === 'mfa') return failForm('mfa_required', false);
+      if (located.loginPathSource === 'root' && before !== 'login') {
+        const next = await findLoginLink(page, policy);
+        let same = false;
+        try { same = Boolean(next) && new URL(next!).href === new URL(page.url()).href; }
+        catch { same = false; }
+        if (next && !same) {
+          located.loginPathSource = 'followed-link';
+          const followed = await openDocument(next);
+          if (followed) return followed;
+          before = await classifyPage(page, policy, 'before');
+        }
       }
-      if (fence.credentialLeak) return failure('form', 'credential_leak', policy, false, undefined, 'customer-local', fence);
-      if (fence.originRejected || !(await onPolicy(page, policy))) return failure('form', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
-      const before = await classifyPage(page, policy, 'before');
-      if (before === 'off') return failure('form', 'origin_rejected', policy, false);
-      if (before === 'mfa' || before === 'sso') return failure('form', 'mfa_required', policy, false);
+      if (before === 'off') return failForm('origin_rejected', false);
+      if (before === 'mfa' || before === 'sso') return failForm('mfa_required', false);
       if (before !== 'login') {
-        return failure('form', 'fields_not_found', policy, false, undefined, 'customer-local', undefined, {
+        return failForm('fields_not_found', false, undefined, undefined, {
           rejectReason: 'password_field_not_found',
           rejectContext: await rejectContext(page),
         });
       }
+      located.loginPath = safePath(page);
       if (!(await formPostsToPolicy(page, policy))) {
-        return failure('form', 'origin_rejected', policy, false, 'Our test couldn\'t complete the run because the sign-in form posts off the authorized origin. The password was not typed. This is not a verified run.');
+        return failForm('origin_rejected', false, 'Our test couldn\'t complete the run because the sign-in form posts off the authorized origin. The password was not typed. This is not a verified run.');
       }
       let filledField: AuthFieldDescriptor | undefined;
       try {
         const filled = await fillLogin(page, policy, taken.username, taken.password, timeout);
         if (!filled.ok) {
-          return failure('form', 'fields_not_found', policy, false, undefined, 'customer-local', fence, {
+          return failForm('fields_not_found', false, undefined, fence, {
             rejectReason: filled.reason,
             rejectContext: await rejectContext(page, filled.field),
           });
         }
         filledField = filled.field;
       } catch (err) {
-        if (input.signal?.aborted) return failure('form', 'not_authorized', policy, false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
-        if (fence.credentialLeak) return failure('form', 'credential_leak', policy, false, undefined, 'customer-local', fence);
-        if (navigationRejected(err, fence, true)) return failure('form', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
+        if (input.signal?.aborted) return failForm('not_authorized', false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
+        if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
+        if (navigationRejected(err, fence, true)) return failForm('origin_rejected', false, undefined, fence);
         throw redactError(err, secrets);
       }
-      if (fence.credentialLeak) return failure('form', 'credential_leak', policy, false, undefined, 'customer-local', fence);
-      if (fence.originRejected) return failure('form', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
+      if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
+      if (fence.originRejected) return failForm('origin_rejected', false, undefined, fence);
       const after = await classifyPage(page, policy, 'after');
-      if (fence.credentialLeak) return failure('form', 'credential_leak', policy, false, undefined, 'customer-local', fence);
-      if (fence.originRejected || after === 'off') return failure('form', 'origin_rejected', policy, false, undefined, 'customer-local', fence);
-      if (after === 'mfa') return failure('form', 'mfa_required', policy, false);
+      if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
+      if (fence.originRejected || after === 'off') return failForm('origin_rejected', false, undefined, fence);
+      if (after === 'mfa') return failForm('mfa_required', false);
       const proved = await loginProved(page, policy, input.postLoginUrl, input.postLoginSelector);
       if (after === 'login' && !proved) {
         const errored = await loginErrorText(page);
-        return failure('form', 'credentials_rejected', policy, false, undefined, 'customer-local', fence, {
+        return failForm('credentials_rejected', false, undefined, fence, {
           rejectReason: errored ? 'error_text_detected' : 'still_on_login_page',
           rejectContext: await rejectContext(page, filledField),
         });
       }
       const state = await snapshot(context);
       if (input.signal?.aborted) {
-        return failure('form', 'not_authorized', policy, false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
+        return failForm('not_authorized', false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
       }
       if (input.expiresAt && Date.parse(input.expiresAt) <= Date.now()) {
-        return failure('form', 'expired', policy, false, 'Our test couldn\'t complete the run because the sign-in envelope expired before the browser finished. The session was not kept. This is not a verified run.');
+        return failForm('expired', false, 'Our test couldn\'t complete the run because the sign-in envelope expired before the browser finished. The session was not kept. This is not a verified run.');
       }
       const signals = sessionSignals(state);
       const material = acceptSessionMaterial(state);
       if (!material.ok) {
-        return failure('form', 'credentials_rejected', policy, false, `Our test couldn't complete the run. ${material.detail} This is not a verified run.`, 'customer-local', fence, {
+        return failForm('credentials_rejected', false, `Our test couldn't complete the run. ${material.detail} This is not a verified run.`, fence, {
           rejectReason: 'session_not_detected',
           rejectContext: await rejectContext(page, filledField, signals),
         });
       }
       if (!proved) {
-        return failure('form', 'credentials_rejected', policy, false, 'Our test couldn\'t complete the run because the target did not show the configured post-login URL or selector. The session was not kept. This is not a verified run.', 'customer-local', fence, {
+        return failForm('credentials_rejected', false, 'Our test couldn\'t complete the run because the target did not show the configured post-login URL or selector. The session was not kept. This is not a verified run.', fence, {
           rejectReason: 'post_login_url_mismatch',
           rejectContext: await rejectContext(page, filledField, signals),
         });
@@ -192,12 +234,12 @@ export async function establishFormAuth(input: {
         username: taken.username,
         password: taken.password,
       }))) {
-        return failure('form', 'storage_unsafe', policy, false, undefined, 'customer-local', fence);
+        return failForm('storage_unsafe', false, undefined, fence);
       }
       const bound = assertSessionBound(state, policy);
-      if (!bound.ok) return failure('form', 'origin_rejected', policy, false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`, 'customer-local', fence);
+      if (!bound.ok) return failForm('origin_rejected', false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`, fence);
       rememberSecrets(state, [...secrets, ...secretValues(state)]);
-      return success('form', policy, state, input.custody ?? 'customer-local', false, input.expiresAt, fence);
+      return success('form', policy, state, input.custody ?? 'customer-local', false, input.expiresAt, fence, located);
     } finally {
       input.signal?.removeEventListener('abort', onAbort);
       input.provider.release();
@@ -332,7 +374,9 @@ function success(
   sessionReused = false,
   expiresAt?: string,
   ledger?: FenceState,
+  trail?: { loginPathSource: AuthLoginPathSource; loginPath: string },
 ): AuthSuccess {
+  const safeTrail = trail ? sanitizeTrail(trail) : undefined;
   const metadata = publicMetadata({
     mode,
     outcome: 'authenticated',
@@ -341,6 +385,7 @@ function success(
     sessionReused,
     ...(expiresAt ? { expiresAt } : {}),
     ...ledgerInput(ledger),
+    ...(safeTrail ?? {}),
   });
   assertPublicSafe(metadata, secretValues(storageState));
   return {
@@ -362,15 +407,30 @@ function failure(
   custody: AuthPublicMetadata['custody'] = 'customer-local',
   ledger?: FenceState,
   reject?: { rejectReason: AuthRejectReason; rejectContext: AuthRejectContext },
+  trail?: { loginPathSource: AuthLoginPathSource; loginPath: string },
 ): AuthFailure {
+  const safeTrail = trail ? sanitizeTrail(trail) : undefined;
   const safeReject = reject
-    ? { rejectReason: reject.rejectReason, rejectContext: scrubRejectContext(reject.rejectContext) }
+    ? { rejectReason: reject.rejectReason, rejectContext: scrubRejectContext({ ...reject.rejectContext, ...(safeTrail ?? {}) }) }
     : undefined;
   if (safeReject) console.debug(formatRejectDebug(safeReject.rejectReason, safeReject.rejectContext));
-  return { ok: false, setup, metadata: publicMetadata({ mode, outcome, policy, custody, detail, ...ledgerInput(ledger), ...safeReject }) };
+  return { ok: false, setup, metadata: publicMetadata({ mode, outcome, policy, custody, detail, ...ledgerInput(ledger), ...(safeTrail ?? {}), ...safeReject }) };
 }
 
-/** Debug line. Only tag, type, name, id, path, and session signals. No typed values. */
+function sanitizeTrail(trail: { loginPathSource: AuthLoginPathSource; loginPath: string }): {
+  loginPathSource: AuthLoginPathSource;
+  loginPath?: string;
+} {
+  const raw = (trail.loginPath || '').split('?')[0]?.split('#')[0] || '';
+  const lower = raw.toLowerCase();
+  const leaked = activeNeedles().some(secret => secret.trim().length >= 4 && lower.includes(secret.trim().toLowerCase()));
+  return {
+    loginPathSource: trail.loginPathSource,
+    ...(!leaked && raw ? { loginPath: raw } : {}),
+  };
+}
+
+/** Debug line. Only tag, type, name, id, path, login path source, and session signals. No typed values. */
 export function formatRejectDebug(reason: AuthRejectReason, context: AuthRejectContext): string {
   const safe = scrubRejectContext(context);
   return `[monkeytester] auth reject ${reason} ${JSON.stringify(safe)}`;
@@ -383,6 +443,9 @@ function scrubRejectContext(context: AuthRejectContext): AuthRejectContext {
     return value;
   };
   const path = (context.path || '').split('?')[0]?.split('#')[0] || '';
+  const loginPath = clean((context.loginPath || '').split('?')[0]?.split('#')[0] || '');
+  const source = context.loginPathSource;
+  const loginPathSource = source === 'loginUrl' || source === 'root' || source === 'followed-link' ? source : undefined;
   return {
     ...(context.field ? {
       field: {
@@ -393,12 +456,14 @@ function scrubRejectContext(context: AuthRejectContext): AuthRejectContext {
       },
     } : {}),
     ...(path ? { path } : {}),
+    ...(loginPathSource ? { loginPathSource } : {}),
+    ...(loginPath ? { loginPath } : {}),
     ...(context.sessionSignals ? { sessionSignals: [...context.sessionSignals] } : {}),
   };
 }
 
 function frameOnPolicy(frame: { url(): string }, policy: AuthOriginPolicy): boolean {
-  try { return originAllowed(new URL(frame.url()), policy); }
+  try { return sameSiteUrl(new URL(frame.url()), policy); }
   catch { return false; }
 }
 
@@ -590,10 +655,85 @@ async function formPostsToPolicy(page: Page, policy: AuthOriginPolicy): Promise<
     if (!(await form.count())) continue;
     const action = await form.getAttribute('action');
     if (!action || action === '#') return true;
-    try { return originAllowed(new URL(action, frame.url()), policy); }
+    try { return sameSiteUrl(new URL(action, frame.url()), policy); }
     catch { return false; }
   }
   return true;
+}
+
+const LOGIN_LABEL = /^(?:log[\s-]*in|sign[\s-]*in|login|signin|account)$/i;
+const LOGIN_WORD = /\b(?:log[\s-]*in|sign[\s-]*in|login|signin|account)\b/i;
+
+function labelHit(value: string): 'exact' | 'word' | 'none' {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (!text) return 'none';
+  if (LOGIN_LABEL.test(text)) return 'exact';
+  if (LOGIN_WORD.test(text)) return 'word';
+  return 'none';
+}
+
+function pathRank(pathname: string): number {
+  const path = pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  if (path === '/login' || path === '/signin' || path === '/account/login') return 100;
+  if (path === '/sign-in' || path === '/log-in' || path === '/account/signin' || path === '/account/sign-in') return 80;
+  if (/(?:^|\/)(?:login|signin|sign-in|log-in)(?:\/|$)/.test(path)) return 60;
+  if (/(?:^|\/)account(?:\/|$)/.test(path)) return 15;
+  return 0;
+}
+
+function loginLinkScore(pathname: string, text: string, aria: string): number {
+  const textHit = labelHit(text);
+  const ariaHit = labelHit(aria);
+  const rank = pathRank(pathname);
+  if (textHit === 'none' && ariaHit === 'none' && rank === 0) return -1;
+  let score = rank;
+  if (textHit === 'exact' || ariaHit === 'exact') score += 40;
+  else if (textHit === 'word' || ariaHit === 'word') score += 20;
+  if (/^(?:log[\s-]*in|sign[\s-]*in|login|signin)$/i.test(text.replace(/\s+/g, ' ').trim())
+    || /^(?:log[\s-]*in|sign[\s-]*in|login|signin)$/i.test(aria.replace(/\s+/g, ' ').trim())) {
+    score += 10;
+  }
+  return score;
+}
+
+/** One same-origin anchor or role=link. Never a button, and never an off-origin href. */
+async function findLoginLink(page: Page, policy: AuthOriginPolicy): Promise<string | undefined> {
+  let best: { url: string; score: number; index: number } | undefined;
+  let index = 0;
+  for (const frame of page.frames()) {
+    let frameUrl: URL;
+    try { frameUrl = new URL(frame.url()); }
+    catch { continue; }
+    if (!sameSiteUrl(frameUrl, policy)) continue;
+    const links = await frame.locator('a[href], [role="link"][href]').evaluateAll(elements => elements.map(el => {
+      const style = getComputedStyle(el);
+      const box = el.getBoundingClientRect();
+      const hidden = style.display === 'none' || style.visibility === 'hidden' || box.width <= 0 || box.height <= 0;
+      return {
+        href: el.getAttribute('href') || '',
+        text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+        aria: (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+        visible: !hidden,
+      };
+    })).catch(() => [] as Array<{ href: string; text: string; aria: string; visible: boolean }>);
+    for (const link of links) {
+      const order = index;
+      index += 1;
+      if (!link.visible || !link.href || link.href.trim().startsWith('#')) continue;
+      let url: URL;
+      try { url = new URL(link.href, frameUrl); }
+      catch { continue; }
+      url.hash = '';
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
+      if (!sameSiteUrl(url, policy)) continue;
+      const score = loginLinkScore(url.pathname, link.text, link.aria);
+      if (score < 0) continue;
+      if (!best || score > best.score || (score === best.score && order < best.index)) {
+        best = { url: url.href, score, index: order };
+      }
+    }
+  }
+  return best?.url;
 }
 
 async function classifyPage(page: Page, policy: AuthOriginPolicy, phase: 'before' | 'after'): Promise<'off' | 'mfa' | 'sso' | 'login' | 'in'> {

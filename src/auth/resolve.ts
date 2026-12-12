@@ -6,7 +6,7 @@
 import type { Page } from 'playwright';
 import type { AuthPublicMetadata } from './contract.js';
 import { establishFormAuth, establishManualAuth, type AuthResult } from './establish.js';
-import { policyFrom } from './origins.js';
+import { policyFrom, resolveLoginUrl } from './origins.js';
 import { assertEnvName, createEnvSecretProvider, createMemorySecretProvider } from './provider.js';
 import { bindAuthProvider } from './bind.js';
 import { publicMetadata } from './report.js';
@@ -30,6 +30,8 @@ export interface AuthInvocation {
   nowMs?: number;
   postLoginUrl?: string;
   postLoginSelector?: string;
+  /** Path or absolute URL of the sign-in page. Resolved against the target origin. */
+  loginUrl?: string;
 }
 
 export type AuthResolution =
@@ -52,6 +54,10 @@ export async function resolveAuthInvocation(input: AuthInvocation): Promise<Auth
   }
   const policy = policyFrom(input.targetUrl, input.idpOrigins ?? []);
   if (!policy.ok) return blocked(input, 'target_rejected', true, policy.detail);
+  if (input.loginUrl && input.loginUrl.trim()) {
+    const login = resolveLoginUrl(policy.policy.targetOrigin, input.loginUrl);
+    if (!login.ok) return blocked(input, 'target_rejected', true, login.detail);
+  }
 
   if (input.manual) {
     return finish(input, await establishManualAuth({
@@ -83,6 +89,7 @@ export async function resolveAuthInvocation(input: AuthInvocation): Promise<Auth
       headless: input.headless !== false,
       postLoginUrl: input.postLoginUrl,
       postLoginSelector: input.postLoginSelector,
+      ...(input.loginUrl && input.loginUrl.trim() ? { loginUrl: input.loginUrl } : {}),
     }));
   }
   if (!input.sessionPath) {

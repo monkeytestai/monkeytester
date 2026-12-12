@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Optional `loginUrl` on `createAuthProvider` for `hosted_credentials` and `local_session`. A path (`/login`) or an absolute http(s) URL is resolved against `targetOrigin`. The www host and the apex host match. The fragment is removed. A cross-origin login URL is `target_rejected` (`auth_target_rejected`), and the detail does not include the URL. When `loginUrl` is omitted and the start page has no visible password field, sign-in opens one same-origin login link with `page.goto` (`Log in`, `Sign in`, `Login`, `Signin`, or `Account`, preferring `/login`, `/signin`, and `/account/login`). It does not click a button, submit a form to find the page, or follow another origin. `loginPathSource` is `loginUrl`, `root`, or `followed-link`. The recorded path has no query string. `AUTH_PROVIDER_ABI.authLoginUrl` is `true`. The contract string is still `monkeytester.auth.provider.v1`.
+
+### Fixed
+- Hosted sign-in can reach a password form that is not on the site root. Callers that only pass an origin, which is what a pasted homepage is, no longer stop with `password_field_not_found` when the form is linked from that page or named with `loginUrl`.
+
 ## [0.7.2-beta.7] — 2026-12-06
 
 ### Fixed

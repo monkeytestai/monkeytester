@@ -3,7 +3,7 @@
  * That is not a verified run and it does not say the site has no bugs.
  */
 
-import type { AuthOutcome, AuthPublicMetadata, AuthRejectContext, AuthRejectReason, AuthStatus } from './contract.js';
+import type { AuthLoginPathSource, AuthOutcome, AuthPublicMetadata, AuthRejectContext, AuthRejectReason, AuthStatus } from './contract.js';
 import type { OutcomeReason, RunOutcome, RunResult } from '../types.js';
 
 const DETAILS: Record<Exclude<AuthOutcome, 'authenticated'>, { reason: OutcomeReason; detail: string }> = {
@@ -111,6 +111,8 @@ export function publicMetadata(input: {
   thirdPartyDeniedCount?: number;
   rejectReason?: AuthRejectReason;
   rejectContext?: AuthRejectContext;
+  loginPathSource?: AuthLoginPathSource;
+  loginPath?: string;
 }): AuthPublicMetadata {
   const fallback = input.outcome === 'authenticated'
     ? 'Signed in for this process only. The session was not uploaded. Reports can contain private application data and are not scrubbed of that data. Screenshots and video are off. The hosted product does not hold this session.'
@@ -135,6 +137,8 @@ export function publicMetadata(input: {
     ...(input.thirdPartyOrigins && input.thirdPartyOrigins.length > 0 ? { thirdPartyOrigins: input.thirdPartyOrigins } : {}),
     ...(input.thirdPartyRequestCount ? { thirdPartyRequestCount: input.thirdPartyRequestCount } : {}),
     ...(input.thirdPartyDeniedCount ? { thirdPartyDeniedCount: input.thirdPartyDeniedCount } : {}),
+    ...(input.loginPathSource ? { loginPathSource: input.loginPathSource } : {}),
+    ...(input.loginPath ? { loginPath: input.loginPath } : {}),
     ...(input.rejectReason ? { rejectReason: input.rejectReason } : {}),
     ...(input.rejectContext ? { rejectContext: input.rejectContext } : {}),
   };

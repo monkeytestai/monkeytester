@@ -378,3 +378,257 @@ describe('form login field selection', () => {
     }
   }, 30_000);
 });
+
+describe('loginUrl and same-origin login link', () => {
+  const form = '<!doctype html><form method="post" action="/login"><input id="email" name="email" type="email" autocomplete="username"><input name="password" type="password"><button type="submit">Sign in</button></form>';
+  const account = '<!doctype html><p id="ready">Account</p>';
+
+  function appAt(handler: (req: IncomingMessage, res: ServerResponse, hits: string[]) => void) {
+    const hits: string[] = [];
+    return listen(async (req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      hits.push(`${req.method} ${url.pathname}`);
+      await handler(req, res, hits);
+    }).then(server => ({ ...server, hits }));
+  }
+
+  async function signed(port: number, extra: { targetUrl?: string; loginUrl?: string }) {
+    return establishFormAuth({
+      targetUrl: extra.targetUrl ?? `http://127.0.0.1:${port}/plain`,
+      provider: createMemorySecretProvider({ username: USER, password: PASSWORD }),
+      headless: true,
+      postLoginUrl: '/account',
+      ...(extra.loginUrl ? { loginUrl: extra.loginUrl } : {}),
+    });
+  }
+
+  it('opens a loginUrl path or absolute URL, and rejects a cross-origin loginUrl', async () => {
+    const app = await appAt(async (req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const page = (html: string) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(html);
+      };
+      if (req.method === 'POST' && url.pathname === '/login') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+        if (params.get('email') !== USER || params.get('password') !== PASSWORD) {
+          page('<!doctype html><p role="alert">Invalid credentials</p>');
+          return;
+        }
+        page(`<!doctype html><script>localStorage.setItem('bb-session','fixture-session-value');location.replace('/account');</script>`);
+        return;
+      }
+      if (url.pathname === '/login') {
+        page(form);
+        return;
+      }
+      if (url.pathname === '/account') {
+        page(account);
+        return;
+      }
+      page('<!doctype html><p>Home</p>');
+    });
+    try {
+      const byPath = await signed(app.port, { loginUrl: '/login#frag-token' });
+      expect(byPath.ok, JSON.stringify(byPath.ok ? byPath.metadata : byPath.metadata)).toBe(true);
+      if (byPath.ok) {
+        expect(byPath.metadata.loginPathSource).toBe('loginUrl');
+        expect(byPath.metadata.loginPath).toBe('/login');
+      }
+      expect(JSON.stringify(byPath.metadata)).not.toContain('frag-token');
+      expect(JSON.stringify(byPath.metadata)).not.toContain(PASSWORD);
+      expect(app.hits.some(hit => hit.includes('frag-token'))).toBe(false);
+
+      app.hits.length = 0;
+      const absolute = await signed(app.port, { loginUrl: `http://127.0.0.1:${app.port}/login?from=abs#section` });
+      expect(absolute.ok).toBe(true);
+      if (absolute.ok) {
+        expect(absolute.metadata.loginPathSource).toBe('loginUrl');
+        expect(absolute.metadata.loginPath).toBe('/login');
+      }
+      expect(JSON.stringify(absolute.metadata)).not.toContain('from=abs');
+      expect(JSON.stringify(absolute.metadata)).not.toContain('section');
+      expect(JSON.stringify(absolute.metadata)).not.toContain('?');
+
+      const before = app.hits.length;
+      const cross = await signed(app.port, { loginUrl: `https://evil.example/login?password=${PASSWORD}` });
+      expect(cross.ok).toBe(false);
+      if (!cross.ok) {
+        expect(cross.metadata.outcome).toBe('target_rejected');
+        expect(outcomeFromAuth(cross.metadata)?.outcome_reason).toBe('auth_target_rejected');
+        expect(cross.metadata.detail).not.toContain('evil.example');
+      }
+      expect(app.hits.length).toBe(before);
+      expect(JSON.stringify(cross)).not.toContain(PASSWORD);
+      expect(JSON.stringify(cross)).not.toContain('evil.example');
+    } finally {
+      await app.close();
+    }
+  }, 45_000);
+
+  it('allows a loginUrl on the www/apex twin and signs in there', async () => {
+    const app = await listen(async (req, res) => {
+      const host = String(req.headers.host || '');
+      const url = new URL(req.url || '/', `http://${host}`);
+      const page = (html: string) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(html);
+      };
+      if (req.method === 'POST' && url.pathname === '/login') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+        if (params.get('email') !== USER || params.get('password') !== PASSWORD) {
+          page('<!doctype html><p role="alert">Invalid credentials</p>');
+          return;
+        }
+        page(`<!doctype html><script>localStorage.setItem('bb-session','fixture-session-value');location.replace('/account');</script>`);
+        return;
+      }
+      if (url.pathname === '/login') {
+        page(form);
+        return;
+      }
+      if (url.pathname === '/account' || url.pathname === '/account/') {
+        page(account);
+        return;
+      }
+      page('<!doctype html><p>Home</p>');
+    });
+    try {
+      const result = await establishFormAuth({
+        targetUrl: `http://www.bb.localhost:${app.port}/`,
+        loginUrl: `http://bb.localhost:${app.port}/login`,
+        provider: createMemorySecretProvider({ username: USER, password: PASSWORD }),
+        headless: true,
+        postLoginUrl: '/account',
+      });
+      expect(result.ok, JSON.stringify(result.ok ? result.metadata : result.metadata)).toBe(true);
+      if (!result.ok) return;
+      expect(result.metadata.loginPathSource).toBe('loginUrl');
+      expect(result.metadata.loginPath).toBe('/login');
+      expect(JSON.stringify(result.metadata)).not.toContain(PASSWORD);
+      expect(result.storageState.origins.some(origin => origin.localStorage.some(item => item.name === 'bb-session'))).toBe(true);
+    } finally {
+      await app.close();
+    }
+  }, 30_000);
+
+  it('follows one same-origin login link and ignores buttons and off-origin links', async () => {
+    const hits: string[] = [];
+    const app = await listen(async (req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      hits.push(`${req.method} ${url.pathname}${url.search}`);
+      const page = (html: string) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(html);
+      };
+      if (req.method === 'POST' && url.pathname === '/login') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const params = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+        if (params.get('email') !== USER || params.get('password') !== PASSWORD) {
+          page('<!doctype html><p role="alert">Invalid credentials</p>');
+          return;
+        }
+        page(`<!doctype html><script>localStorage.setItem('bb-session','fixture-session-value');location.replace('/account');</script>`);
+        return;
+      }
+      if (req.method === 'POST') {
+        page('<!doctype html><p>posted</p>');
+        return;
+      }
+      if (url.pathname === '/login') {
+        page(form);
+        return;
+      }
+      if (url.pathname === '/account') {
+        page(account);
+        return;
+      }
+      if (url.pathname === '/') {
+        page('<!doctype html><header><a href="/account">Account</a><a href="/login?next=/account#skip">Log in</a></header><p>Home</p>');
+        return;
+      }
+      if (url.pathname === '/off') {
+        page('<!doctype html><a href="https://evil.example/login">Log in</a><a href="/pricing">Pricing</a><p>Home</p>');
+        return;
+      }
+      if (url.pathname === '/button') {
+        page('<!doctype html><form method="post" action="/clicked"><button type="submit">Log in</button></form>');
+        return;
+      }
+      if (url.pathname === '/role') {
+        page('<!doctype html><div role="link" href="/login">Sign in</div>');
+        return;
+      }
+      if (url.pathname === '/plain') {
+        page('<!doctype html><p>Welcome</p>');
+        return;
+      }
+      page('<!doctype html><p>Other</p>');
+    });
+    const run = (path: string) => establishFormAuth({
+      targetUrl: `http://127.0.0.1:${app.port}${path}`,
+      provider: createMemorySecretProvider({ username: USER, password: PASSWORD }),
+      headless: true,
+      postLoginUrl: '/account',
+    });
+    try {
+      const followed = await run('/');
+      expect(followed.ok, JSON.stringify(followed.ok ? followed.metadata : followed.metadata)).toBe(true);
+      if (followed.ok) {
+        expect(followed.metadata.loginPathSource).toBe('followed-link');
+        expect(followed.metadata.loginPath).toBe('/login');
+      }
+      expect(JSON.stringify(followed.metadata)).not.toContain('next=');
+      expect(JSON.stringify(followed.metadata)).not.toContain('skip');
+      expect(JSON.stringify(followed.metadata)).not.toContain('?');
+      expect(JSON.stringify(followed.metadata)).not.toContain(PASSWORD);
+
+      const off = await run('/off');
+      expect(off.ok).toBe(false);
+      if (!off.ok) {
+        expect(off.metadata.outcome).toBe('fields_not_found');
+        expect(outcomeFromAuth(off.metadata)?.outcome_reason).toBe('auth_fields_not_found');
+        expect(off.metadata.rejectReason).toBe('password_field_not_found');
+        expect(off.metadata.loginPathSource).toBe('root');
+        expect(off.metadata.rejectContext?.loginPathSource).toBe('root');
+        expect(off.metadata.rejectContext?.path).toBe('/off');
+        expect(off.metadata.loginPath).toBe('/off');
+      }
+      expect(hits.some(hit => hit.includes('/pricing'))).toBe(false);
+      expect(JSON.stringify(off)).not.toContain('evil.example');
+
+      hits.length = 0;
+      const button = await run('/button');
+      expect(button.ok).toBe(false);
+      if (!button.ok) {
+        expect(button.metadata.rejectReason).toBe('password_field_not_found');
+        expect(outcomeFromAuth(button.metadata)?.outcome_reason).toBe('auth_fields_not_found');
+        expect(button.metadata.loginPathSource).toBe('root');
+        expect(button.metadata.rejectContext?.path).toBe('/button');
+      }
+      expect(hits.some(hit => hit.startsWith('POST '))).toBe(false);
+      expect(hits.some(hit => hit.includes('/clicked'))).toBe(false);
+
+      const plain = await run('/plain');
+      expect(plain.ok).toBe(false);
+      if (!plain.ok) {
+        expect(plain.metadata.outcome).toBe('fields_not_found');
+        expect(outcomeFromAuth(plain.metadata)?.outcome_reason).toBe('auth_fields_not_found');
+        expect(plain.metadata.rejectReason).toBe('password_field_not_found');
+        expect(plain.metadata.loginPathSource).toBe('root');
+        expect(plain.metadata.loginPath).toBe('/plain');
+      }
+
+      const role = await run('/role');
+      expect(role.ok, JSON.stringify(role.ok ? role.metadata : role.metadata)).toBe(true);
+      if (role.ok) expect(role.metadata.loginPathSource).toBe('followed-link');
+    } finally {
+      await app.close();
+    }
+  }, 60_000);
+});

@@ -268,6 +268,35 @@ export function siteHostKey(hostname: string): string {
   return hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
 }
 
+const LOGIN_URL_REJECTED = 'The login URL is not an http(s) page on the authorized origin. Nothing was submitted. This is not a verified run.';
+
+/**
+ * Resolve `loginUrl` against the target origin. A path (`/login`) or an
+ * absolute http(s) URL is accepted. The fragment is removed. The result
+ * must be the target origin or its www/apex twin. The detail names no URL.
+ */
+export function resolveLoginUrl(targetOrigin: string, loginUrl: string):
+  | { ok: true; url: string; path: string }
+  | { ok: false; detail: string } {
+  const policy = policyFrom(targetOrigin, []);
+  if (!policy.ok) return { ok: false, detail: LOGIN_URL_REJECTED };
+  const raw = loginUrl.trim();
+  if (!raw) return { ok: false, detail: LOGIN_URL_REJECTED };
+  let url: URL;
+  try { url = new URL(raw, policy.policy.targetOrigin); }
+  catch { return { ok: false, detail: LOGIN_URL_REJECTED }; }
+  url.hash = '';
+  if (url.username || url.password || /[?&](?:password|passwd|pwd|token|secret|code)=/i.test(url.search)) {
+    return { ok: false, detail: LOGIN_URL_REJECTED };
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return { ok: false, detail: LOGIN_URL_REJECTED };
+  }
+  if (!sameSiteUrl(url, policy.policy)) return { ok: false, detail: LOGIN_URL_REJECTED };
+  const path = url.pathname || '/';
+  return { ok: true, url: url.href, path };
+}
+
 /**
  * The target origin, an allowed IdP, or the www/apex twin of the target.
  * Same protocol and port. `shop.example.com` does not match `example.com`.

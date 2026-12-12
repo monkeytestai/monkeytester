@@ -61,10 +61,17 @@ export interface AuthFieldDescriptor {
   id: string;
 }
 
+/** How the sign-in page was chosen. The page itself is a path, with no query string. */
+export type AuthLoginPathSource = 'loginUrl' | 'root' | 'followed-link';
+
 export interface AuthRejectContext {
   field?: AuthFieldDescriptor;
   /** Path only. No query string. */
   path?: string;
+  /** How that path was chosen. Additive. */
+  loginPathSource?: AuthLoginPathSource;
+  /** Pathname of the sign-in page. No query string. Additive. */
+  loginPath?: string;
   sessionSignals?: Array<'cookie' | 'localStorage' | 'sessionStorage'>;
 }
 
@@ -108,6 +115,13 @@ export interface AuthPublicMetadata {
   rejectReason?: AuthRejectReason;
   /** Field descriptor, path, and session signals for that rejection. Additive. */
   rejectContext?: AuthRejectContext;
+  /**
+   * How the sign-in page was chosen. `loginPath` is that page's pathname,
+   * with no query string. Omitted when sign-in never chose a page. Additive.
+   */
+  loginPathSource?: AuthLoginPathSource;
+  /** Pathname only. No query string. Additive. */
+  loginPath?: string;
 }
 
 export interface AuthCookie {
@@ -211,6 +225,12 @@ export const AUTH_PROVIDER_ABI = Object.freeze({
    * mutating requests, and credential material stay blocked.
    */
   authSubresources: 'third-party-allowed' as const,
+  /**
+   * `loginUrl` is optional. A path or absolute http(s) URL is resolved
+   * against the target origin, including the www/apex twin. When it is
+   * omitted, one same-origin login link may be opened with `page.goto`.
+   */
+  authLoginUrl: true as const,
   /** `RuntimeAuthProvider.open` may repeat until `close`. That is not `createAuthProvider`. */
   runtimeSession: 'repeatable-until-close' as const,
   hostedProduct: false as const,
