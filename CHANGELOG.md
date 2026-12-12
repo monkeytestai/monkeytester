@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2-beta.9] — 2026-12-12
+
+### Fixed
+- A signed-in crawl keeps the buttons, links, and forms it scraped. It still does not store or send the document title, headings, or body text, and it still does not take screenshots. Pages are no longer recorded as having no controls. The scrape waits for a control when a signed-in page has painted text but not yet hydrated its buttons.
+- When the customer is already signed in, the planner is asked for signed-in journeys on the crawled pages, including account pages. It is not told to skip those pages or to fill the plan with public journeys only. Login, sign-up, logout, password changes, payment, and account deletion stay out. `includeAuthFlows: false` still omits login and sign-up flows. A signed-in run does not add the engine's password-typing auth checks.
+- A signed-in frontier treats query and hash variants of the same path as one page, and it seeds `postLoginUrl` and the path the sign-in browser landed on (`landedPath`, pathname only).
+- When the planner model returns no usable flows, the plan notes list the pages visited, the controls found, and the fallback reason.
+
+### Added
+- `auth.sessionEstablished` is true only when `status` is `authenticated`. That means the session was established. It is not a site-test pass. A host that stores `auth.passed` for "the site had no bugs" should keep that separate.
+- `screenshot_count` is how many page screenshots were written. `public_screens` stays the count of crawled pages that are not auth-gated. A signed-in crawl has `screenshot_count` 0 because capture is off.
+
 ## [0.7.2-beta.8] — 2026-12-12
 
 ### Added

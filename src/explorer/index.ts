@@ -74,6 +74,7 @@ import {
   sameCrawlPage,
   seedCrawlQueue,
   selectOutboundLinks,
+  signedInPageUrl,
   urlsFromRobots,
   urlsFromSitemap,
   wasVisited,
@@ -81,6 +82,7 @@ import {
   type DiscoveredLink,
 } from './queue.js';
 import { decideAuthGated, screenFingerprint } from './screens.js';
+import { signedInPageRecord } from './signedInPage.js';
 
 export interface ExploreOptions {
   /** Hard cap on how many pages the explorer visits. Default 8. */
@@ -113,6 +115,17 @@ export interface ExploreOptions {
   allowHostedAuthWithoutProxy?: boolean;
   /** Abort closes the browser and stops the crawl. The map is marked `cancelled`. */
   signal?: AbortSignal;
+  /**
+   * Path or absolute URL that is visible only after sign-in. Seeded into
+   * the frontier when `storageState` is set, so the crawl reaches it before
+   * the page budget is spent on repeated shop links. Anonymous crawls ignore it.
+   */
+  postLoginUrl?: string;
+  /**
+   * Pathname the sign-in browser landed on, with no query. Seeded with
+   * `postLoginUrl` on a signed-in crawl.
+   */
+  landedPath?: string;
 }
 
 export async function explore(
@@ -139,8 +152,12 @@ async function exploreScoped(
   const events      = opts.events ?? noopBus();
 
   const visited = new Set<string>();
-  const start = canonicalPageUrl(startUrl);
-  const queue: CrawlQueueItem[] = seedCrawlQueue(startUrl);
+  const signedIn = Boolean(opts.storageState);
+  const queue: CrawlQueueItem[] = seedCrawlQueue(startUrl, {
+    signedIn,
+    postLoginUrl: opts.postLoginUrl,
+    landedPath: opts.landedPath,
+  });
     const pages: SiteMapPage[] = [];
     const seenScreens = new Set<string>();
   const failures: { url: string; reason: string }[] = [];
@@ -232,6 +249,7 @@ async function exploreScoped(
       listed.slice(0, room).map(item => ({ url: item.url, fromSitemap: item.fromSitemap })),
       authUrlsQueued,
       AUTH_LINK_BUDGET,
+      { signedIn },
     );
 
     while (queue.length > 0 && pages.length < maxPages && !opts.signal?.aborted){
@@ -262,10 +280,16 @@ async function exploreScoped(
           undefined,
           { timeout: 8_000 },
         ).catch(() => {});
+        // A signed-in SPA can paint a loading sentence before its buttons
+        // exist. The text wait above is then already satisfied, and the
+        // scrape would record an empty control list. Wait for a control
+        // when none is in the DOM yet. Anonymous pages are unchanged.
+        if (signedIn) await waitForInteractive(page, 4_000);
         await waitForSettledLocation(page);
         const url = crawledPageUrl(requestedUrl, page.url(), startUrl);
-        rememberVisited(visited, url);
-        if (pages.some(existing => sameCrawlPage(existing.url, url))) {
+        const identity = signedIn ? signedInPageUrl(url) : url;
+        rememberVisited(visited, identity);
+        if (pages.some(existing => sameCrawlPage(existing.url, identity))) {
           // A redirect landed on a page already recorded (root → /?mode=signin).
           // Do not spend another page slot on it.
           continue;
@@ -297,9 +321,11 @@ async function exploreScoped(
         // because the LLM returned malformed JSON is overkill.
         let summary: { summary: string; interactive: SiteMapInteractive[]; authGated: boolean };
         let pageWarnings: string[] | undefined;
-        if (opts.storageState) {
+        if (signedIn) {
+          // Structural controls are kept below. Page text is not sent to the
+          // model. authGated is decided from the scraped fields, not this stub.
           summary = {
-            summary: 'Signed-in page. Page text was not stored or sent to the model.',
+            summary: '',
             authGated: false,
             interactive: [],
           };
@@ -326,7 +352,10 @@ async function exploreScoped(
 
         const forms = skeleton.forms.filter(form => form.action || form.fields.length > 0 || form.submitLabel);
         const controls = skeleton.controls.filter(control => control.label);
-        const outbound = selectOutboundLinks(linksOnCrawlSite(skeleton.links, startUrl));
+        const linkSource = signedIn
+          ? skeleton.links.map(link => ({ ...link, url: signedInPageUrl(link.url) }))
+          : skeleton.links;
+        const outbound = selectOutboundLinks(linksOnCrawlSite(linkSource, startUrl));
         // Password field or auth URL is decisive. The model flag is only a
         // secondary signal when those two are absent.
         const labels = [
@@ -348,14 +377,16 @@ async function exploreScoped(
         if (fingerprint && seenScreens.has(fingerprint)) continue;
         if (fingerprint) seenScreens.add(fingerprint);
 
-        const sm: SiteMapPage = opts.storageState ? {
-          url: stripQuery(url),
-          title: '',
-          summary: summary.summary,
-          interactive: [],
-          outboundLinks: outbound.map(link => stripQuery(link.url)),
+        const sm: SiteMapPage = signedIn ? signedInPageRecord(identity, {
+          forms,
+          inputs: skeleton.inputs,
+          controls,
+          links: outbound,
+        }, {
           authGated,
-        } : {
+          outboundLinks: outbound.map(link => link.url),
+          ...(next.fromSitemap ? { fromSitemap: true } : {}),
+        }) : {
           url,
           title: skeleton.title,
           summary: summary.summary,
@@ -375,9 +406,9 @@ async function exploreScoped(
         opts.onPage?.(sm);
         events.emit({
           phase: 'explorer', type: 'explore.page_visited',
-          message: `Explored ${url}`,
+          message: `Explored ${signedIn ? identity : url}`,
           data: {
-            url,
+            url: signedIn ? identity : url,
             title: sm.title,
             summary: sm.summary,
             screenshot: screenshotPath ? basename(screenshotPath) : undefined,
@@ -388,7 +419,7 @@ async function exploreScoped(
         // Keep following links from an auth wall. Auth URLs have their own
         // budget so a sign-in page can still reach signup and forgot-password
         // without filling the whole crawl with account screens.
-        authUrlsQueued = enqueueLinks(queue, visited, outbound, authUrlsQueued, AUTH_LINK_BUDGET);
+        authUrlsQueued = enqueueLinks(queue, visited, outbound, authUrlsQueued, AUTH_LINK_BUDGET, { signedIn });
         for (const link of outbound) {
           if (sameCrawlPage(link.url, sm.url)) continue;
           for (const existing of pages) {
@@ -423,14 +454,19 @@ async function exploreScoped(
       }, secretNeedles(opts.storageState)));
     }
 
-    const overall = await summariseSiteBestEffort(llm, startUrl, pages, (message, detail) => {
-      warnings.push(message, modelErrorWarning(detail));
-      events.emit({
-        phase: 'explorer', type: 'explore.warning',
-        message,
-        data: { detail },
+    // A signed-in site summary is built from paths and control labels.
+    // The model is not told it "never logged in", and it is not given page
+    // body text. That prompt was describing every page as empty.
+    const overall = signedIn
+      ? fallbackSiteSummary(startUrl, pages)
+      : await summariseSiteBestEffort(llm, startUrl, pages, (message, detail) => {
+        warnings.push(message, modelErrorWarning(detail));
+        events.emit({
+          phase: 'explorer', type: 'explore.warning',
+          message,
+          data: { detail },
+        });
       });
-    });
 
     events.emit({
       phase: 'explorer', type: 'explore.complete',
@@ -538,17 +574,6 @@ async function listedSiteUrls(
   return found;
 }
 
-function stripQuery(value: string): string {
-  try {
-    const url = new URL(value);
-    url.search = '';
-    url.hash = '';
-    return url.href;
-  } catch {
-    return value;
-  }
-}
-
 function discoveryAllowed(url: string, scope: string, policy?: AuthOriginPolicy): boolean {
   if (!isSameCrawlSite(url, scope)) return false;
   if (!policy) return true;
@@ -582,6 +607,16 @@ async function readDiscoveryText(
   } catch {
     return undefined;
   }
+}
+
+/** Signed-in pages can hydrate after the first text paint. Anonymous crawls do not use this. */
+async function waitForInteractive(page: Page, timeoutMs: number): Promise<void> {
+  const selector = 'a[href], button, [role="button"], input:not([type="hidden"]), textarea, select, [role="link"]';
+  const present = await page.locator(selector).count().catch(() => 0);
+  if (present > 0) return;
+  await page.waitForFunction(() => {
+    return document.querySelectorAll('a[href], button, [role="button"], input:not([type="hidden"]), textarea, select, [role="link"]').length > 0;
+  }, undefined, { timeout: timeoutMs }).catch(() => {});
 }
 
 function skeletonHasPassword(skeleton: PageSkeleton): boolean {

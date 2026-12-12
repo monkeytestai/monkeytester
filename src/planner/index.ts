@@ -28,6 +28,7 @@ import { humanStepLabel } from '../trace/stepLabel.js';
 import { plansCompleteSignup } from '../signup/detect.js';
 import { plansDisallowedSensitiveSubmit } from '../runner/sensitive.js';
 import { MODEL_CREDENTIAL_RULE, signedInPlanRules } from '../auth/contract.js';
+import { formHasPassword, isUnsafeSignedInAction } from './signedInSafety.js';
 import { BASIC_PRESET, type PlanFocus } from '../depth.js';
 
 export interface PlannerOptions {
@@ -121,9 +122,13 @@ export async function plan(
   const system = `You are a senior QA architect. You have just been handed a structured crawl of a real website. Your job is to design a small set of high-quality user journeys — the kind a staff engineer would put on a release checklist — not a pile of brittle UI assertions.
 
 How to think:
-  1. First understand the product: who is the visitor, what jobs can they complete without an account, what is marketing vs. application vs. legal.
-  2. Then pick DISTINCT journeys that protect the most user value (apply, shop, compare, contact, read a key page, complete a public form).
-  3. Each flow must be a realistic anonymous-visitor path using ONLY controls the crawl actually saw.
+  1. First understand the product: ${opts.signedIn
+    ? 'who the signed-in customer is, what jobs they can complete with the session already established, what is account vs. application vs. legal.'
+    : 'who is the visitor, what jobs can they complete without an account, what is marketing vs. application vs. legal.'}
+  2. Then pick DISTINCT journeys that protect the most user value (apply, shop, compare, contact, read a key page, complete a form the crawl showed).
+  3. ${opts.signedIn
+    ? 'Each flow must be a realistic signed-in path using ONLY controls the crawl actually saw.'
+    : 'Each flow must be a realistic anonymous-visitor path using ONLY controls the crawl actually saw.'}
 
 Hard rules:
   - Plan ONLY against pages and controls in the crawl. startUrl must be one of the visited page URLs.
@@ -140,7 +145,9 @@ Hard rules:
   - outcomeCheck.kind is one of text_visible, text_absent, url_changed, url_includes, url_unchanged, element_visible, element_absent, validation_visible, observable_response. text_visible, text_absent, url_includes, element_visible, and element_absent require value.
   - For each form journey, include a success check and an error or edge check (empty submit, invalid value, or a boundary) when the budget allows. Both use only crawled fields and the crawled submit control. Neither check is a completed account sign-up, password reset, OTP or magic-link send, newsletter subscribe, checkout, account deletion, or a contact, enquiry, feedback, support, quote, or get-in-touch message. Empty or invalid validation on those forms is allowed. Do not plan the final submit. The engine never sends a contact message.
   - severityIfFails = critical only if a real user cannot complete a core job (apply, pay, submit, checkout). Visual polish is minor.
-  - Do NOT emit kind "auth_required". The engine adds sign-in checks itself. If every crawled page is an auth wall, return "flows": [].
+  - ${opts.signedIn
+    ? 'Do NOT emit kind "auth_required". Do not return "flows": [] only because the crawled pages need the session that is already signed in. Return "flows": [] only when the crawl lists no control a signed-in customer can use without typing a credential, signing out, or taking a destructive account action.'
+    : 'Do NOT emit kind "auth_required". The engine adds sign-in checks itself. If every crawled page is an auth wall, return "flows": [].'}
   - ${MODEL_CREDENTIAL_RULE}
 
 Each flow has the shape:
@@ -163,9 +170,9 @@ Each flow has the shape:
 Product:     ${siteMap.productName || '(not named)'}
 Site type:   ${siteMap.siteType}
 Description: ${siteMap.summary}
-Public journeys a visitor can complete:
+${opts.signedIn ? 'Journeys a signed-in customer can complete:' : 'Public journeys a visitor can complete:'}
 ${journeys.length ? journeys.map(j => `  - ${j}`).join('\n') : '  (none inferred — infer carefully from pages below)'}
-Login / account surfaces noticed (do not enter unless instructed):
+${opts.signedIn ? 'Login surfaces noticed (do not type credentials or sign out):' : 'Login / account surfaces noticed (do not enter unless instructed):'}
 ${authSurfaces.length ? authSurfaces.map(s => `  - ${s}`).join('\n') : '  (none)'}
 
 Pages explored:
@@ -192,17 +199,15 @@ ${siteMap.pages.map(p => `
 
 Per-call constraints:
   - Produce AT MOST ${maxFlows} flows total. When the crawl has enough distinct controls, produce at least ${Math.min(5, maxFlows)}. Do not pad with a page or control that is not listed above.
-  - Fill the quota with executable public journeys first. A form journey should have a success check and an error or edge check when both fit.
+  - Fill the quota with executable ${opts.signedIn ? 'signed-in' : 'public'} journeys first. A form journey should have a success check and an error or edge check when both fit.
   - Every step must name a control or content that appears in the crawl above. If you cannot, return no flows.
-  - ${includeAuth
-      ? 'Do NOT add kind="auth_required" flows and do NOT invent credentials. Sign-in and password-reset checks are added by the engine from crawled password fields. If the crawl has no public control, return "flows": [].'
-      : 'Do NOT include login, sign-in, OTP, password-reset, or any flow that needs an existing account. Skip auth-gated pages. Fill the plan with public journeys only.'}
+  - ${authConstraint(includeAuth, opts.signedIn === true)}
   - ${opts.signupInbox
       ? 'An inbox is configured. A detected sign-up form must be tested. The engine adds exactly one sign-up flow for it. Do not skip that form, and do not add a second completed sign-up or invent an email address.'
       : 'No inbox is configured. Do not plan a completed sign-up or account creation. The engine adds validation checks only (empty, invalid email, password mismatch) and will not create an account.'}
   - If a crawled page lists a public form under "forms:", the engine reserves one flow that starts on that page and submits that form when the flow budget is at least 1, even if every other flow is a shopping journey. Prefer a POST contact, help, support, or feedback form over a search box. Use only the scraped fields and submit label. Do not invent a form URL or a field the crawl did not list. A flow that merely says "submit" on that page does not replace the reserved one.
   - Scraped "controls:" are real buttons and links. The engine also keeps grounded flows for an enabled button, a link whose target was not crawled, and a disabled button when the budget allows. Do not invent a control that is not listed.
-${opts.focus === 'forms-search-cta' ? `  - This is a Quick pass. Bias the journeys to public forms, search, and primary calls to action. Do not spend a slot on a disabled control.\n` : ''}${opts.signedIn ? `  - ${signedInPlanRules(true)}\n` : ''}
+${opts.focus === 'forms-search-cta' ? `  - This is a Quick pass. Bias the journeys to ${opts.signedIn ? 'forms, search, and primary calls to action a signed-in customer can use. Do not spend a slot on logout, a password change, or a disabled control' : 'public forms, search, and primary calls to action. Do not spend a slot on a disabled control'}.\n` : ''}${opts.signedIn ? `  - ${signedInPlanRules(true)}\n` : ''}
 Reply with JSON:
 {
   "flows": [ ... ],
@@ -238,11 +243,19 @@ Reply with JSON:
       const names = unsafeSensitive.map(flow => flow.name).join(', ');
       modelProblem = [modelProblem, `Dropped sensitive submit flow${unsafeSensitive.length === 1 ? '' : 's'} (${names}). Validation-only checks remain.`].filter(Boolean).join(' ');
     }
+    if (opts.signedIn) {
+      const unsafe = flows.filter(flow => isUnsafeSignedInAction([flow.name, flow.description, ...flow.steps.map(step => step.action)].join(' ')));
+      if (unsafe.length > 0) {
+        flows = flows.filter(flow => !unsafe.includes(flow));
+        const names = unsafe.map(flow => flow.name).join(', ');
+        modelProblem = [modelProblem, `Dropped signed-in flow${unsafe.length === 1 ? '' : 's'} that would log out, change a password, pay, or delete an account (${names}).`].filter(Boolean).join(' ');
+      }
+    }
     modelNotes = typeof result.notes === 'string' ? result.notes : undefined;
     const rawCount = Array.isArray(result.flows)
       ? result.flows.length
       : (result.flows && typeof result.flows === 'object' ? 1 : 0);
-    if (rawCount === 0 && loginWall) {
+    if (rawCount === 0 && loginWall && !opts.signedIn) {
       modelNotes = [modelNotes, 'Every crawled page is a login wall, so the planner returned no journeys.'].filter(Boolean).join(' ');
     } else if (rawCount === 0 || salvaged.flows.length === 0) {
       modelProblem = rawCount > 0
@@ -280,7 +293,8 @@ Reply with JSON:
       const extra = salvageModelFlows(more.flows).flows
         .filter(flow => !isAuthNegativeFlowId(flow.id) && !isPageCheckFlowId(flow.id))
         .filter(flow => !plansCompleteSignup(flow))
-        .filter(flow => !plansDisallowedSensitiveSubmit(flow, { inbox: opts.signupInbox === true }));
+        .filter(flow => !plansDisallowedSensitiveSubmit(flow, { inbox: opts.signupInbox === true }))
+        .filter(flow => !opts.signedIn || !isUnsafeSignedInAction([flow.name, flow.description, ...flow.steps.map(step => step.action)].join(' ')));
       flows = mergeById(flows, extra);
     } catch {
       // The thin plan is still usable. Grounding adds the crawl floor.
@@ -290,7 +304,7 @@ Reply with JSON:
   const reconciled = reconcileModelFlows(flows, siteMap);
   flows = reconciled.flows;
 
-  const grounded = groundFlows(siteMap, flows, maxFlows, opts.focus, opts.pageChecks !== false, opts.maxPages, opts.signupInbox === true);
+  const grounded = groundFlows(siteMap, flows, maxFlows, opts.focus, opts.pageChecks !== false, opts.maxPages, opts.signupInbox === true, opts.signedIn === true);
   flows = grounded.flows;
   if (plannerFallback && modelProblem) {
     const kept = flows.length > 0
@@ -306,7 +320,9 @@ Reply with JSON:
   }
   const notes = [
     modelNotes,
-    modelProblem ? `Planner model response could not be used in full. ${truncate(modelProblem, 400)}` : '',
+    plannerFallback
+      ? plannerFallbackNotes(siteMap, modelProblem)
+      : (modelProblem ? `Planner model response could not be used in full. ${truncate(modelProblem, 400)}` : ''),
     reconciled.note,
     grounded.note,
   ].filter(Boolean).join(' ') || undefined;
@@ -347,8 +363,15 @@ Reply with JSON:
  * controls, capped at `maxFlows`. Used when the planner model throws before
  * `plan()` can finish, so `executeAndTriage` still has flows to run.
  */
-export function groundedTestPlan(siteMap: SiteMap, maxFlows: number, preface?: string, focus?: PlanFocus, pageChecks = true): TestPlan {
-  const grounded = groundFlows(siteMap, [], maxFlows, focus, pageChecks);
+export function groundedTestPlan(
+  siteMap: SiteMap,
+  maxFlows: number,
+  preface?: string,
+  focus?: PlanFocus,
+  pageChecks = true,
+  signedIn = false,
+): TestPlan {
+  const grounded = groundFlows(siteMap, [], maxFlows, focus, pageChecks, undefined, false, signedIn);
   return {
     startUrl: siteMap.startUrl,
     siteType: siteMap.siteType,
@@ -405,17 +428,21 @@ function groundFlows(
   pageChecks = true,
   maxPages?: number,
   signupInbox = false,
+  signedIn = false,
 ): { flows: TestFlow[]; note?: string } {
   const capped = modelFlows.slice(0, Math.max(0, maxFlows));
-  const ensured = ensurePublicFormFlow(capped, siteMap, maxFlows);
-  const faults = ensureFaultSurfaceFlows(ensured.flows, siteMap, maxFlows);
+  const ensured = ensurePublicFormFlow(capped, siteMap, maxFlows, signedIn);
+  const faults = ensureFaultSurfaceFlows(ensured.flows, siteMap, maxFlows, signedIn);
   const focused = focus === 'forms-search-cta'
-    ? applyFormsSearchCtaFocus(faults.flows, siteMap, maxFlows)
+    ? applyFormsSearchCtaFocus(faults.flows, siteMap, maxFlows, signedIn)
     : undefined;
   const budgeted = focused ? focused.flows : faults.flows;
-  const auth = buildAuthNegativeFlows(siteMap);
+  // A signed-in crawl must not type a password or start a new account.
+  // includeAuthFlows still decides whether the model may mention login
+  // and sign-up; those engine flows would submit credentials.
+  const auth = signedIn ? { flows: [] as TestFlow[], note: undefined as string | undefined } : buildAuthNegativeFlows(siteMap);
   const authFlows = auth.flows.slice(0, BASIC_PRESET.engineFlowCaps.authNegative);
-  const signup = buildSignupFlows(siteMap, { inbox: signupInbox });
+  const signup = signedIn ? { flows: [] as TestFlow[], note: undefined as string | undefined } : buildSignupFlows(siteMap, { inbox: signupInbox });
   const checks = pageChecks ? buildPageCheckFlows(siteMap, maxPages) : { flows: [], note: undefined as string | undefined };
   const deduped = dedupePlannedFlows([...budgeted, ...authFlows, ...signup.flows, ...checks.flows], siteMap);
   const added = focused
@@ -471,6 +498,49 @@ function formatInputs(page: Pick<SiteMapPage, 'inputs' | 'forms'>): string {
 
 function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+/**
+ * Per-call auth sentence. `includeAuthFlows` still gates login and sign-up.
+ * A signed-in plan does not tell the model to skip account pages or to
+ * fill the plan with public journeys only.
+ */
+export function authConstraint(includeAuth: boolean, signedIn: boolean): string {
+  if (signedIn && includeAuth) {
+    return 'The customer is already signed in. Plan journeys from the controls listed above, including account pages. Do NOT add kind="auth_required" flows and do NOT invent credentials. Do not plan a second login, a sign-up, logout, or a password change. Do not return "flows": [] when the crawl lists a usable control.';
+  }
+  if (signedIn) {
+    return 'The customer is already signed in. Do NOT include login, sign-in, sign-up, OTP, password-reset, or logout. include-auth is off, so those flows stay out. Plan the other signed-in journeys on the crawled pages, including account pages. Do not skip those pages and do not return "flows": [] when the crawl lists a usable control.';
+  }
+  if (includeAuth) {
+    return 'Do NOT add kind="auth_required" flows and do NOT invent credentials. Sign-in and password-reset checks are added by the engine from crawled password fields. If the crawl has no public control, return "flows": [].';
+  }
+  return 'Do NOT include login, sign-in, OTP, password-reset, or any flow that needs an existing account. Skip auth-gated pages. Fill the plan with public journeys only.';
+}
+
+/**
+ * Shown when the model returns nothing the runner can execute. Lists the
+ * pages and controls the crawl actually kept, plus why the model was discarded.
+ */
+export function plannerFallbackNotes(siteMap: SiteMap, reason?: string): string {
+  const urls = siteMap.pages.map(page => page.url);
+  const labels: string[] = [];
+  let total = 0;
+  for (const page of siteMap.pages) {
+    const named = (page.controls ?? []).map(control => control.label.trim()).filter(Boolean);
+    const source = named.length > 0 ? named : page.interactive.map(item => item.label.trim()).filter(Boolean);
+    total += source.length;
+    for (const label of source) {
+      if (labels.includes(label)) continue;
+      labels.push(label);
+    }
+  }
+  const listed = labels.slice(0, 12);
+  const controlText = total === 0
+    ? '0'
+    : `${total} (${listed.join(', ')}${total > listed.length ? ', …' : ''})`;
+  const why = truncate((reason || 'Planner model returned no flow list.').replace(/\s+/g, ' ').trim(), 400);
+  return `Pages visited (${urls.length}): ${urls.join(', ') || '(none)'}. Controls found: ${controlText}. Planner fallback: ${why}`;
 }
 
 function isLoginWall(siteMap: SiteMap): boolean {

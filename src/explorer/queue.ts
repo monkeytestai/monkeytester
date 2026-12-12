@@ -66,6 +66,25 @@ export function canonicalPageUrl(value: string): string {
   }
 }
 
+/**
+ * Signed-in page identity. Query and hash are not separate pages: a shop
+ * link often repeats as `/shop?sort=`, `/shop#top`, and `/shop`. The hash
+ * is already dropped by `canonicalPageUrl`. The query is dropped only for
+ * a signed-in crawl, because those variants were filling the page budget
+ * before `/account` was reached. An anonymous crawl still keeps the query.
+ */
+export function signedInPageUrl(value: string): string {
+  const canonical = canonicalPageUrl(value);
+  try {
+    const url = new URL(canonical);
+    url.search = '';
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return canonical;
+  }
+}
+
 const CRAWL_ASSET = /\.(png|jpe?g|gif|svg|pdf|zip|ico|webp|avif|mp4|webm)(\?.*)?$/i;
 
 /**
@@ -189,14 +208,31 @@ export function looksLikeAuthUrl(value: string): boolean {
  * reported as a broken link. A page that actually links the root still
  * enqueues it later.
  */
-export function seedCrawlQueue(startUrl: string): CrawlQueueItem[] {
-  const start = canonicalPageUrl(startUrl);
+export function seedCrawlQueue(
+  startUrl: string,
+  opts?: { signedIn?: boolean; postLoginUrl?: string; landedPath?: string },
+): CrawlQueueItem[] {
+  const normalize = (value: string) => opts?.signedIn ? signedInPageUrl(value) : canonicalPageUrl(value);
+  const start = normalize(startUrl);
   const urls = [start];
-  try {
-    const parsed = new URL(start);
-    const bare = canonicalPageUrl(`${parsed.origin}${parsed.pathname}`);
-    if (!urls.some(existing => sameCrawlPage(existing, bare))) urls.push(bare);
-  } catch { /* keep the start URL */ }
+  if (!opts?.signedIn) {
+    try {
+      const parsed = new URL(start);
+      const bare = canonicalPageUrl(`${parsed.origin}${parsed.pathname}`);
+      if (!urls.some(existing => sameCrawlPage(existing, bare))) urls.push(bare);
+    } catch { /* keep the start URL */ }
+  }
+  if (opts?.signedIn) {
+    for (const extra of [opts.postLoginUrl, opts.landedPath]) {
+      if (!extra) continue;
+      let absolute = '';
+      try { absolute = new URL(extra, start).href; }
+      catch { continue; }
+      if (!isSameCrawlSite(absolute, start)) continue;
+      const seeded = normalize(absolute);
+      if (!urls.some(existing => sameCrawlPage(existing, seeded))) urls.push(seeded);
+    }
+  }
   return urls.map(url => ({ url, surface: isFormSurfaceLink({ url }) }));
 }
 
@@ -295,10 +331,11 @@ export function enqueueLinks(
   links: DiscoveredLink[],
   authUrlsQueued: number,
   authLimit = AUTH_LINK_BUDGET,
+  opts?: { signedIn?: boolean },
 ): number {
   let authQueued = authUrlsQueued;
   for (const link of links) {
-    const url = canonicalPageUrl(link.url);
+    const url = opts?.signedIn ? signedInPageUrl(link.url) : canonicalPageUrl(link.url);
     if (!url) continue;
     const existing = queue.find(item => sameCrawlPage(item.url, url));
     if (existing) {
@@ -331,8 +368,16 @@ export function planCrawlOrder(input: {
   startUrl: string;
   maxPages: number;
   edges: Record<string, DiscoveredLink[]>;
+  /** Drop query and hash variants, and seed the post-login path. */
+  signedIn?: boolean;
+  postLoginUrl?: string;
+  landedPath?: string;
 }): string[] {
-  const queue: CrawlQueueItem[] = seedCrawlQueue(input.startUrl);
+  const queue: CrawlQueueItem[] = seedCrawlQueue(input.startUrl, {
+    signedIn: input.signedIn,
+    postLoginUrl: input.postLoginUrl,
+    landedPath: input.landedPath,
+  });
   const visited = new Set<string>();
   const order: string[] = [];
   let surfaceVisited = 0;
@@ -350,17 +395,30 @@ export function planCrawlOrder(input: {
     rememberVisited(visited, next.url);
     order.push(next.url);
     if (isFormSurfaceLink({ url: next.url })) surfaceVisited += 1;
-    const discovered = linksOnCrawlSite(edgesFor(input.edges, next.url), input.startUrl);
-    authUrlsQueued = enqueueLinks(queue, visited, selectOutboundLinks(discovered), authUrlsQueued);
+    const discovered = linksOnCrawlSite(edgesFor(input.edges, next.url, input.signedIn), input.startUrl);
+    authUrlsQueued = enqueueLinks(
+      queue,
+      visited,
+      selectOutboundLinks(discovered),
+      authUrlsQueued,
+      AUTH_LINK_BUDGET,
+      { signedIn: input.signedIn },
+    );
   }
 
   return order;
 }
 
-function edgesFor(edges: Record<string, DiscoveredLink[]>, url: string): DiscoveredLink[] {
+function edgesFor(edges: Record<string, DiscoveredLink[]>, url: string, signedIn?: boolean): DiscoveredLink[] {
   if (edges[url]) return edges[url];
-  const canonical = canonicalPageUrl(url);
+  const canonical = signedIn ? signedInPageUrl(url) : canonicalPageUrl(url);
   if (edges[canonical]) return edges[canonical];
+  if (signedIn) {
+    for (const [candidate, links] of Object.entries(edges)) {
+      if (signedInPageUrl(candidate) === canonical) return links;
+    }
+    return [];
+  }
   const key = crawlPathKey(url);
   if (!key) return [];
   for (const [candidate, links] of Object.entries(edges)) {

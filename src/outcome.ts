@@ -51,6 +51,15 @@ export function countPublicScreens(pages: Array<{ authGated?: boolean; url?: str
   }, 0);
 }
 
+/**
+ * Page screenshots that were actually written. This is not `public_screens`.
+ * A signed-in crawl leaves it at 0 because capture is off, even when pages
+ * were visited. Additive in 0.7.2-beta.9.
+ */
+export function countCapturedScreenshots(pages: Array<{ screenshotPath?: string }>): number {
+  return pages.reduce((count, page) => count + (page.screenshotPath ? 1 : 0), 0);
+}
+
 const UNREACHABLE = /net::err_(name_not_resolved|connection_refused|connection_reset|connection_timed_out|internet_disconnected|address_unreachable|network_changed|connection_closed|socket_not_connected|timed_out)|err_connection|dns_probe|enotfound|econnrefused|chrome-error:\/\/chromewebdata/i;
 const INVALID_URL = /invalid_url|refused to navigate to non-http|not a valid url/i;
 const BOT_WALL = /cloudflare|cf-browser-verification|cf-ray|just a moment|attention required|verify you are human|captcha|recaptcha|hcaptcha|akamai|perimeterx|datadome|bot protection|blocked by (a )?bot/i;

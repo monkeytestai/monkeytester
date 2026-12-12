@@ -89,7 +89,7 @@ export async function proveStoredSession(input: {
   postLoginSelector?: string;
   egressProxy?: string;
   allowHostedAuthWithoutProxy?: boolean;
-}): Promise<{ ok: true } | { ok: false; outcome: 'target_rejected' | 'egress_proxy_required' | 'credentials_rejected'; detail: string }> {
+}): Promise<{ ok: true; landedPath?: string } | { ok: false; outcome: 'target_rejected' | 'egress_proxy_required' | 'credentials_rejected'; detail: string }> {
   if (sessionAlreadyProved(input.storageState)) return { ok: true };
   const launched = await launchFencedBrowser({
     headless: true,
@@ -120,7 +120,12 @@ export async function proveStoredSession(input: {
     if (await passwordFieldVisible(page)) return { ok: false, outcome: 'credentials_rejected', detail: PROOF_MISSED };
     const proved = await loginProved(page, input.policy, input.postLoginUrl, input.postLoginSelector);
     if (proved) markSessionProved(input.storageState);
-    return proved ? { ok: true } : { ok: false, outcome: 'credentials_rejected', detail: PROOF_MISSED };
+    let landedPath = '';
+    try { landedPath = new URL(page.url()).pathname || '/'; }
+    catch { landedPath = ''; }
+    return proved
+      ? { ok: true, ...(landedPath.startsWith('/') ? { landedPath } : {}) }
+      : { ok: false, outcome: 'credentials_rejected', detail: PROOF_MISSED };
   } finally {
     await context?.close().catch(() => {});
     await launched.browser.close().catch(() => {});

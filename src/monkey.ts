@@ -17,7 +17,8 @@ import { runPlan, type RunnerOptions } from './runner/index.js';
 import { replayTraces, type ReplayOptions } from './runner/replay.js';
 import { triage, triagePolished } from './triager/index.js';
 import { applyPlannerVerdict } from './planner/verdict.js';
-import { attachRunOutcome, CANCELLED_DETAIL, countPublicScreens, withCancelledOutcome } from './outcome.js';
+import { attachRunOutcome, CANCELLED_DETAIL, countCapturedScreenshots, countPublicScreens, withCancelledOutcome } from './outcome.js';
+import { plannerFallbackNotes } from './planner/index.js';
 import { withHostedEgressNotice } from './auth/proxy.js';
 import { BASIC_PRESET } from './depth.js';
 import { plannerBudgetMs } from './budget.js';
@@ -265,12 +266,14 @@ export class Monkey {
         message: `Planner failed: ${truncate(msg, 160)}`,
         data: { error: msg, plannerFallback: true },
       });
-      const fallback = markPlannerFallback(groundedTestPlan(
+      const fallback = withFallbackNotes(markPlannerFallback(groundedTestPlan(
         siteMap,
         opts.plan?.maxFlows ?? 6,
         `Planner failed after exploration: ${msg}`,
         opts.plan?.focus,
-      ), msg);
+        true,
+        Boolean(gate.browser.storageState),
+      ), msg), siteMap);
       if (fallback.flows.length === 0) {
         const plan = gate.metadata ? { ...fallback, auth: gate.metadata } : fallback;
         return {
@@ -287,7 +290,8 @@ export class Monkey {
         phase: 'planner', type: 'plan.skipped',
         message: 'Planner produced no flows — nothing to execute.',
       });
-      const plan = gate.metadata ? { ...testPlan, auth: gate.metadata } : testPlan;
+      const noted = withFallbackNotes(testPlan, siteMap);
+      const plan = gate.metadata ? { ...noted, auth: gate.metadata } : noted;
       return {
         siteMap,
         plan,
@@ -629,6 +633,13 @@ function truncate(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
 
+function withFallbackNotes(plan: TestPlan, siteMap: SiteMap): TestPlan {
+  if (!plan.plannerFallback) return plan;
+  const line = plannerFallbackNotes(siteMap, plan.plannerFallbackReason);
+  if ((plan.notes || '').includes('Controls found:')) return plan;
+  return { ...plan, notes: [plan.notes, line].filter(Boolean).join(' ') };
+}
+
 function markPlannerFallback(plan: TestPlan, reason: string): TestPlan {
   return {
     ...plan,
@@ -649,6 +660,7 @@ function withRunWarnings(run: RunResult, siteMap: SiteMap, plan: TestPlan): RunR
   return {
     ...run,
     pagesExplored: siteMap.pagesExplored ?? siteMap.pages.length,
+    screenshot_count: countCapturedScreenshots(siteMap.pages),
     ...(hostedEgress ? { hostedEgress } : {}),
     ...(warnings.length ? { warnings } : {}),
   };
@@ -667,6 +679,7 @@ async function gateCustomerAuth(auth?: AuthBindInput): Promise<
     sessionExpiresAt?: string;
     postLoginUrl?: string;
     postLoginSelector?: string;
+    landedPath?: string;
     egressProxy?: string;
     allowHostedAuthWithoutProxy?: boolean;
   } }
@@ -683,6 +696,7 @@ async function gateCustomerAuth(auth?: AuthBindInput): Promise<
       ...(bound.metadata.expiresAt ? { sessionExpiresAt: bound.metadata.expiresAt } : {}),
       ...(auth.postLoginUrl ? { postLoginUrl: auth.postLoginUrl } : {}),
       ...(auth.postLoginSelector ? { postLoginSelector: auth.postLoginSelector } : {}),
+      ...(bound.landedPath ? { landedPath: bound.landedPath } : {}),
       ...(auth.egressProxy !== undefined ? { egressProxy: auth.egressProxy } : {}),
       ...(auth.allowHostedAuthWithoutProxy !== undefined ? { allowHostedAuthWithoutProxy: auth.allowHostedAuthWithoutProxy } : {}),
     },

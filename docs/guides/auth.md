@@ -8,7 +8,7 @@ A password field, or a path or query that says `login`, `signin`, `signup`, `reg
 
 ## What the run reports
 
-`public_screens` is how many crawled pages are not auth-gated. When that number is `0` and at least one page was crawled, `outcome_reason` is `login_required`, including when `outcome` is `clean` or `bugs_found`.
+`public_screens` is how many crawled pages are not auth-gated. It is not a count of screenshot files. `screenshot_count` is how many page screenshots were written. When that page count is `0` and at least one page was crawled, `outcome_reason` is `login_required`, including when `outcome` is `clean` or `bugs_found`.
 
 `outcome_detail` then says deeper journeys need an account. For a clean login-only run the sentence is:
 
@@ -49,7 +49,7 @@ Form login submits only after it has confidently found a visible, enabled userna
 
 Form login stops when the site asks for a second factor or SSO. Use `auth login` for that. The engine does not store an OTP seed. An expired or rejected sign-in is `could_not_test` with an auth reason. It is not a verified run and it does not mean the site has no bugs.
 
-While a session is bound, screenshots and video are not recorded, and requests that would carry the session or a known secret off the authorized origin are blocked. Dedicated workers, shared workers, and WebRTC are disabled so they cannot open their own sockets. Reports can still contain private application data from the signed-in pages. That data is not scrubbed. `auth.privateDataScrubbed` is `false`. The runner still sends scrubbed signed-in page text to the model provider you configured. That provider is yours.
+While a session is bound, screenshots and video are not recorded, so `screenshot_count` is 0 even when `public_screens` counts the pages that loaded. The crawl keeps button and link labels and path-only hrefs. It does not store the document title or the page body, and it does not send that text to the model. Query strings and hashes are not separate pages. The post-login path, and the pathname the sign-in browser landed on, are added to the crawl. The planner is asked for journeys on those pages. It is not told to skip them. It still must not plan a login, a logout, a password change, a payment, or account deletion. `includeAuthFlows: false` still leaves login and sign-up flows out. `auth.sessionEstablished` is true when `status` is `authenticated`. That means the session was established. It is not a verdict that the site passed. Requests that would carry the session or a known secret off the authorized origin are blocked. Dedicated workers, shared workers, and WebRTC are disabled so they cannot open their own sockets. Reports can still contain private application data from the signed-in pages. That data is not scrubbed. `auth.privateDataScrubbed` is `false`. The runner still sends scrubbed signed-in page text to the model provider you configured. That provider is yours.
 
 A saved session (`--use-session` or `local_session`) needs the same `--post-login-url` or `--post-login-selector`. The engine opens that post-login URL and checks it once. Later flows may leave that path. During the run, a password field, or a missing post-login selector, is `could_not_test`, not a pass. The sign-in expiry is checked again before each flow.
 

@@ -4,6 +4,7 @@ The full history is [CHANGELOG.md](https://github.com/monkeytestai/monkeytester/
 
 ## Unreleased
 
+- Signed-in crawls keep scraped controls and plan signed-in journeys. Query and hash variants of one path count once, and the post-login path is seeded. `auth.sessionEstablished` is true when sign-in succeeded. `screenshot_count` is the number of screenshots written. `public_screens` remains a page count. The contract string is unchanged.
 - Optional `loginUrl` (`/login` or an absolute URL on the target origin, including the www/apex twin). When it is omitted, sign-in follows one same-origin Log in / Sign in link and does not click a button. `loginPathSource` is `loginUrl`, `root`, or `followed-link`. `AUTH_PROVIDER_ABI.authLoginUrl` is `true`. The contract string is unchanged.
 - Form sign-in skips the scenario when the username and password fields are not confidently identified or do not accept input (`auth_fields_not_found`). A rejected password stays `auth_rejected`. `rejectReason` adds `field_not_interactable`.
 - Sign-in loads credential-free third-party subresources and records their origins (`thirdPartyOrigins`). A cross-origin POST, PUT, or PATCH that carries a credential is `credential_leak`. A credentialed GET is blocked and does not by itself fail the run.

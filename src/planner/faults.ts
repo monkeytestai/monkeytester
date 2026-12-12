@@ -18,6 +18,7 @@
 import type { SiteMap, SiteMapPage, TestFlow } from '../types.js';
 import { isFormSurfaceLink, isSameCrawlSite, looksLikeAuthUrl, sameCrawlPage } from '../explorer/queue.js';
 import { isReservedFlowId } from './forms.js';
+import { isUnsafeSignedInAction } from './signedInSafety.js';
 
 const NAV_LABEL = /^(home|back|back home|back to home|menu|skip|skip to content|logo)$/i;
 
@@ -31,12 +32,13 @@ export function ensureFaultSurfaceFlows(
   flows: TestFlow[],
   siteMap: SiteMap,
   maxFlows: number,
+  signedIn = false,
 ): FaultFlowResult {
   if (maxFlows < 1) return { flows: [], added: [] };
   let next = flows.slice(0, maxFlows);
   const added: string[] = [];
 
-  for (const candidate of faultCandidates(siteMap)) {
+  for (const candidate of faultCandidates(siteMap, signedIn)) {
     if (alreadyCovers(next, candidate.page.url, candidate.label)) continue;
     if (next.length >= maxFlows) {
       const removable = lastModelFlow(next);
@@ -56,7 +58,7 @@ interface Candidate {
   flow: TestFlow;
 }
 
-function faultCandidates(siteMap: SiteMap): Candidate[] {
+function faultCandidates(siteMap: SiteMap, signedIn = false): Candidate[] {
   const pages = siteMap.pages.filter(page => !page.authGated && !looksLikeAuthUrl(page.url));
   const ordered = [
     ...pages.filter(page => !sameCrawlPage(page.url, siteMap.startUrl)),
@@ -77,6 +79,7 @@ function faultCandidates(siteMap: SiteMap): Candidate[] {
     for (const control of page.controls ?? []) {
       const label = control.label.trim();
       if (!label) continue;
+      if (signedIn && isUnsafeSignedInAction(label)) continue;
       const key = `${control.kind}:${label.toLowerCase()}`;
       if (seen.has(key)) continue;
 

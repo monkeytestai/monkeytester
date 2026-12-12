@@ -712,8 +712,16 @@ export interface RunResult {
    * Crawled pages that are not auth-gated. `0` means every visited page was
    * a login, signup, reset, or other auth wall. Omitted when the run did
    * not crawl (a stored plan re-run, for example).
+   * This is a page count, not a screenshot count. Signed-in capture is off,
+   * so `screenshot_count` can be 0 while this is greater than 0.
    */
   public_screens?: number;
+  /**
+   * Screenshots written for crawled pages. `0` when capture is off, including
+   * every signed-in crawl. Not the same number as `public_screens`.
+   * Additive in 0.7.2-beta.9.
+   */
+  screenshot_count?: number;
   /** Engine that produced this run, for example `0.7.0-beta.1`. */
   engine_version?: string;
   /**
