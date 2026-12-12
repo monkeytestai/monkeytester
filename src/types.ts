@@ -796,7 +796,13 @@ export type SuggestionKind =
   | 'overflow'
   | 'third-party-error'
   | 'unattributed-error'
-  | 'auth-redirect';
+  | 'auth-redirect'
+  /**
+   * A console line that was not filed as a bug (third-party or automation).
+   * The detail keeps the message and the script pathname so it can be audited.
+   * Additive.
+   */
+  | 'ignored-console';
 
 export interface Suggestion {
   /** Page the note is about. */

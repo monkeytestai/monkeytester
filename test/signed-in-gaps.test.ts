@@ -5,7 +5,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { signedInConsoleEvidence } from '../src/checks/consoleReport.js';
+import { judgeConsole } from '../src/checks/console.js';
+import { reportSignedInNetwork, signedInConsoleEvidence } from '../src/checks/consoleReport.js';
 import { preferControlLabel } from '../src/explorer/controlLabel.js';
 import { signedInPageRecord } from '../src/explorer/signedInPage.js';
 import type { LLM } from '../src/llm/index.js';
@@ -63,7 +64,9 @@ function accountMap(): SiteMap {
         outboundLinks: [`${ORIGIN}/account/orders`],
         authGated: false,
         controls: [
-          { kind: 'button', label: 'Order history' },
+          { kind: 'link', label: 'Account', href: `${ORIGIN}/account` },
+          { kind: 'link', label: 'Order history', href: `${ORIGIN}/account/orders` },
+          { kind: 'link', label: 'Track order', href: `${ORIGIN}/account/track` },
           { kind: 'link', label: 'Profile', href: `${ORIGIN}/account/profile` },
           { kind: 'link', label: 'Settings', href: `${ORIGIN}/account/settings` },
           { kind: 'button', label: 'Log out' },
@@ -146,16 +149,63 @@ describe('signed-in area journeys', () => {
       pageChecks: false,
       minFlows: 0,
     });
+    const account = testPlan.flows.find(item => item.id === 'signed-in-account');
+    expect(account?.startUrl).toBe(`${ORIGIN}/`);
+    expect(account?.steps.map(step => step.action).join(' ')).toContain('Click "Account"');
+    expect(account?.outcomeCheck).toEqual({ kind: 'url_includes', value: '/account' });
+    expect(testPlan.flows.some(item => item.startUrl.endsWith('/account') && /Click "Account"/.test(item.steps.map(step => step.action).join(' ')))).toBe(false);
+    const orders = testPlan.flows.find(item => item.id === 'signed-in-account-orders');
+    expect(orders?.startUrl).toBe(`${ORIGIN}/account`);
+    expect(orders?.steps[0].action).toContain('Order history');
+    expect(orders?.outcomeCheck).toEqual({ kind: 'url_includes', value: '/account/orders' });
+    const profile = testPlan.flows.find(item => item.id === 'signed-in-account-profile');
+    expect(profile?.startUrl).toBe(`${ORIGIN}/account`);
+    expect(profile?.outcomeCheck).toEqual({ kind: 'url_includes', value: '/account/profile' });
     const blob = testPlan.flows.map(item => `${item.id} ${item.name} ${item.steps.map(step => step.action).join(' ')}`).join('\n');
-    expect(blob).toMatch(/View account|Account/);
-    expect(blob).toMatch(/Order history/);
-    expect(blob).toMatch(/Profile/);
-    expect(blob).toMatch(/Settings/);
     expect(blob).not.toMatch(/log out|change password|delete account|checkout|pay now/i);
+    const listed = (testPlan.notes || '').match(/Added signed-in journeys \(([^)]+)\)/);
+    expect(listed?.[1]).toBeTruthy();
+    for (const label of (listed?.[1] || '').split(',').map(item => item.trim())) {
+      expect(testPlan.flows.some(item => item.id.startsWith('signed-in-') && item.steps.some(step => step.action.includes(label)))).toBe(true);
+    }
     expect(testPlan.plannerFallback).toBeUndefined();
     expect(testPlan.notes || '').not.toMatch(/could not be used/i);
     expect(testPlan.notes || '').toMatch(/Planner used the model flows/);
     expect(testPlan.notes || '').toMatch(/Dropped signed-in flow/);
+  });
+});
+
+describe('signed-in journey notes', () => {
+  it('does not name a Track order journey that dedupe removed', async () => {
+    const llm: LLM = {
+      providerLabel: 'stub',
+      async generateJSON() {
+        return {
+          flows: [{
+            id: 'track',
+            name: 'Track order',
+            description: 'Open tracking from the account page.',
+            kind: 'happy_path',
+            startUrl: `${ORIGIN}/account`,
+            steps: [{ action: 'Click "Track order"' }],
+            expectation: 'Tracking opens.',
+            outcomeCheck: { kind: 'url_changed' },
+            severityIfFails: 'major',
+          }],
+        };
+      },
+    };
+    const testPlan = await plan(accountMap(), llm, {
+      signedIn: true,
+      includeAuthFlows: false,
+      maxFlows: 6,
+      pageChecks: false,
+      minFlows: 0,
+    });
+    expect(testPlan.flows.some(item => item.id.startsWith('signed-in-') && /Track order/.test(item.steps.map(step => step.action).join(' ')))).toBe(false);
+    expect(testPlan.flows.some(item => item.id === 'track')).toBe(true);
+    const listed = (testPlan.notes || '').match(/Added signed-in journeys \(([^)]+)\)/);
+    expect(listed?.[1] || '').not.toMatch(/Track order/);
   });
 });
 
@@ -187,6 +237,55 @@ describe('planner notes follow plannerFallback', () => {
 });
 
 describe('signed-in console evidence', () => {
+  it('keeps a first-party error and records an ignored third-party line', () => {
+    const page = `${ORIGIN}/account`;
+    const judged = judgeConsole([
+      {
+        kind: 'console',
+        message: 'TypeError: cart is undefined',
+        sourceUrl: `${ORIGIN}/assets/app.js`,
+      },
+      {
+        kind: 'console',
+        message: `Failed to load resource: net::ERR_BLOCKED_BY_CLIENT ${SECRET}`,
+        sourceUrl: `https://static.cloudflareinsights.com/beacon.min.js?token=${SECRET}`,
+      },
+      {
+        kind: 'console',
+        message: 'TypeError: menu is undefined',
+        sourceUrl: '/assets/menu.js',
+      },
+    ], page);
+    expect(judged.bugs.map(hit => hit.message)).toEqual([
+      'TypeError: cart is undefined',
+      'TypeError: menu is undefined',
+    ]);
+    expect(judged.ignoredHits).toHaveLength(1);
+    const audit = signedInConsoleEvidence(
+      judged.ignoredHits[0].message,
+      judged.ignoredHits[0].sourceUrl,
+      'error',
+      [SECRET],
+    );
+    expect(audit.message).toContain('Failed to load resource');
+    expect(audit.message).not.toContain(SECRET);
+    expect(audit.url).toBe('/beacon.min.js');
+    expect(audit.message).not.toBe('omitted while signed in');
+  });
+
+  it('records a blocked beacon failure without the omitted placeholder', () => {
+    const reported = reportSignedInNetwork(
+      `https://static.cloudflareinsights.com/beacon.min.js?token=${SECRET}`,
+      `net::ERR_BLOCKED_BY_CLIENT ${SECRET}`,
+      [SECRET],
+    );
+    expect(reported.url).toBe('https://static.cloudflareinsights.com/beacon.min.js');
+    expect(reported.url).not.toContain(SECRET);
+    expect(reported.failureText).toContain('net::ERR_BLOCKED_BY_CLIENT');
+    expect(reported.failureText).not.toContain(SECRET);
+    expect(reported.failureText).not.toBe('omitted while signed in');
+  });
+
   it('keeps the message and pathname and redacts the secret', () => {
     const evidence = signedInConsoleEvidence(
       `TypeError: bad ${SECRET} at ${ORIGIN}/assets/app.js?token=${SECRET}`,

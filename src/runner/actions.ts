@@ -923,7 +923,17 @@ export async function skeletonForLLM(page: Page): Promise<PageSkeletonForLLM> {
     const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
       .map(txt).filter(Boolean).slice(0, 12);
 
+    function isShown(el: Element): boolean {
+      const html = el as HTMLElement;
+      if (html.hidden) return false;
+      const style = window.getComputedStyle(html);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = html.getBoundingClientRect();
+      return rect.width >= 1 && rect.height >= 1;
+    }
+
     const buttons = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]'))
+      .filter(isShown)
       .map(b => {
         const aria = (b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
         if (aria) return aria;

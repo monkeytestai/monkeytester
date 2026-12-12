@@ -1,10 +1,10 @@
 /**
  * Safe journeys inside the signed-in area.
  *
- * When a session is already established, the plan keeps views the crawl
- * actually saw: account, profile, order history, and settings. Logout,
- * credential changes, password changes, account deletion, payment, and
- * checkout submits are refused by the label and path deny-list.
+ * A journey starts on a page where the control is visible and the click
+ * opens a different path. Clicking "Account" on /account is not a journey.
+ * Logout, credential changes, password changes, account deletion, payment,
+ * and checkout submits stay on the label and path deny-list.
  */
 
 import type { SiteMap, SiteMapPage, TestFlow } from '../types.js';
@@ -16,14 +16,7 @@ import {
   isUnsafeSignedInPath,
 } from './signedInSafety.js';
 
-export type SignedInAreaKind = 'account' | 'profile' | 'orders' | 'settings';
-
-const KIND_NAME: Record<SignedInAreaKind, string> = {
-  account: 'View account',
-  profile: 'View profile',
-  orders: 'View order history',
-  settings: 'View settings',
-};
+const MAX_JOURNEYS = 4;
 
 export function ensureSignedInAreaFlows(
   flows: TestFlow[],
@@ -49,79 +42,63 @@ export function ensureSignedInAreaFlows(
 interface AreaTarget {
   page: SiteMapPage;
   label: string;
-  kind: SignedInAreaKind;
   flow: TestFlow;
 }
 
 function collectAreaTargets(siteMap: SiteMap): AreaTarget[] {
   const found: AreaTarget[] = [];
-  const seen = new Set<SignedInAreaKind>();
+  const seen = new Set<string>();
   const pages = [
-    ...siteMap.pages.filter(page => isSignedInAreaPath(page.url)),
     ...siteMap.pages.filter(page => !isSignedInAreaPath(page.url)),
+    ...siteMap.pages.filter(page => isSignedInAreaPath(page.url)),
   ];
   for (const page of pages) {
     if (isUnsafeSignedInPath(page.url)) continue;
     for (const control of page.controls ?? []) {
+      if (found.length >= MAX_JOURNEYS) return found;
       if (control.disabled) continue;
       const label = control.label.trim();
-      if (!label) continue;
-      const kind = areaKind(label, control.href, page.url);
-      if (!kind || seen.has(kind)) continue;
-      seen.add(kind);
+      const href = control.href?.trim();
+      if (!label || !href) continue;
+      if (isUnsafeSignedInControl(label, href)) continue;
+      if (samePath(page.url, href)) continue;
+      if (!isJourneyTarget(page.url, href, label)) continue;
+      const key = pathnameOf(href);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
       found.push({
         page,
         label,
-        kind,
-        flow: areaFlow(page, label, kind),
+        flow: areaFlow(page, label, href),
       });
     }
   }
   return found;
 }
 
-function areaKind(label: string, href: string | undefined, pageUrl: string): SignedInAreaKind | undefined {
-  if (isUnsafeSignedInControl(label, href)) return undefined;
-  const fromHref = href && isSignedInAreaPath(href) ? kindFromPath(href) : undefined;
-  if (fromHref) return fromHref;
-  const fromLabel = kindFromLabel(label);
-  if (!fromLabel) return undefined;
-  if (!href || isSignedInAreaPath(pageUrl)) return fromLabel;
-  return undefined;
+function isJourneyTarget(pageUrl: string, href: string, label: string): boolean {
+  if (isSignedInAreaPath(href) && !isSignedInAreaPath(pageUrl)) return true;
+  if (!isSignedInAreaPath(pageUrl)) return false;
+  if (isSignedInAreaPath(href)) return true;
+  return /\b(orders?|track(?:ing)?|profile|settings|preferences)\b/i.test(`${label} ${pathnameOf(href)}`);
 }
 
-function kindFromPath(value: string): SignedInAreaKind | undefined {
-  if (!isSignedInAreaPath(value)) return undefined;
-  const segments = pathnameOf(value).split('/').filter(Boolean).map(segment => segment.toLowerCase());
-  if (segments.some(segment => /order/.test(segment))) return 'orders';
-  if (segments.some(segment => /profile/.test(segment))) return 'profile';
-  if (segments.some(segment => /setting|preference/.test(segment))) return 'settings';
-  if (segments.some(segment => /account/.test(segment))) return 'account';
-  return undefined;
-}
-
-function kindFromLabel(label: string): SignedInAreaKind | undefined {
-  if (/\border\b/i.test(label)) return 'orders';
-  if (/\bprofile\b/i.test(label)) return 'profile';
-  if (/\b(?:settings?|preferences)\b/i.test(label)) return 'settings';
-  if (/\b(?:my account|view account|account)\b/i.test(label)) return 'account';
-  return undefined;
-}
-
-function areaFlow(page: SiteMapPage, label: string, kind: SignedInAreaKind): TestFlow {
-  const title = KIND_NAME[kind];
+function areaFlow(page: SiteMapPage, label: string, href: string): TestFlow {
+  const path = pathnameOf(href);
+  const slug = path.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'area';
+  const name = path === '/account' ? 'View account' : `Open ${label}`.slice(0, 80);
   return {
-    id: `signed-in-${kind}`,
-    name: title,
-    description: `Open the signed-in ${kind} view using "${label}".`,
+    id: `signed-in-${slug}`,
+    name,
+    description: `From ${pathnameOf(page.url) || '/'} open "${label}", which goes to ${path}.`,
     kind: 'happy_path',
     startUrl: page.url,
     steps: [{
       action: `Click "${label}"`,
-      expectation: `The signed-in ${kind} view opens.`,
+      expectation: `The browser opens ${path}.`,
     }],
-    expectation: `The signed-in ${kind} view opens.`,
-    outcomeCheck: { kind: 'observable_response' },
+    expectation: `The signed-in page ${path} opens.`,
+    outcomeCheck: { kind: 'url_includes', value: path },
     severityIfFails: 'major',
   };
 }
@@ -141,6 +118,10 @@ function lastDroppable(flows: TestFlow[]): number {
     return i;
   }
   return -1;
+}
+
+function samePath(left: string, right: string): boolean {
+  return pathnameOf(left) === pathnameOf(right);
 }
 
 function pathnameOf(value: string): string {

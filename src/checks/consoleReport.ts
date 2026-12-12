@@ -73,6 +73,35 @@ export function sourcePathname(sourceUrl: string | undefined, secrets: string[] 
   }
 }
 
+/**
+ * A signed-in network failure. The host and path stay so `beacon.min.js`
+ * can be read. The query string is removed and known secrets are redacted.
+ * This is never the placeholder "omitted while signed in".
+ */
+export function reportSignedInNetwork(
+  url: string,
+  failureText: string | undefined,
+  secrets: string[] = [],
+): { url: string; failureText?: string } {
+  let shown = url || '';
+  try {
+    const parsed = new URL(url);
+    parsed.search = '';
+    parsed.hash = '';
+    shown = parsed.href;
+  } catch {
+    shown = (url || '').split('#')[0].split('?')[0];
+  }
+  shown = redactSecrets(shown, secrets);
+  const text = failureText
+    ? redactSecrets(failureText, secrets).replace(/\s+/g, ' ').trim().slice(0, 300)
+    : '';
+  return {
+    url: shown || '/',
+    ...(text ? { failureText: text } : {}),
+  };
+}
+
 function stripUrlQuery(raw: string): string {
   const trimmed = raw.replace(/[.,;]+$/, '');
   try {

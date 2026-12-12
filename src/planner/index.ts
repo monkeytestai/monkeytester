@@ -471,9 +471,7 @@ function groundFlows(
     : faults.added;
   const note = [
     ensured.injected ? 'Added a form-submit flow for a public form found in the crawl.' : '',
-    signedInArea.added.length
-      ? `Added signed-in journeys (${signedInArea.added.join(', ')}).`
-      : '',
+    journeyNote(deduped.flows),
     added.length
       ? `Added fault-surface flows for controls the crawl saw (${added.join(', ')}).`
       : '',
@@ -486,6 +484,16 @@ function groundFlows(
       : '',
   ].filter(Boolean).join(' ') || undefined;
   return { flows: deduped.flows, note };
+}
+
+/** Labels of signed-in journeys that are still in the plan. */
+function journeyNote(flows: TestFlow[]): string {
+  const labels = flows
+    .filter(flow => flow.id.startsWith('signed-in-'))
+    .map(flow => flow.steps[0]?.action.match(/["“]([^"”]+)["”]/)?.[1] || flow.name)
+    .filter((label, index, all) => label && all.indexOf(label) === index);
+  if (labels.length === 0) return '';
+  return `Added signed-in journeys (${labels.join(', ')}).`;
 }
 
 function dedupeFlowIds(flows: TestFlow[]): TestFlow[] {

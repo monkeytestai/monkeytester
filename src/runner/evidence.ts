@@ -12,7 +12,7 @@ import type { ConsoleMessage, Page, Request, Response } from 'playwright';
 import { isDifferentRegistrableDomain, scriptUrlFromError } from '../checks/party.js';
 import type { ConsoleErrorEvidence, NetworkFailureEvidence, Suggestion } from '../types.js';
 import { captureDisabled, secretsFor } from '../auth/redact.js';
-import { partySourceUrl, reportSignedInConsole, signedInConsoleEvidence } from '../checks/consoleReport.js';
+import { partySourceUrl, reportSignedInConsole, reportSignedInNetwork, signedInConsoleEvidence } from '../checks/consoleReport.js';
 import type { ActionOutcome } from './actions.js';
 
 const ACTION_RESOURCE_TYPES = new Set(['document', 'xhr', 'fetch']);
@@ -35,15 +35,8 @@ export interface StepOracle {
   observation: string;
 }
 
-function stripEvidenceUrl(value: string): string {
-  try {
-    const url = new URL(value);
-    url.search = '';
-    url.hash = '';
-    return url.href;
-  } catch {
-    return 'omitted while signed in';
-  }
+function stripEvidenceUrl(value: string, secrets: string[]): string {
+  return reportSignedInNetwork(value, undefined, secrets).url;
 }
 
 export function attachStepEvidence(page: Page): StepEvidence {
@@ -97,10 +90,14 @@ export function attachStepEvidence(page: Page): StepEvidence {
 
   page.on('requestfailed', (req: Request) => {
     if (req.url().startsWith('ws:') || req.url().startsWith('wss:')) return;
+    const quiet = captureDisabled(page);
+    const reported = quiet
+      ? reportSignedInNetwork(req.url(), req.failure()?.errorText, secretsFor(page))
+      : undefined;
     push(state.networkByStep, state.stepIndex, {
-      url: captureDisabled(page) ? stripEvidenceUrl(req.url()) : req.url(),
+      url: reported ? reported.url : req.url(),
       method: req.method(),
-      failureText: captureDisabled(page) ? 'omitted while signed in' : req.failure()?.errorText,
+      failureText: reported ? reported.failureText : req.failure()?.errorText,
       resourceType: req.resourceType(),
     });
   });
@@ -110,8 +107,9 @@ export function attachStepEvidence(page: Page): StepEvidence {
     const resourceType = res.request().resourceType();
     const documentMiss = status === 404 && resourceType === 'document';
     if (status < 500 && !documentMiss) return;
+    const quiet = captureDisabled(page);
     push(state.networkByStep, state.stepIndex, {
-      url: captureDisabled(page) ? stripEvidenceUrl(res.url()) : res.url(),
+      url: quiet ? stripEvidenceUrl(res.url(), secretsFor(page)) : res.url(),
       method: res.request().method(),
       status,
       resourceType,
