@@ -8,6 +8,7 @@ export {
 export type {
   AuthCookie,
   AuthCustody,
+  AuthLoginPathSource,
   AuthMode,
   AuthOriginPolicy,
   AuthOutcome,

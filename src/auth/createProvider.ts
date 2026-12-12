@@ -10,7 +10,7 @@ import { bindAuthProvider } from './bind.js';
 import type { AuthResult } from './establish.js';
 import { establishFormAuth } from './establish.js';
 import { prepareEgress } from './egress.js';
-import { checkHostedTarget, policyFrom } from './origins.js';
+import { checkHostedTarget, policyFrom, resolveLoginUrl } from './origins.js';
 import { createMemorySecretProvider } from './provider.js';
 import { publicMetadata } from './report.js';
 
@@ -31,6 +31,11 @@ export interface HostedCredentialsInput {
   egressProxy?: string;
   /** Wins over `MTAI_ALLOW_HOSTED_AUTH_WITHOUT_PROXY`, including `false`. Ignored when a proxy is set. */
   allowHostedAuthWithoutProxy?: boolean;
+  /**
+   * Path (`/login`) or absolute http(s) URL of the sign-in page.
+   * Resolved against `targetOrigin`. The www/apex twin matches. The fragment is removed.
+   */
+  loginUrl?: string;
 }
 
 export interface LocalSessionInput {
@@ -44,6 +49,11 @@ export interface LocalSessionInput {
   egressProxy?: string;
   /** Wins over `MTAI_ALLOW_HOSTED_AUTH_WITHOUT_PROXY`, including `false`. Ignored when a proxy is set. */
   allowHostedAuthWithoutProxy?: boolean;
+  /**
+   * Accepted and checked the same way as hosted credentials. A saved session
+   * is not navigated to this URL. A cross-origin value is still `target_rejected`.
+   */
+  loginUrl?: string;
 }
 
 export interface AuthProvider {
@@ -67,6 +77,7 @@ interface CopiedInput {
   storage?: AuthStorageState;
   egressProxy?: string;
   allowHostedAuthWithoutProxy?: boolean;
+  loginUrl: string;
 }
 
 /** Copy the fields this provider needs. The original record is not retained. */
@@ -86,6 +97,7 @@ function copyInput(input: HostedCredentialsInput | LocalSessionInput | Record<st
     ...(source.allowHostedAuthWithoutProxy === true || source.allowHostedAuthWithoutProxy === false
       ? { allowHostedAuthWithoutProxy: source.allowHostedAuthWithoutProxy === true }
       : {}),
+    loginUrl: typeof source.loginUrl === 'string' ? source.loginUrl : '',
   };
 }
 
@@ -105,7 +117,9 @@ function buildProvider(copied: CopiedInput): AuthProvider {
   let storage = copied.storage;
   const egressProxy = copied.egressProxy;
   const allowHostedAuthWithoutProxy = copied.allowHostedAuthWithoutProxy;
+  let loginUrl = copied.loginUrl.trim();
   copied.username = '';
+  copied.loginUrl = '';
   copied.password = '';
   copied.storage = undefined;
   copied.egressProxy = undefined;
@@ -145,6 +159,12 @@ function buildProvider(copied: CopiedInput): AuthProvider {
       if (expiresMs <= Date.now()) {
         return fail('expired', false, 'Our test couldn\'t complete the run because the sign-in envelope expired. It was not applied. This is not a verified run and it does not mean the site has no bugs.');
       }
+      if (loginUrl) {
+        const resolved = resolveLoginUrl(hosted.parsed.origin, loginUrl);
+        loginUrl = '';
+        if (!resolved.ok) return fail('target_rejected', true, resolved.detail);
+        loginUrl = resolved.url;
+      }
       if (mode === 'local_session') {
         if (!storage) return fail('not_authorized', true, 'local_session requires a storageState for the exact target host. Nothing was stored.');
         const copied = storage;
@@ -180,6 +200,7 @@ function buildProvider(copied: CopiedInput): AuthProvider {
         ...(postLoginSelector ? { postLoginSelector } : {}),
         ...(egressProxy !== undefined ? { egressProxy } : {}),
         ...(allowHostedAuthWithoutProxy !== undefined ? { allowHostedAuthWithoutProxy } : {}),
+        ...(loginUrl ? { loginUrl } : {}),
       });
       if (abort.signal.aborted || released) {
         return fail('not_authorized', false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
@@ -195,6 +216,7 @@ function buildProvider(copied: CopiedInput): AuthProvider {
       username = '';
       password = '';
       storage = undefined;
+      loginUrl = '';
     },
     toJSON() {
       return { contract: AUTH_PROVIDER_CONTRACT, redacted: true as const, released };

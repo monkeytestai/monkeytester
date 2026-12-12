@@ -226,12 +226,18 @@ async function dispatchAuth(route: Route, policy: AuthOriginPolicy, pin: EgressP
     return;
   }
 
-  if (mainDocument && (method === 'GET' || method === 'HEAD') && sameSiteUrl(url, policy)) {
+  // www and the apex host are the same site. A login GET, or a form POST
+  // to that twin, is not a third-party request. Any other origin stays below.
+  const twinNavigation = mainDocument && (method === 'GET' || method === 'HEAD') && sameSiteUrl(url, policy);
+  const twinWrite = MUTATING.has(method) && sameSiteUrl(url, policy);
+  if (twinNavigation || twinWrite) {
     if (secretInUrl(url) || !(await connectionAllowed(url, policy, pin, true))) {
       state.originRejected = true;
       await deny(route);
       return;
     }
+    const page = request.frame()?.page();
+    if (page && await blockSensitiveRequest(route, page)) return;
     await safeFulfill(route, policy, pin, undefined, true);
     return;
   }
