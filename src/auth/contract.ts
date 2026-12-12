@@ -122,6 +122,14 @@ export interface AuthPublicMetadata {
   loginPathSource?: AuthLoginPathSource;
   /** Pathname only. No query string. Additive. */
   loginPath?: string;
+  /**
+   * True only when `status` is `authenticated`: the session was established.
+   * This is not a site-test pass. A host that stores `auth.passed` for
+   * "the site had no bugs" must keep that separate. Sign-in success is
+   * `status === "authenticated"` together with this field. Additive in
+   * 0.7.2-beta.9.
+   */
+  sessionEstablished?: boolean;
 }
 
 export interface AuthCookie {
@@ -241,5 +249,5 @@ export const MODEL_CREDENTIAL_RULE =
 
 export function signedInPlanRules(signedIn: boolean): string {
   if (!signedIn) return '';
-  return 'A customer session is already signed in. Do not ask for, invent, or repeat a password, OTP, cookie, or token. Prefer read-only journeys. Do not plan password changes, payment, account deletion, or a new sign-up.';
+  return 'A customer session is already signed in. Plan journeys on the crawled pages, including account pages that need this session. Do not ask for, invent, or repeat a password, OTP, cookie, or token. Do not plan logout, password changes, payment, account deletion, or a new sign-up. Do not skip a page only because it needs the session that is already signed in, and do not return an empty flow list when the crawl lists a usable control.';
 }

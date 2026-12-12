@@ -168,6 +168,7 @@ export async function bindAuthProvider(input: AuthBindInput): Promise<AuthResult
     metadata,
     storageState: input.storageState,
     authOrigin: policy,
+    ...(proved.landedPath ? { landedPath: proved.landedPath } : {}),
     toJSON() {
       return { ok: true as const, setup: false as const, metadata, storageState: { redacted: true as const } };
     },

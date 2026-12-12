@@ -26,6 +26,11 @@ export interface AuthSuccess {
   metadata: AuthPublicMetadata;
   storageState: AuthStorageState;
   authOrigin: AuthOriginPolicy;
+  /**
+   * Pathname the browser was on after sign-in proved. No query or hash.
+   * The crawl seeds this path. Additive in 0.7.2-beta.9.
+   */
+  landedPath?: string;
   toJSON(): { ok: true; setup: false; metadata: AuthPublicMetadata; storageState: { redacted: true } };
 }
 
@@ -239,7 +244,7 @@ export async function establishFormAuth(input: {
       const bound = assertSessionBound(state, policy);
       if (!bound.ok) return failForm('origin_rejected', false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`, fence);
       rememberSecrets(state, [...secrets, ...secretValues(state)]);
-      return success('form', policy, state, input.custody ?? 'customer-local', false, input.expiresAt, fence, located);
+      return success('form', policy, state, input.custody ?? 'customer-local', false, input.expiresAt, fence, located, safePath(page));
     } finally {
       input.signal?.removeEventListener('abort', onAbort);
       input.provider.release();
@@ -328,7 +333,7 @@ export async function establishManualAuth(input: {
       const bound = assertSessionBound(state, policy);
       if (!bound.ok) return failure('manual', 'origin_rejected', policy, false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`);
       rememberSecrets(state, secretValues(state));
-      return success('manual', policy, state, 'customer-local', false, undefined, fence);
+      return success('manual', policy, state, 'customer-local', false, undefined, fence, undefined, safePath(page));
     } finally {
       await context?.close().catch(() => {});
       await browser.close().catch(() => {});
@@ -375,6 +380,7 @@ function success(
   expiresAt?: string,
   ledger?: FenceState,
   trail?: { loginPathSource: AuthLoginPathSource; loginPath: string },
+  landedPath?: string,
 ): AuthSuccess {
   const safeTrail = trail ? sanitizeTrail(trail) : undefined;
   const metadata = publicMetadata({
@@ -388,12 +394,15 @@ function success(
     ...(safeTrail ?? {}),
   });
   assertPublicSafe(metadata, secretValues(storageState));
+  const path = (landedPath || '').split('?')[0]?.split('#')[0] || '';
+  const pathLeaked = path && activeNeedles().some(secret => secret.trim().length >= 4 && path.toLowerCase().includes(secret.trim().toLowerCase()));
   return {
     ok: true,
     setup: false,
     metadata,
     storageState,
     authOrigin: policy,
+    ...(path.startsWith('/') && !pathLeaked ? { landedPath: path } : {}),
     toJSON: () => ({ ok: true as const, setup: false as const, metadata, storageState: { redacted: true as const } }),
   };
 }

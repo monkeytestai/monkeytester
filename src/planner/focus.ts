@@ -9,6 +9,7 @@
 import type { SiteMap, SiteMapForm, SiteMapPage, TestFlow } from '../types.js';
 import { looksLikeAuthUrl, sameCrawlPage } from '../explorer/queue.js';
 import { isSearchBox } from './forms.js';
+import { formHasPassword, isUnsafeSignedInAction } from './signedInSafety.js';
 
 const CTA_RE = /\b(get started|sign up|signup|apply|buy now|contact|book|subscribe|try|start free|shop now|add to|search|send|continue|checkout|donate|join)\b/i;
 
@@ -19,6 +20,7 @@ export function applyFormsSearchCtaFocus(
   flows: TestFlow[],
   siteMap: SiteMap,
   maxFlows: number,
+  signedIn = false,
 ): { flows: TestFlow[]; note?: string } {
   if (maxFlows < 1) return { flows: [] };
 
@@ -32,12 +34,12 @@ export function applyFormsSearchCtaFocus(
 
   push(flows.find(flow => flow.id === 'public-form-submit'));
 
-  const search = findSearchTarget(siteMap);
+  const search = findSearchTarget(siteMap, signedIn);
   if (search && !picked.some(flow => sameCrawlPage(flow.startUrl, search.page.url) && coversSearch(flow, search.form))) {
     push(searchFlow(search.page, search.form));
   }
 
-  for (const cta of primaryCtas(siteMap, flows)) push(cta);
+  for (const cta of primaryCtas(siteMap, flows, signedIn)) push(cta);
 
   for (const flow of flows) {
     if (isDisabledFault(flow)) continue;
@@ -66,10 +68,11 @@ interface SearchTarget {
   form: SiteMapForm;
 }
 
-function findSearchTarget(siteMap: SiteMap): SearchTarget | undefined {
+function findSearchTarget(siteMap: SiteMap, signedIn = false): SearchTarget | undefined {
   for (const page of siteMap.pages) {
     if (page.authGated || looksLikeAuthUrl(page.url)) continue;
     for (const form of page.forms ?? []) {
+      if (signedIn && formHasPassword(form)) continue;
       if (isSearchBox(page.url, form)) return { page, form };
     }
   }
@@ -107,7 +110,7 @@ function searchFlow(page: SiteMapPage, form: SiteMapForm): TestFlow {
   };
 }
 
-function primaryCtas(siteMap: SiteMap, flows: TestFlow[]): TestFlow[] {
+function primaryCtas(siteMap: SiteMap, flows: TestFlow[], signedIn = false): TestFlow[] {
   const found: { page: SiteMapPage; label: string; score: number }[] = [];
   const seen = new Set<string>();
   for (const page of siteMap.pages) {
@@ -119,6 +122,7 @@ function primaryCtas(siteMap: SiteMap, flows: TestFlow[]): TestFlow[] {
       if (control.disabled) continue;
       const label = control.label.trim();
       if (!label || submits.has(label.toLowerCase())) continue;
+      if (signedIn && isUnsafeSignedInAction(label)) continue;
       if (authPage) {
         if (control.kind === 'button' && /\b(sign[\s-]*in|log[\s-]*in|submit)\b/i.test(label)) continue;
         if (!AUTH_CTA_RE.test(label)) continue;

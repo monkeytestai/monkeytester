@@ -13,6 +13,7 @@
 
 import type { SiteMap, SiteMapForm, SiteMapPage, TestFlow } from '../types.js';
 import { isFormSurfaceLink, looksLikeAuthUrl, sameCrawlPage } from '../explorer/queue.js';
+import { formHasPassword } from './signedInSafety.js';
 import { isAuthNegativeFlowId } from './authNegative.js';
 import { isPageCheckFlowId } from '../checks/plan.js';
 import { isSignupFlowId } from '../signup/plan.js';
@@ -53,11 +54,12 @@ export function scorePublicForm(pageUrl: string, form: SiteMapForm): number {
   return score;
 }
 
-export function bestPublicForm(siteMap: SiteMap): RankedForm | undefined {
+export function bestPublicForm(siteMap: SiteMap, signedIn = false): RankedForm | undefined {
   let best: RankedForm | undefined;
   for (const page of siteMap.pages) {
     if (page.authGated || looksLikeAuthUrl(page.url)) continue;
     for (const form of page.forms ?? []) {
+      if (signedIn && formHasPassword(form)) continue;
       const score = scorePublicForm(page.url, form);
       if (score < 30) continue;
       if (!best || score > best.score) best = { page, form, score };
@@ -85,9 +87,10 @@ export function ensurePublicFormFlow(
   flows: TestFlow[],
   siteMap: SiteMap,
   maxFlows: number,
+  signedIn = false,
 ): { flows: TestFlow[]; injected: boolean } {
   if (maxFlows < 1) return { flows: [], injected: false };
-  const target = bestPublicForm(siteMap);
+  const target = bestPublicForm(siteMap, signedIn);
   if (!target) return { flows: fitModelFlows(flows, maxFlows), injected: false };
 
   const grounded = buildFormFlow(target);

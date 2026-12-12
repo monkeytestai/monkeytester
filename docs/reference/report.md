@@ -12,15 +12,16 @@ The file under `.monkeytest/runs/` is a stored run: `{ schema, id, createdAt, en
 | --- | --- |
 | `outcome` | `bugs_found`, `clean`, `inconclusive`, `could_not_test` |
 | `outcome_reason` | `login_required`, `blocked_by_bot_protection`, `site_unreachable`, `invalid_url`, `llm_error`, `all_flows_skipped`, `timeout`, `automation_error`, `not_attempted`, `nothing_tested`, `no_assertion`, `assertion_unverifiable`, `budget_exhausted`, `contact_submit_blocked`, `request_blocked`, and the auth reasons `auth_mfa_required`, `auth_expired`, `auth_origin_rejected`, `auth_rejected`, `auth_not_authorized`, `auth_target_rejected`, `auth_storage_unsafe`, `auth_credential_leak`, `auth_fields_not_found` |
-| `auth` | Public sign-in metadata when a session was attempted. No password and no cookie jar. Omitted on anonymous runs. `privateDataScrubbed` is false. Sign-in may add `thirdPartyOrigins` (origins only), `thirdPartyRequestCount`, and `thirdPartyDeniedCount`. A rejected form sign-in may add `rejectReason` and `rejectContext` (field tag, type, name, and id, the path with no query string, and `cookie` / `localStorage` / `sessionStorage` signals). |
+| `auth` | Public sign-in metadata when a session was attempted. No password and no cookie jar. Omitted on anonymous runs. `privateDataScrubbed` is false. `sessionEstablished` is true only when `status` is `authenticated`. That is the sign-in result, not a site-test pass. Sign-in may add `thirdPartyOrigins` (origins only), `thirdPartyRequestCount`, and `thirdPartyDeniedCount`. A rejected form sign-in may add `rejectReason` and `rejectContext` (field tag, type, name, and id, the path with no query string, and `cookie` / `localStorage` / `sessionStorage` signals). |
 | `outcome_detail` | One or two sentences that match the bug count, plus a next step |
-| `public_screens` | Crawled pages that are not auth-gated. Omitted when the run did not crawl. |
+| `public_screens` | Crawled pages that are not auth-gated. Omitted when the run did not crawl. This is a page count, not a screenshot count. |
 | `engine_version` | `ENGINE_VERSION`, for example the package version |
 | `signup_attempted`, `signup_verified` | Booleans from the one sign-up attempt |
 | `signup_started` | `true` once filling a sign-up form begins. Omitted otherwise. |
 | `signup_status` | `verified`, `unverified`, `not_tested`, `blocked` |
 | `signup_reason` | `no_inbox`, `captcha`, `phone`, `payment`, `timeout`, `cap_reached`, `no_signup_form`, `automation_error` |
 | `pagesExplored` | Unique pages that loaded. The same screen at two URLs counts once. |
+| `screenshot_count` | Page screenshots written. `0` when capture is off, including every signed-in crawl. Not the same number as `public_screens`. |
 | `suggestions` | `Suggestion[]`. Style notes and page errors that are not site bugs. Omitted when empty. Not in `stats` or the verdict. |
 | `warnings` | Model errors and a planner-fallback line. Not bugs. |
 | `flows` | `FlowResult[]` |

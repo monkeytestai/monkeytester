@@ -128,6 +128,7 @@ export function publicMetadata(input: {
     ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
     loginCapture: 'disabled',
     runCapture: 'disabled',
+    sessionEstablished: input.outcome === 'authenticated',
     visibility: 'private',
     privateDataScrubbed: false,
     custody: input.custody ?? 'customer-local',

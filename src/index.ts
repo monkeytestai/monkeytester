@@ -63,6 +63,7 @@ export {
   alignVerdict,
   attachRunOutcome,
   classifyRunFlows,
+  countCapturedScreenshots,
   countPublicScreens,
   deriveRunOutcome,
   reasonForText,
