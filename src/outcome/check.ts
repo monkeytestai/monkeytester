@@ -221,6 +221,12 @@ async function evaluateOne(
   check: OutcomeCheck,
   ctx: OutcomeCheckContext,
 ): Promise<CheckVerdict> {
+  if (check.kind === 'url_includes' && check.value) {
+    const value = check.value;
+    await waitForAddress(page, url => url.toLowerCase().includes(value.toLowerCase()), value);
+  } else if (check.kind === 'url_changed') {
+    await waitForAddress(page, url => !sameUrl(url, ctx.startUrl));
+  }
   const now = await snapPage(page);
   switch (check.kind) {
     case 'text_visible':
@@ -467,6 +473,24 @@ function includesText(signal: string, value: string): boolean {
 
 function normalise(value: string): string {
   return value.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** A client-side route can land after the click returns. Don't judge a stay until it has had that chance. */
+async function waitForAddress(page: Page, ready: (url: string) => boolean, hint = ''): Promise<void> {
+  const current = () => {
+    try { return page.url(); } catch { return ''; }
+  };
+  if (ready(current())) return;
+  const start = current();
+  await page.waitForFunction((spec: { hint: string; start: string }) => {
+    if (spec.hint) return location.href.toLowerCase().includes(spec.hint.toLowerCase());
+    return location.href !== spec.start;
+  }, { hint, start }, { timeout: 3_000 }).catch(() => {});
+  if (ready(current())) return;
+  await page.waitForURL(url => ready(typeof url === 'string' ? url : url.toString()), {
+    timeout: 1_000,
+    waitUntil: 'commit',
+  }).catch(() => {});
 }
 
 function sameUrl(a: string, b: string): boolean {

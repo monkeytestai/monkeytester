@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A control that is not visible at the crawl viewport, including a menu button hidden with `lg:hidden`, is not scraped and is not planned.
 - A signed-in account journey starts where the control can navigate to a different path. Clicking Account on `/account` is not a journey. The plan notes name only the signed-in journeys that remain in the plan.
 - A console line that is ignored as third-party or automation is still recorded, with the message and the script pathname and with secrets redacted. A first-party error stays a bug. A blocked request names the host and path, such as `beacon.min.js`, and the failure text. It is not "omitted while signed in".
+- A click resolves to the visible control, not a hidden duplicate, and is not reported as passed when that control was not visible. A link to another path waits for the client-side URL change before the outcome check runs.
 
 ## [0.7.2-beta.9] — 2026-12-12
 
