@@ -2,11 +2,11 @@
 
 > Bugs your tests didn't think to look for. Point it at a URL. It finds the bugs, then proves you fixed them.
 
-Open-source Apache-2.0 TypeScript CLI and library. Package `@monkeytestai/monkeytester`. Command `monkeytest`. Node.js 20+. Playwright and your own LLM. Not a hosted REST API and not an MCP server.
+Open-source Apache-2.0 TypeScript CLI and library. Package `@monkeytestai/monkeytester`. Command `monkeytest`. Node.js 20+. Playwright and your own LLM. Not a hosted REST API. It ships a v1 stdio MCP server and a composite GitHub Action (see Agents and CI below).
 
 npm dist-tag `latest` is the stable channel. npm dist-tag `next` is the pre-release channel. This tree's version is `package.json` (`monkeytest version`). It is not the hosted product.
 
-Registry observation on 8 November 2026 at 10:16 IST, not a pin: `latest` 0.7.1, `next` 0.7.2-beta.2. Re-check with `npm view @monkeytestai/monkeytester dist-tags --json`.
+Registry observation on 24 December 2026, not a pin: `latest` 0.7.1, `next` 0.7.2-beta.11. `next` 0.7.2-beta.11 includes the Apache-2.0 license switch, the v1 stdio MCP server, and the composite GitHub Action; `latest` 0.7.1 is the earlier stable release. Re-check with `npm view @monkeytestai/monkeytester dist-tags --json`.
 
 The hosted API and worker were observed running 0.7.0 (droplet checkout `60def87b`). The image revision is unproven. Unset safety flags do not establish safety defaults. npm `latest` and `next` are not live SaaS protection.
 
@@ -31,6 +31,11 @@ The false-positive gate (under 10% on a fixed 10-site set) has not been measured
 https://docs.monkeytest.ai/guides/quality
 https://docs.monkeytest.ai/guides/how-is-this-different
 
+## Agents and CI
+
+- MCP server (v1, stdio): start it with `npx -y @monkeytestai/monkeytester@next mcp` from Cursor (`.cursor/mcp.json`) or Claude Code (`.mcp.json`). Tools: `run_test` (explore a URL and return compact confirmed bugs with fix prompts), `get_report`, `list_runs`, `verify_bugs` (replay recorded bug traces to prove a fix), and `diff_runs` (compare two runs by stable fingerprint). Runs are written to `<projectDir>/.monkeytest/`. https://docs.monkeytest.ai/guides/mcp
+- GitHub Action: a composite action in `action.yml`, used as the 5-line step `uses: monkeytestai/monkeytester@v0` with a `url` input and your LLM key in `env`. It installs Node.js and Playwright Chromium, runs `monkeytest run`, uploads `.monkeytest/` artifacts, and fails the job at the `fail-on` severity (default `major`). The `v0` tag is documented but was not present on the repository as of 24 December 2026. https://docs.monkeytest.ai/guides/github-action
+
 ## Getting started
 
 - https://docs.monkeytest.ai/getting-started/introduction
@@ -44,6 +49,8 @@ https://docs.monkeytest.ai/guides/how-is-this-different
 
 - https://docs.monkeytest.ai/guides/how-is-this-different
 - https://docs.monkeytest.ai/guides/ci
+- https://docs.monkeytest.ai/guides/github-action
+- https://docs.monkeytest.ai/guides/mcp
 - https://docs.monkeytest.ai/guides/rerun-and-diff
 - https://docs.monkeytest.ai/guides/auth
 - https://docs.monkeytest.ai/guides/signup
