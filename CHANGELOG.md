@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2-beta.12] - 2026-12-24
+
+### Added
+- Official MCP Registry metadata for `ai.monkeytest/monkeytester`: `mcpName` in `package.json` and a root `server.json` (schema `2025-12-11`) describing the npm stdio package launched with `npx -y @monkeytestai/monkeytester@0.7.2-beta.12 mcp`.
+- "Install in Cursor" one-click MCP install link in `README.md` and `docs/guides/mcp.md`.
+
 ## [0.7.2-beta.11] - 2026-12-24
 
 ### Added

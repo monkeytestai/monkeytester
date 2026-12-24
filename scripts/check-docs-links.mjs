@@ -81,6 +81,8 @@ function acceptSitePath(urlPath) {
 
 function checkHref(href, from) {
   if (!href || href.startsWith('#') || href.startsWith('mailto:')) return;
+  // Non-web URI schemes (e.g. the Cursor MCP install deeplink cursor://) are not files.
+  if (/^cursor:\/\//i.test(href)) return;
   const hashless = href.split('#')[0];
   if (!hashless) return;
   if (hashless.startsWith('http://') || hashless.startsWith('https://')) {
