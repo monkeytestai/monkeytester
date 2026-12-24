@@ -116,6 +116,8 @@ Start the stdio MCP server with `npx -y @monkeytestai/monkeytester@next mcp` so 
 }
 ```
 
+Or use the one-click link: [Install in Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=monkeytester&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBtb25rZXl0ZXN0YWkvbW9ua2V5dGVzdGVyQG5leHQiLCJtY3AiXX0=). Add your LLM key (for example `OPENAI_API_KEY`) to the server `env` block after installing.
+
 ## Open source vs. cloud
 
 | | `@monkeytestai/monkeytester` (open source) | [monkeytest.ai](https://monkeytest.ai) (cloud) |

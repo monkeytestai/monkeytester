@@ -8,6 +8,10 @@ Connect `@monkeytestai/monkeytester` to Cursor or Claude Code over stdio so your
 
 ## Setup
 
+### Install in Cursor (one click)
+
+[Install in Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=monkeytester&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBtb25rZXl0ZXN0YWkvbW9ua2V5dGVzdGVyQG5leHQiLCJtY3AiXX0=) adds the server below to your Cursor MCP configuration. After installing, add your LLM key (for example `OPENAI_API_KEY`) to the server `env` block.
+
 ### Cursor (`.cursor/mcp.json`)
 
 ```json
