@@ -1,0 +1,173 @@
+name: 'MonkeyTest AI Exploratory QA'
+description: 'Run @monkeytestai/monkeytester against a preview or staging URL to find bugs with Playwright and your LLM.'
+author: 'MonkeyTest'
+
+branding:
+  icon: 'check-circle'
+  color: 'purple'
+
+inputs:
+  url:
+    description: 'Target http:// or https:// URL to explore and test (e.g. preview deployment URL).'
+    required: true
+  depth:
+    description: 'Crawl depth preset: basic (Quick pass, default), standard, deep, or shallow.'
+    required: false
+    default: 'basic'
+  max-pages:
+    description: 'Optional override for max pages to crawl.'
+    required: false
+    default: ''
+  max-flows:
+    description: 'Optional override for max LLM flows to plan.'
+    required: false
+    default: ''
+  fail-on:
+    description: 'Minimum bug severity that fails the step: critical, major (default), minor, or none.'
+    required: false
+    default: 'major'
+  version:
+    description: 'npm version or dist-tag of @monkeytestai/monkeytester to run (default: next).'
+    required: false
+    default: 'next'
+  node-version:
+    description: 'Node.js version to install with actions/setup-node.'
+    required: false
+    default: '20'
+  upload-artifacts:
+    description: 'Upload .monkeytest/ runs, plan, screenshots, and videos as a workflow artifact.'
+    required: false
+    default: 'true'
+  artifact-name:
+    description: 'Name of the uploaded workflow artifact.'
+    required: false
+    default: 'monkeytest-report'
+  working-directory:
+    description: 'Directory where .monkeytest/ is written.'
+    required: false
+    default: '.'
+
+outputs:
+  report-path:
+    description: 'Path to the saved run JSON file (.monkeytest/runs/<id>.json).'
+    value: ${{ steps.run.outputs.report-path }}
+  run-id:
+    description: 'ID of the saved monkeytester run.'
+    value: ${{ steps.run.outputs.run-id }}
+  bugs-found:
+    description: 'Total confirmed bugs found in this run.'
+    value: ${{ steps.run.outputs.bugs-found }}
+  critical-bugs:
+    description: 'Number of critical bugs found.'
+    value: ${{ steps.run.outputs.critical-bugs }}
+  major-bugs:
+    description: 'Number of major bugs found.'
+    value: ${{ steps.run.outputs.major-bugs }}
+  minor-bugs:
+    description: 'Number of minor bugs found.'
+    value: ${{ steps.run.outputs.minor-bugs }}
+  outcome:
+    description: 'Run outcome (clean, bugs_found, inconclusive, or could_not_test).'
+    value: ${{ steps.run.outputs.outcome }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Install Playwright Chromium
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: npx -y playwright install --with-deps chromium
+
+    - name: Run monkeytester
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MT_URL: ${{ inputs.url }}
+        MT_DEPTH: ${{ inputs.depth }}
+        MT_MAX_PAGES: ${{ inputs.max-pages }}
+        MT_MAX_FLOWS: ${{ inputs.max-flows }}
+        MT_FAIL_ON: ${{ inputs.fail-on }}
+        MT_VERSION: ${{ inputs.version }}
+      run: |
+        set +e
+        ARGS=(run "$MT_URL" --depth "$MT_DEPTH" --no-star)
+        if [ -n "$MT_MAX_PAGES" ]; then
+          ARGS+=(--max "$MT_MAX_PAGES")
+        fi
+        if [ -n "$MT_MAX_FLOWS" ]; then
+          ARGS+=(--flows "$MT_MAX_FLOWS")
+        fi
+
+        npx -y "@monkeytestai/monkeytester@${MT_VERSION}" "${ARGS[@]}"
+        CLI_EXIT=$?
+
+        CLI_EXIT="$CLI_EXIT" node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const outFile = process.env.GITHUB_OUTPUT;
+          const runsDir = path.resolve(".monkeytest", "runs");
+          let reportPath = "", runId = "", total = 0, critical = 0, major = 0, minor = 0, outcome = "could_not_test";
+          if (fs.existsSync(runsDir)) {
+            const files = fs.readdirSync(runsDir).filter((f) => f.endsWith(".json")).sort().reverse();
+            if (files.length > 0) {
+              reportPath = path.join(".monkeytest", "runs", files[0]);
+              runId = files[0].replace(/\.json$/, "");
+              const stored = JSON.parse(fs.readFileSync(path.join(runsDir, files[0]), "utf8"));
+              const bugs = Array.isArray(stored?.run?.bugs) ? stored.run.bugs : [];
+              total = bugs.length;
+              critical = bugs.filter((b) => b.severity === "critical").length;
+              major = bugs.filter((b) => b.severity === "major").length;
+              minor = bugs.filter((b) => b.severity === "minor").length;
+              outcome = stored?.run?.outcome || (total > 0 ? "bugs_found" : "clean");
+            }
+          }
+          if (outFile) {
+            fs.appendFileSync(outFile, [
+              `report-path=${reportPath}`,
+              `run-id=${runId}`,
+              `bugs-found=${total}`,
+              `critical-bugs=${critical}`,
+              `major-bugs=${major}`,
+              `minor-bugs=${minor}`,
+              `outcome=${outcome}`,
+            ].join("\n") + "\n");
+          }
+          const failOn = (process.env.MT_FAIL_ON || "major").toLowerCase();
+          let shouldFail = false;
+          if (failOn === "critical") shouldFail = critical > 0;
+          else if (failOn === "major") shouldFail = critical > 0 || major > 0;
+          else if (failOn === "minor") shouldFail = total > 0;
+          else if (failOn === "none") shouldFail = false;
+          else {
+            console.error(`Unknown fail-on value: ${failOn}. Use critical, major, minor, or none.`);
+            process.exit(2);
+          }
+          const cliExit = Number(process.env.CLI_EXIT || "0");
+          if (cliExit >= 2) process.exit(cliExit);
+          if (shouldFail) process.exit(1);
+          process.exit(0);
+        '
+        EXIT_CODE=$?
+        echo "EXIT_CODE=$EXIT_CODE" >> "$GITHUB_ENV"
+
+    - name: Upload monkeytester artifacts
+      if: always() && inputs.upload-artifacts == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          ${{ inputs.working-directory }}/.monkeytest/runs/**
+          ${{ inputs.working-directory }}/.monkeytest/shots/**
+          ${{ inputs.working-directory }}/.monkeytest/plan.json
+        if-no-files-found: ignore
+
+    - name: Enforce exit threshold
+      if: always()
+      shell: bash
+      run: exit "${EXIT_CODE:-0}"

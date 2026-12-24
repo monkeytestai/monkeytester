@@ -1,0 +1,95 @@
+# MCP server
+
+Connect `@monkeytestai/monkeytester` to Cursor or Claude Code over stdio so your coding agent can run the **Find → Fix → Prove** loop directly from your editor:
+
+1. **Find** — `run_test` explores your local or preview URL and returns compact confirmed bugs with evidence paths and deterministic fix prompts.
+2. **Fix** — your coding agent edits the app to address the bug.
+3. **Prove** — `verify_bugs` replays the recorded bug trace (no LLM call required by default) and `diff_runs` compares two runs by stable fingerprint.
+
+## Setup
+
+### Cursor (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "monkeytester": {
+      "command": "npx",
+      "args": ["-y", "@monkeytestai/monkeytester@next", "mcp"],
+      "env": {
+        "OPENAI_API_KEY": "sk-..."
+      }
+    }
+  }
+}
+```
+
+### Claude Code (`.mcp.json` or CLI)
+
+Use the same JSON block in `.mcp.json`, or register it from the terminal:
+
+```bash
+claude mcp add monkeytester -e OPENAI_API_KEY=sk-... -- npx -y @monkeytestai/monkeytester@next mcp
+```
+
+You can pass `--project-dir /abs/path/to/repo` to set a default `projectDir` when a client omits it. Any supported LLM key works in `env` (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, or `OPENAI_COMPATIBLE_BASE_URL`).
+
+Make sure Playwright Chromium is installed once on the machine:
+
+```bash
+npx playwright install chromium
+```
+
+## Tools (v1)
+
+Every tool accepts `projectDir` (absolute path to your repo root; runs are written to `<projectDir>/.monkeytest/`).
+
+| Tool | Read-only | What it does |
+| --- | --- | --- |
+| `run_test` | No | Explore, plan, execute flows + page checks, triage, and save to `.monkeytest/`. |
+| `get_report` | Yes | Load a stored run (`"latest"` or a run id) in compact form. |
+| `list_runs` | Yes | List stored runs newest first with outcome and severity counts. |
+| `verify_bugs` | No | Replay recorded bug traces from a stored run and return `fixed \| still_broken \| flaky \| healed \| blocked`. |
+| `diff_runs` | Yes | Compare `base` (default `"prev"`) against `head` (default `"latest"`) by stable fingerprint. |
+
+### `run_test` arguments
+
+```json
+{
+  "projectDir": "/abs/path/to/app",
+  "url": "http://localhost:3000",
+  "depth": "basic",
+  "maxPages": 6,
+  "maxFlows": 5,
+  "maxBugs": 10,
+  "timeoutMs": 180000
+}
+```
+
+- `depth`: `basic` (default, Quick pass), `standard`, `deep`, or `shallow`.
+- `url`: `http://` or `https://` only.
+
+### Compact bug shape
+
+`run_test`, `get_report`, and `diff_runs` return compact bugs capped at `maxBugs` (default `10`, most severe first). Responses contain fingerprints, severities, repro steps, local PNG/WebM evidence paths, and a deterministic `fixPrompt` — never raw run JSON, DOM snapshots, or base64 screenshots.
+
+### Error codes
+
+Tool errors return `isError: true` with a machine-readable `error` code:
+
+- `no_llm_key` — no LLM provider key found in the MCP server `env` block.
+- `chromium_missing` — Playwright Chromium is not installed (`npx playwright install chromium`).
+- `unreachable_url` — the target URL refused connection or returned 0 pages.
+- `run_in_progress` — another run is already active for that `.monkeytest/` directory.
+- `timeout` — the run exceeded `timeoutMs`.
+- `bad_args` — invalid URL protocol, relative `projectDir`, or missing run id.
+
+## Safety defaults
+
+- **stdout hygiene:** stdout carries JSON-RPC only; stray logs are routed to stderr.
+- **API keys:** read only from the MCP server `env` block, never passed as tool arguments and never echoed in output.
+- **Single-run lock:** one active run per `.monkeytest/` directory (in-process lock plus `.monkeytest/.mcp.lock`).
+- **Engine deny-list:** contact/feedback submits, payments, password resets, OTP, and account deletion remain blocked.
+- **Anonymous runs only in v1:** signed-in runs are kept out of MCP v1.
+
+Next: [GitHub Action](/guides/github-action) · [CI](/guides/ci) · [Rerun and diff](/guides/rerun-and-diff).

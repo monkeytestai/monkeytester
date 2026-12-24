@@ -215,3 +215,24 @@ export type {
   NetworkFailureEvidence,
   MonkeyEvent,
 } from './types.js';
+
+export {
+  createMcpServer,
+  startMcpServer,
+  McpToolError,
+  classifyMcpError,
+  canonicalFingerprint,
+  buildFixPrompt,
+  formatCompactBug,
+  formatCompactRunReport,
+} from './mcp/index.js';
+export type {
+  CreateMcpServerOptions,
+  McpServerDeps,
+  ExecutePipelineInput,
+  McpErrorCode,
+  CompactBug,
+  CompactBugEvidence,
+  CompactRunReport,
+  SeverityCounts,
+} from './mcp/index.js';

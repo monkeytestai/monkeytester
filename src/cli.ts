@@ -60,6 +60,7 @@ import type {
   LLMProvider, LLMConfig, MonkeyLLMConfig, BugReport, FlowTrace, InboxProvider, RunResult,
 } from './types.js';
 import { ENGINE_VERSION } from './version.js';
+import { startMcpServer } from './mcp/index.js';
 import { collectEvidencePaths } from './reportPaths.js';
 import { starMarkerName, starNudgeLine, type StarNudgeInput } from './starNudge.js';
 import { createHttpInbox } from './inbox/http.js';
@@ -155,6 +156,8 @@ interface CommonOpts {
   idpOrigins: string[];
   postLoginUrl?: string;
   postLoginSelector?: string;
+  /** Default repo root for the `mcp` subcommand. */
+  projectDir?: string;
 }
 
 function defaultCommonOpts(): CommonOpts {
@@ -210,6 +213,12 @@ function parseArgs(argv: string[]): Parsed {
       case '-h': case '--help':            out.showHelp = true; break;
       case '-v': case '--version':         out.command = 'version'; break;
       case '-d': case '--dir':             out.opts.dir = next(); break;
+      case '--project-dir': {
+        const p = next();
+        if (!p) die(2, '--project-dir requires an absolute directory path');
+        out.opts.projectDir = p;
+        break;
+      }
       case '--provider':                   out.opts.provider = next() as LLMProvider; break;
       case '--model':                      out.opts.model = next(); break;
       case '--planner-model': {
@@ -417,6 +426,7 @@ Commands:
   ${tty('open', 'cyan')} [<runId>]             Print local evidence paths. Unreleased in this tree.
   ${tty('auth', 'cyan')} login <url>           Headed local sign-in. Saves auth/session.json.
   ${tty('auth', 'cyan')} logout --delete       Deletes that local file. Does not sign the site out.
+  ${tty('mcp', 'cyan')} [--project-dir <dir>]  Start the stdio MCP server for Cursor / Claude Code.
   ${tty('help', 'cyan')} [<command>]           Show help (this page or per-command).
   ${tty('version', 'cyan')}                    Print engine version and exit.
 
@@ -1291,6 +1301,7 @@ async function main(){
     case 'report':  return cmdReport(args.positional[0], args.opts);
     case 'open':    return cmdOpen(args.positional[0], args.opts);
     case 'auth':    return cmdAuth(args.positional, args.opts);
+    case 'mcp':     return startMcpServer({ defaultProjectDir: args.opts.projectDir });
     default:
       console.error(tty(`Unknown command: ${args.command}`, 'red'));
       printHelp();
