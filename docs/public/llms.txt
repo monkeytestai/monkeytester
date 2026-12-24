@@ -34,7 +34,7 @@ https://docs.monkeytest.ai/guides/how-is-this-different
 ## Agents and CI
 
 - MCP server (v1, stdio): start it with `npx -y @monkeytestai/monkeytester@next mcp` from Cursor (`.cursor/mcp.json`) or Claude Code (`.mcp.json`). Tools: `run_test` (explore a URL and return compact confirmed bugs with fix prompts), `get_report`, `list_runs`, `verify_bugs` (replay recorded bug traces to prove a fix), and `diff_runs` (compare two runs by stable fingerprint). Runs are written to `<projectDir>/.monkeytest/`. https://docs.monkeytest.ai/guides/mcp
-- GitHub Action: a composite action in `action.yml`, used as the 5-line step `uses: monkeytestai/monkeytester@v0` with a `url` input and your LLM key in `env`. It installs Node.js and Playwright Chromium, runs `monkeytest run`, uploads `.monkeytest/` artifacts, and fails the job at the `fail-on` severity (default `major`). The `v0` tag is documented but was not present on the repository as of 24 December 2026. https://docs.monkeytest.ai/guides/github-action
+- GitHub Action: a composite action in `action.yml`, used as the 5-line step `uses: monkeytestai/monkeytester@v0` with a `url` input and your LLM key in `env`. It installs Node.js and Playwright Chromium, runs `monkeytest run`, uploads `.monkeytest/` artifacts, and fails the job at the `fail-on` severity (default `major`). https://docs.monkeytest.ai/guides/github-action
 
 ## Getting started
 
