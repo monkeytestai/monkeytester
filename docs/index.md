@@ -6,7 +6,7 @@ titleTemplate: false
 hero:
   name: Bugs your tests didn't think to look for.
   text: Point it at a URL. It finds the bugs, then proves you fixed them.
-  tagline: Open source, AGPL-3.0. Playwright and your LLM. Node.js 20+.
+  tagline: Open source, Apache-2.0. Playwright and your LLM. Node.js 20+.
   image:
     src: /hero.svg
     alt: Diagram of a page being explored. Not a screenshot of a run.

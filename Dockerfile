@@ -47,7 +47,7 @@ LABEL org.opencontainers.image.title="@monkeytestai/monkeytester" \
       org.opencontainers.image.description="Compiled @monkeytestai/monkeytester package for file: installs and image copies." \
       org.opencontainers.image.source="https://github.com/monkeytestai/monkeytester" \
       org.opencontainers.image.url="https://docs.monkeytest.ai" \
-      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.revision="${SOURCE_COMMIT}"
 
 ENV NODE_ENV=production \

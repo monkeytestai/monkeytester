@@ -1,7 +1,7 @@
 # Contributing to monkeytester
 
 Thank you for helping make exploratory AI testing better for everyone. This
-project is **AGPL-3.0** licensed—by contributing, you agree your contributions
+project is licensed under **Apache-2.0**—by contributing, you agree your contributions
 are licensed under the same terms (see [LICENSE](./LICENSE)).
 
 ## Ways to contribute

@@ -12,7 +12,7 @@
 ## Checklist
 
 - [ ] `npm run build` passes
-- [ ] I agree to license this contribution under **AGPL-3.0** (same as the project)
+- [ ] I agree to license this contribution under **Apache-2.0** (same as the project)
 - [ ] I have not committed secrets, API keys, or private customer data
 
 ## Related issues
