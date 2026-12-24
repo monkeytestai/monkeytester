@@ -12,6 +12,18 @@
 
 ## GitHub Actions
 
+For a 5-line drop-in step with automatic artifact uploads and outputs, use the [GitHub Action](/guides/github-action):
+
+```yaml
+- uses: monkeytestai/monkeytester@v0
+  with:
+    url: ${{ env.PREVIEW_URL }}
+  env:
+    OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+```
+
+Or run the CLI directly:
+
 `workflow_dispatch` keeps the example runnable without a deployment event. On a pull request, set `PREVIEW_URL` from whatever your host already exports.
 
 ```yaml

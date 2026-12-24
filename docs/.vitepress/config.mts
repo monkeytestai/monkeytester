@@ -87,6 +87,8 @@ export default defineConfig({
         items: [
           { text: 'How is this different?', link: '/guides/how-is-this-different' },
           { text: 'CI', link: '/guides/ci' },
+          { text: 'GitHub Action', link: '/guides/github-action' },
+          { text: 'MCP server', link: '/guides/mcp' },
           { text: 'Rerun and diff', link: '/guides/rerun-and-diff' },
           { text: 'Auth and login-only sites', link: '/guides/auth' },
           { text: 'Sign-up testing', link: '/guides/signup' },

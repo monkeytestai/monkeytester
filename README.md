@@ -88,23 +88,33 @@ Other commands: `explore`, `init`, `auth login` / `auth logout --delete`. All fl
 
 `npx -y @monkeytestai/monkeytester` uses npm `latest` (stable). The newest engine builds ship on `next`: use `npx -y @monkeytestai/monkeytester@next run <url> --depth basic`.
 
-## CI
+## GitHub Action (CI)
 
-`run` exits `1` on a blocking bug, so a job fails without a wrapper.
+Drop a 5-line step into any workflow to test a preview URL, upload `.monkeytest/` artifacts, and fail on blocking bugs ([GitHub Action guide](https://docs.monkeytest.ai/guides/github-action)):
 
 ```yaml
-- uses: actions/setup-node@v4
-  with: { node-version: 20 }
-- run: npx playwright install --with-deps chromium
-- run: npx -y @monkeytestai/monkeytester run "$PREVIEW_URL" --depth basic
+- uses: monkeytestai/monkeytester@v0
+  with:
+    url: ${{ env.PREVIEW_URL }}
   env:
-    PREVIEW_URL: https://preview.example.com
     OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
-## Coming next: MCP server for Cursor and Claude Code
+## MCP server for Cursor and Claude Code
 
-**Planned, not shipped yet.** An `mcp` subcommand so your coding agent can call monkeytester directly: ask it to "test what I just built", get the bugs with evidence back, fix, and verify. Follow this repo to hear when it lands.
+Start the stdio MCP server with `npx -y @monkeytestai/monkeytester@next mcp` so your coding agent can run the **Find → Fix → Prove** loop (`run_test`, `get_report`, `list_runs`, `verify_bugs`, `diff_runs`). Add this to `.cursor/mcp.json` or `.mcp.json` ([MCP guide](https://docs.monkeytest.ai/guides/mcp)):
+
+```json
+{
+  "mcpServers": {
+    "monkeytester": {
+      "command": "npx",
+      "args": ["-y", "@monkeytestai/monkeytester@next", "mcp"],
+      "env": { "OPENAI_API_KEY": "sk-..." }
+    }
+  }
+}
+```
 
 ## Open source vs. cloud
 
