@@ -45,10 +45,11 @@ describe('protected website header', () => {
     const home = read('docs/index.md');
     expect(home).toContain('name: Bugs your tests didn\'t think to look for.');
     expect(home).toContain('text: Point it at a URL. It finds the bugs, then proves you fixed them.');
-    expect(home).toContain('tagline: Open source, AGPL-3.0. Playwright and your LLM. Node.js 20+.');
+    expect(home).toContain('tagline: Open source, Apache-2.0. Playwright and your LLM. Node.js 20+.');
     const readme = read('README.md');
-    expect(readme).toContain('<h1 align="center">Bugs your tests didn\'t think to look for.</h1>');
-    expect(readme).toContain('Point it at a URL. It finds the bugs, then proves you fixed them.');
+    expect(readme).toContain('<h1 align="center">Find. Fix. Prove.</h1>');
+    expect(readme).toContain('Point the AI monkey at a URL.');
+    expect(readme).toContain('license-Apache--2.0');
     const config = read('docs/.vitepress/config.mts');
     expect(config).toContain("{ text: 'Get started', link: '/getting-started/quick-start' }");
     expect(config).toContain("{ text: 'Guides', link: '/guides/how-is-this-different', activeMatch: '/guides/' }");

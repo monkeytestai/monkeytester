@@ -20,8 +20,8 @@ body:
     id: license
     attributes:
       label: Licensing
-      description: Contributions must be AGPL-3.0 compatible.
+      description: Contributions must be Apache-2.0 compatible.
       options:
-        - label: I understand this project is AGPL-3.0 and I am OK licensing my contribution under the same license.
+        - label: I understand this project is Apache-2.0 and I am OK licensing my contribution under the same license.
     validations:
       required: true

@@ -2,7 +2,7 @@
 
 > Bugs your tests didn't think to look for. Point it at a URL. It finds the bugs, then proves you fixed them.
 
-Open-source AGPL-3.0 TypeScript CLI and library. Package `@monkeytestai/monkeytester`. Command `monkeytest`. Node.js 20+. Playwright and your own LLM. Not a hosted REST API and not an MCP server.
+Open-source Apache-2.0 TypeScript CLI and library. Package `@monkeytestai/monkeytester`. Command `monkeytest`. Node.js 20+. Playwright and your own LLM. Not a hosted REST API and not an MCP server.
 
 npm dist-tag `latest` is the stable channel. npm dist-tag `next` is the pre-release channel. This tree's version is `package.json` (`monkeytest version`). It is not the hosted product.
 

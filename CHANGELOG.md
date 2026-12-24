@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- License changed from AGPL-3.0-only to Apache-2.0. `LICENSE`, `NOTICE`, `package.json`, the Docker image label, and the license docs now say Apache-2.0. Versions already published under AGPL-3.0-only keep that license.
+- README refreshed: "Find. Fix. Prove." headline, one-command `npx` quickstart, and an open source vs. cloud comparison.
+
 ## [0.7.2-beta.10] — 2026-12-12
 
 ### Fixed

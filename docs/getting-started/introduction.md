@@ -6,7 +6,7 @@ npx monkeytest run https://example.com --depth basic
 
 You give it a URL. It opens Chromium with Playwright, decides what a person might try, runs those cases, and writes a report. A flow counts as `passed` only when an outcome check verifies. After you fix something, `monkeytest rerun` replays the same trace and `monkeytest diff` tells you what changed.
 
-The package is [`@monkeytestai/monkeytester`](https://www.npmjs.com/package/@monkeytestai/monkeytester). The binary is `monkeytest`. It needs Node.js 20 or newer. The license is AGPL-3.0-only.
+The package is [`@monkeytestai/monkeytester`](https://www.npmjs.com/package/@monkeytestai/monkeytester). The binary is `monkeytest`. It needs Node.js 20 or newer. The license is Apache-2.0.
 
 npm dist-tag `latest` is the stable channel. npm dist-tag `next` is the pre-release channel. These pages describe this repository. The engine version is `package.json`, not the hosted product. Channels, the 8 Nov 2026 registry observation, and the hosted 0.7.0 service are separated in [Versions](/getting-started/versions).
 

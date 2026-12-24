@@ -42,5 +42,5 @@ Out of scope (report to the appropriate project):
 - Never commit API keys; use environment variables or a secrets manager.
 - Run browser automation in isolated environments in production (containers,
   dedicated workers, least-privilege network policies).
-- Review AGPL obligations if you modify the engine and offer it as a network
-  service—see the [license FAQ](https://docs.monkeytest.ai/guide/license-and-saas).
+- Review the Apache-2.0 terms (including the patent grant and notice
+  requirements) if you modify or redistribute the engine—see the [license page](https://docs.monkeytest.ai/guides/license).

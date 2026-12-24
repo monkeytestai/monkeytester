@@ -127,7 +127,7 @@ export default defineConfig({
     ],
 
     footer: {
-      message: 'AGPL-3.0-only',
+      message: 'Apache-2.0',
       copyright: 'Copyright © MonkeyTest contributors',
     },
 
