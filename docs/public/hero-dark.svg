@@ -1,18 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="640" viewBox="0 0 720 640" role="img" aria-label="Diagram of a page being explored">
-  <rect width="720" height="640" rx="28" fill="#161222"/>
-  <rect x="70" y="70" width="580" height="420" rx="22" fill="#1A1524" stroke="#332A46"/>
-  <rect x="102" y="106" width="160" height="14" rx="7" fill="#3A3150"/>
-  <rect x="102" y="140" width="360" height="10" rx="5" fill="#2C2540"/>
-  <rect x="102" y="164" width="300" height="10" rx="5" fill="#2C2540"/>
-  <rect x="102" y="188" width="250" height="10" rx="5" fill="#2C2540"/>
-  <rect x="102" y="240" width="220" height="64" rx="12" fill="#120E1C" stroke="#332A46"/>
-  <rect x="122" y="258" width="90" height="8" rx="4" fill="#3A3150"/>
-  <rect x="122" y="276" width="140" height="8" rx="4" fill="#2C2540"/>
-  <rect x="346" y="240" width="220" height="64" rx="12" fill="#120E1C" stroke="#332A46"/>
-  <rect x="366" y="258" width="90" height="8" rx="4" fill="#3A3150"/>
-  <rect x="366" y="276" width="140" height="8" rx="4" fill="#2C2540"/>
-  <rect x="102" y="340" width="140" height="44" rx="10" fill="#7c3aed"/>
-  <rect x="258" y="340" width="140" height="44" rx="10" fill="#1A1524" stroke="#3A3150"/>
-  <path d="M430 390l48 92 28-14-38-86-38 8z" fill="#A78BFA"/>
-  <text x="70" y="560" fill="#C8BED8" font-family="Inter, Helvetica, Arial, sans-serif" font-size="18">find   -&gt;   fix   -&gt;   rerun   -&gt;   diff</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="600" viewBox="0 0 720 600" role="img" aria-label="Diagram of a page being explored by monkeytester">
+  <rect width="720" height="600" rx="24" fill="#1A1A1E"/>
+  <!-- Hard shadow + browser card -->
+  <rect x="66" y="64" width="596" height="412" rx="18" fill="#000000"/>
+  <rect x="58" y="56" width="596" height="412" rx="18" fill="#202025" stroke="#3F3F46" stroke-width="3"/>
+  <!-- Browser chrome bar -->
+  <path d="M58 74a18 18 0 0 1 18-18h560a18 18 0 0 1 18 18v34H58V74z" fill="#141416" stroke="#3F3F46" stroke-width="3"/>
+  <circle cx="88" cy="82" r="6" fill="#F87171"/>
+  <circle cx="110" cy="82" r="6" fill="#FACC15"/>
+  <circle cx="132" cy="82" r="6" fill="#4ADE80"/>
+  <rect x="164" y="69" width="280" height="26" rx="8" fill="#202025" stroke="#3F3F46" stroke-width="2"/>
+  <text x="180" y="87" fill="#D4D4D8" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13">https://your-app.dev</text>
+  <!-- Status badge -->
+  <rect x="518" y="69" width="116" height="26" rx="13" fill="rgba(74,222,128,0.16)" stroke="#4ADE80" stroke-width="1.5"/>
+  <text x="535" y="86" fill="#4ADE80" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12" font-weight="600">diff: 0 new</text>
+  <!-- Page skeleton -->
+  <rect x="92" y="136" width="190" height="16" rx="6" fill="#FBF7F0"/>
+  <rect x="92" y="166" width="350" height="10" rx="5" fill="#3F3F46"/>
+  <rect x="92" y="186" width="280" height="10" rx="5" fill="#3F3F46"/>
+  <!-- Explored flow cards -->
+  <rect x="92" y="224" width="244" height="84" rx="12" fill="#141416" stroke="#3F3F46" stroke-width="2"/>
+  <rect x="110" y="242" width="76" height="20" rx="10" fill="rgba(96,165,250,0.18)" stroke="#60A5FA" stroke-width="1.5"/>
+  <text x="122" y="256" fill="#60A5FA" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" font-weight="600">flow #1</text>
+  <rect x="110" y="274" width="180" height="10" rx="5" fill="#3F3F46"/>
+
+  <rect x="358" y="224" width="256" height="84" rx="12" fill="rgba(250,204,21,0.1)" stroke="#FACC15" stroke-width="2"/>
+  <rect x="376" y="242" width="96" height="20" rx="10" fill="rgba(248,113,113,0.18)" stroke="#F87171" stroke-width="1.5"/>
+  <text x="388" y="256" fill="#F87171" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" font-weight="600">bug found</text>
+  <rect x="376" y="274" width="195" height="10" rx="5" fill="#FACC15" opacity="0.35"/>
+
+  <!-- CTA buttons -->
+  <rect x="92" y="340" width="154" height="46" rx="10" fill="#FACC15"/>
+  <text x="122" y="368" fill="#18181B" font-family="Space Grotesk, sans-serif" font-size="15" font-weight="700">Explore URL</text>
+  <rect x="262" y="340" width="146" height="46" rx="10" fill="#141416" stroke="#3F3F46" stroke-width="2"/>
+  <text x="292" y="368" fill="#FBF7F0" font-family="Space Grotesk, sans-serif" font-size="15" font-weight="700">Rerun trace</text>
+
+  <!-- Agent cursor -->
+  <path d="M462 350l34 86 20-26 32-8-86-52z" fill="#FACC15" stroke="#18181B" stroke-width="3" stroke-linejoin="round"/>
+
+  <!-- Footer loop caption -->
+  <rect x="58" y="504" width="596" height="48" rx="12" fill="#202025" stroke="#3F3F46" stroke-width="2"/>
+  <text x="356" y="534" text-anchor="middle" fill="#FBF7F0" font-family="JetBrains Mono, ui-monospace, monospace" font-size="16" font-weight="600">find  →  fix  →  rerun  →  diff</text>
 </svg>

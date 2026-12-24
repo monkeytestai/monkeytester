@@ -16,8 +16,10 @@ export default defineConfig({
     hostname: DOCS_ORIGIN,
   },
   transformHead(context) {
+    const canonical = docsCanonical(context.page);
     return [
-      ['link', { rel: 'canonical', href: docsCanonical(context.page) }],
+      ['link', { rel: 'canonical', href: canonical }],
+      ['meta', { property: 'og:url', content: canonical }],
     ];
   },
 
@@ -26,23 +28,44 @@ export default defineConfig({
   },
 
   head: [
-    ['link', { rel: 'icon', href: '/logo.svg', type: 'image/svg+xml' }],
-    ['link', { rel: 'preconnect', href: 'https://fonts.googleapis.com' }],
-    ['link', { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' }],
+    ['link', { rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' }],
     [
       'link',
       {
-        rel: 'stylesheet',
-        href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap',
+        rel: 'preload',
+        href: '/fonts/fraunces-normal-700-1.woff2',
+        as: 'font',
+        type: 'font/woff2',
+        crossorigin: '',
       },
     ],
-    ['meta', { name: 'theme-color', content: '#7c3aed' }],
+    [
+      'link',
+      {
+        rel: 'preload',
+        href: '/fonts/space-grotesk-normal-400-5.woff2',
+        as: 'font',
+        type: 'font/woff2',
+        crossorigin: '',
+      },
+    ],
+    [
+      'link',
+      {
+        rel: 'preload',
+        href: '/fonts/source-serif-4-normal-400-4.woff2',
+        as: 'font',
+        type: 'font/woff2',
+        crossorigin: '',
+      },
+    ],
+    ['meta', { name: 'theme-color', content: '#FBF7F0' }],
     [
       'meta',
       {
         name: 'keywords',
         content:
-          'monkeytest, monkeytester, exploratory testing, Playwright, LLM, bug finding, OpenAI, Gemini, open source',
+          'monkeytest, monkeytester, autonomous monkey testing, exploratory testing, Playwright, LLM, bug finding, OpenAI, Gemini, open source',
       },
     ],
     ['meta', { property: 'og:site_name', content: 'monkeytester' }],
@@ -52,7 +75,6 @@ export default defineConfig({
     ['meta', { property: 'og:image:width', content: '1280' }],
     ['meta', { property: 'og:image:height', content: '640' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:url', content: 'https://docs.monkeytest.ai/' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     ['meta', { name: 'twitter:title', content: 'Bugs your tests didn’t think to look for.' }],
     ['meta', { name: 'twitter:description', content: description }],
@@ -60,15 +82,16 @@ export default defineConfig({
   ],
 
   themeConfig: {
-    logo: '/logo.svg',
+    logo: '/favicon.svg',
     siteTitle: 'monkeytester',
 
     nav: [
       { text: 'Get started', link: '/getting-started/quick-start' },
       { text: 'Guides', link: '/guides/how-is-this-different', activeMatch: '/guides/' },
       { text: 'Reference', link: '/reference/cli', activeMatch: '/reference/' },
+      { text: 'Home', link: 'https://monkeytest.ai' },
+      { text: 'Cloud', link: 'https://app.monkeytest.ai' },
       { text: 'GitHub', link: 'https://github.com/monkeytestai/monkeytester' },
-      { text: 'Cloud', link: 'https://monkeytest.ai' },
     ],
 
     sidebar: [
