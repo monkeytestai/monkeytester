@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2-beta.11] - 2026-12-24
+
+### Added
+- v1 stdio MCP server (`npx -y @monkeytestai/monkeytester@next mcp`) exposing 5 tools: `run_test`, `get_report`, `list_runs`, `verify_bugs`, `diff_runs`, with per-run locking, structured error formatting, and documentation in `docs/guides/mcp.md`.
+- Composite GitHub Action (`action.yml`) for 5-line CI integration, with documentation in `docs/guides/github-action.md`.
+
 ### Changed
 - License changed from AGPL-3.0-only to Apache-2.0. `LICENSE`, `NOTICE`, `package.json`, the Docker image label, and the license docs now say Apache-2.0. Versions already published under AGPL-3.0-only keep that license.
 - README refreshed: "Find. Fix. Prove." headline, one-command `npx` quickstart, and an open source vs. cloud comparison.
