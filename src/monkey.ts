@@ -96,6 +96,11 @@ export interface ExploreAndPlanOptions {
   auth?: AuthBindInput;
   /** Abort closes the browser and stops explore. The run is `cancelled`. */
   signal?: AbortSignal;
+  /**
+   * Optional planner wall-clock cap in milliseconds. When omitted, planning
+   * still uses `plannerBudgetMs` from the run's total budget. Additive.
+   */
+  plannerTimeoutMs?: number;
 }
 
 export interface ExecuteOptions extends ExploreAndPlanOptions {
@@ -249,7 +254,7 @@ export class Monkey {
     }
 
     let testPlan: TestPlan;
-    const planLimit = plannerBudgetMs({ totalBudgetMs: budgetMs, deadlineAt });
+    const planLimit = opts.plannerTimeoutMs ?? plannerBudgetMs({ totalBudgetMs: budgetMs, deadlineAt });
     try {
       testPlan = await planWithinBudget(planLimit, () => plan(siteMap, this.plannerLLM, {
         ...opts.plan,

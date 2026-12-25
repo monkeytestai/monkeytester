@@ -46,6 +46,18 @@ export const MODEL_PRICES: Record<string, ModelPrice> = {
   'o4-mini': { inputPerMillion: 1.1, outputPerMillion: 4.4 },
   'claude-haiku-4-5': { inputPerMillion: 1, cachedInputPerMillion: 0.1, outputPerMillion: 5 },
   'claude-sonnet-4-5': { inputPerMillion: 3, cachedInputPerMillion: 0.3, outputPerMillion: 15 },
+  'claude-haiku-5.5': { inputPerMillion: 0.1, outputPerMillion: 0.5 },
+  'claude-haiku-5-5': { inputPerMillion: 0.1, outputPerMillion: 0.5 },
+  'claude-sonnet-5.6': { inputPerMillion: 2, outputPerMillion: 10 },
+  'claude-sonnet-5-6': { inputPerMillion: 2, outputPerMillion: 10 },
+  'claude-sonnet-4.6': { inputPerMillion: 3, outputPerMillion: 15 },
+  'claude-sonnet-4-6': { inputPerMillion: 3, outputPerMillion: 15 },
+  'claude-opus-4.6': { inputPerMillion: 5, outputPerMillion: 25 },
+  'claude-opus-4-6': { inputPerMillion: 5, outputPerMillion: 25 },
+  'anthropic/claude-haiku-5.5': { inputPerMillion: 0.1, outputPerMillion: 0.5 },
+  'anthropic/claude-sonnet-5.6': { inputPerMillion: 2, outputPerMillion: 10 },
+  'anthropic/claude-sonnet-4.6': { inputPerMillion: 3, outputPerMillion: 15 },
+  'anthropic/claude-opus-4.6': { inputPerMillion: 5, outputPerMillion: 25 },
   'claude-3-5-haiku-latest': { inputPerMillion: 0.8, outputPerMillion: 4 },
   /**
    * Alias currently served as Gemini 3.5 Flash-Lite.
@@ -72,11 +84,25 @@ export const MODEL_PRICES: Record<string, ModelPrice> = {
     deprecated: true,
   },
   'gemini-2.5-flash-lite': { inputPerMillion: 0.1, cachedInputPerMillion: 0.01, outputPerMillion: 0.4 },
+  'gemini-3.5-flash-lite': { inputPerMillion: 0.3, cachedInputPerMillion: 0.03, outputPerMillion: 2.5 },
+  'gemini-3.1-pro-preview': { inputPerMillion: 2, outputPerMillion: 12 },
+  'google/gemini-3.5-flash-lite': { inputPerMillion: 0.3, cachedInputPerMillion: 0.03, outputPerMillion: 2.5 },
+  'google/gemini-3.1-pro-preview': { inputPerMillion: 2, outputPerMillion: 12 },
+  'google/gemini-2.5-flash-lite': { inputPerMillion: 0.1, cachedInputPerMillion: 0.01, outputPerMillion: 0.4 },
   'mistral-small-latest': { inputPerMillion: 0.1, outputPerMillion: 0.3 },
   'mistral-large-latest': { inputPerMillion: 2, outputPerMillion: 6 },
   'llama-3.3-70b-versatile': { inputPerMillion: 0.59, outputPerMillion: 0.79 },
   /** OpenRouter / Together slug for the same Llama 3.3 70B instruct weights. */
   'llama-3.3-70b-instruct': { inputPerMillion: 0.59, outputPerMillion: 0.79 },
+  'grok-4.20': { inputPerMillion: 1.25, outputPerMillion: 2.5 },
+  'grok-4.7': { inputPerMillion: 2, outputPerMillion: 6 },
+  'x-ai/grok-4.20': { inputPerMillion: 1.25, outputPerMillion: 2.5 },
+  'x-ai/grok-4.7': { inputPerMillion: 2, outputPerMillion: 6 },
+  'openai/gpt-5': { inputPerMillion: 1.25, cachedInputPerMillion: 0.125, outputPerMillion: 10 },
+  'openai/gpt-5-mini': { inputPerMillion: 0.25, cachedInputPerMillion: 0.025, outputPerMillion: 2 },
+  'openai/gpt-4.1': { inputPerMillion: 2, cachedInputPerMillion: 0.5, outputPerMillion: 8 },
+  'openai/gpt-4.1-mini': { inputPerMillion: 0.4, cachedInputPerMillion: 0.1, outputPerMillion: 1.6 },
+  'openai/gpt-4o-mini': { inputPerMillion: 0.15, cachedInputPerMillion: 0.075, outputPerMillion: 0.6 },
   'grok-4': { inputPerMillion: 3, outputPerMillion: 15, deprecated: true },
   'grok-3': { inputPerMillion: 3, outputPerMillion: 15, deprecated: true },
   'grok-3-mini': { inputPerMillion: 0.3, outputPerMillion: 0.5, deprecated: true },
@@ -134,6 +160,8 @@ export function priceForModel(model: string | undefined): ModelPrice | undefined
   if (MODEL_PRICES[normalized]) return MODEL_PRICES[normalized];
   const normalizedExact = Object.keys(MODEL_PRICES).find(name => name.toLowerCase() === normalized);
   if (normalizedExact) return MODEL_PRICES[normalizedExact];
+  const dotted = normalized.replace(/^(claude-[a-z0-9]+-\d+)-(\d+)$/, '$1.$2');
+  if (dotted !== normalized && MODEL_PRICES[dotted]) return MODEL_PRICES[dotted];
 
   const keys = Object.keys(MODEL_PRICES).sort((a, b) => b.length - a.length);
   const prefix = keys.find(name => snapshotOf(normalized, name.toLowerCase()));

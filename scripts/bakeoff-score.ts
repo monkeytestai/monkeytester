@@ -75,6 +75,8 @@ export interface BugMatch {
 }
 
 export interface TrialMetrics {
+  valid: boolean;
+  invalidReason?: string;
   recall: number;
   falsePositiveRate: number;
   fpGatePassed: boolean;
@@ -93,6 +95,24 @@ export interface TrialMetrics {
   matches: BugMatch[];
 }
 
+export function classifyTrialValidity(input: {
+  plannerFallback?: boolean;
+  plannerFallbackReason?: string;
+  error?: string;
+  warnings?: string[];
+}): { valid: boolean; invalidReason?: string } {
+  const blob = `${input.plannerFallbackReason ?? ''}\n${input.error ?? ''}\n${(input.warnings ?? []).join('\n')}`;
+  if (/planner exceeded|time budget|planner skipped|timed?\s*out|timeout/i.test(blob)) {
+    return { valid: false, invalidReason: 'planner_timeout' };
+  }
+  if (/\b(401|403|429|5\d\d)\b/.test(blob) || /unauthorized|forbidden|banned|invalid api key|rate limit|econnreset/i.test(blob)) {
+    return { valid: false, invalidReason: 'api_error' };
+  }
+  if (input.error) return { valid: false, invalidReason: 'api_error' };
+  if (input.plannerFallback) return { valid: false, invalidReason: 'planner_fallback' };
+  return { valid: true };
+}
+
 export interface MeanStd {
   mean: number;
   stddev: number;
@@ -102,6 +122,11 @@ export interface AggregateMetrics {
   model: string;
   depth: string;
   trials: number;
+  validRuns: number;
+  totalRuns: number;
+  valid: boolean;
+  invalidReason?: string;
+  passAtK: number | null;
   recall: MeanStd;
   falsePositiveRate: MeanStd;
   precision: MeanStd | null;
@@ -116,7 +141,9 @@ export interface LeaderboardRow {
   model: string;
   depth: string;
   trials: number;
+  validRuns: string;
   recall: string;
+  passAtK: string;
   falsePositiveRate: string;
   fpGatePassed: string;
   precision: string;
@@ -297,6 +324,10 @@ export function scoreTrial(opts: {
   manifest: GroundTruthManifest;
   costUsd: number | null;
   wallClockSec: number;
+  plannerFallback?: boolean;
+  plannerFallbackReason?: string;
+  error?: string;
+  warnings?: string[];
 }): TrialMetrics {
   const matches = matchReportedBugs(opts.reported, opts.manifest);
   const matchedBugIds = [...new Set(matches.map(item => item.groundTruthId).filter((id): id is string => Boolean(id)))];
@@ -320,10 +351,13 @@ export function scoreTrial(opts: {
     ? null
     : opts.costUsd / uniqueMatchedBugs;
 
+  const validity = classifyTrialValidity(opts);
   return {
+    valid: validity.valid,
+    ...(validity.invalidReason ? { invalidReason: validity.invalidReason } : {}),
     recall,
     falsePositiveRate,
-    fpGatePassed: falsePositiveRate < gate,
+    fpGatePassed: validity.valid && falsePositiveRate < gate,
     precision,
     uniqueMatchedBugs,
     truePositives,
@@ -353,23 +387,38 @@ function meanStdOrNull(values: Array<number | null>): MeanStd | null {
   return meanStd(present);
 }
 
+export function passAtK(trials: TrialMetrics[], bugCount: number): number | null {
+  const valid = trials.filter(trial => trial.valid !== false);
+  if (valid.length === 0 || bugCount <= 0) return valid.length === 0 ? null : 0;
+  const matched = new Set(valid.flatMap(trial => trial.matchedBugIds));
+  return matched.size / bugCount;
+}
+
 export function aggregateTrials(
   model: string,
   depth: string,
   trials: TrialMetrics[],
+  bugCount = 0,
 ): AggregateMetrics {
+  const valid = trials.filter(trial => trial.valid !== false);
+  const invalidReason = trials.find(trial => trial.valid === false)?.invalidReason;
   return {
     model,
     depth,
     trials: trials.length,
-    recall: meanStd(trials.map(trial => trial.recall)),
-    falsePositiveRate: meanStd(trials.map(trial => trial.falsePositiveRate)),
-    precision: meanStdOrNull(trials.map(trial => trial.precision)),
-    costPerRunUsd: meanStdOrNull(trials.map(trial => trial.costPerRunUsd)),
-    costPerRealBugUsd: meanStdOrNull(trials.map(trial => trial.costPerRealBugUsd)),
-    wallClockSec: meanStd(trials.map(trial => trial.wallClockSec)),
-    fpGatePassed: trials.length > 0 && trials.every(trial => trial.fpGatePassed),
-    controlViolations: trials.reduce((sum, trial) => sum + trial.controlViolations.length, 0),
+    validRuns: valid.length,
+    totalRuns: trials.length,
+    valid: valid.length > 0,
+    ...(valid.length === 0 && invalidReason ? { invalidReason } : {}),
+    passAtK: passAtK(trials, bugCount),
+    recall: meanStd(valid.map(trial => trial.recall)),
+    falsePositiveRate: meanStd(valid.map(trial => trial.falsePositiveRate)),
+    precision: meanStdOrNull(valid.map(trial => trial.precision)),
+    costPerRunUsd: meanStdOrNull(valid.map(trial => trial.costPerRunUsd)),
+    costPerRealBugUsd: meanStdOrNull(valid.map(trial => trial.costPerRealBugUsd)),
+    wallClockSec: meanStd(valid.map(trial => trial.wallClockSec)),
+    fpGatePassed: valid.length > 0 && valid.every(trial => trial.fpGatePassed),
+    controlViolations: valid.reduce((sum, trial) => sum + trial.controlViolations.length, 0),
   };
 }
 
@@ -386,27 +435,41 @@ export function formatUsd(value: number | null, digits = 4): string {
   return value === null ? 'n/a' : value.toFixed(digits);
 }
 
+export function rankAggregates(aggregates: AggregateMetrics[]): AggregateMetrics[] {
+  return [...aggregates].sort((a, b) => {
+    if (a.valid !== b.valid) return a.valid ? -1 : 1;
+    return b.recall.mean - a.recall.mean || a.model.localeCompare(b.model);
+  });
+}
+
 export function leaderboardRows(aggregates: AggregateMetrics[]): LeaderboardRow[] {
-  return aggregates.map(row => ({
-    model: row.model,
-    depth: row.depth,
-    trials: row.trials,
-    recall: formatMeanStd(row.recall),
-    falsePositiveRate: formatMeanStd(row.falsePositiveRate),
-    fpGatePassed: row.fpGatePassed ? 'yes' : 'no',
-    precision: formatMeanStd(row.precision),
-    costPerRunUsd: formatMeanStd(row.costPerRunUsd, 4),
-    costPerRealBugUsd: formatMeanStd(row.costPerRealBugUsd, 4),
-    wallClockSec: formatMeanStd(row.wallClockSec, 1),
-    controlViolations: String(row.controlViolations),
-  }));
+  return rankAggregates(aggregates).map(row => {
+    const invalid = !row.valid;
+    const reason = row.invalidReason ?? 'invalid';
+    return {
+      model: row.model,
+      depth: row.depth,
+      trials: row.trials,
+      validRuns: `${row.validRuns}/${row.totalRuns}`,
+      recall: invalid ? `INVALID (${reason})` : formatMeanStd(row.recall),
+      passAtK: invalid || row.passAtK === null ? 'n/a' : row.passAtK.toFixed(3),
+      falsePositiveRate: invalid ? `INVALID (${reason})` : formatMeanStd(row.falsePositiveRate),
+      fpGatePassed: invalid ? 'no' : (row.fpGatePassed ? 'yes' : 'no'),
+      precision: invalid ? 'n/a' : formatMeanStd(row.precision),
+      costPerRunUsd: invalid ? 'n/a' : formatMeanStd(row.costPerRunUsd, 4),
+      costPerRealBugUsd: invalid ? 'n/a' : formatMeanStd(row.costPerRealBugUsd, 4),
+      wallClockSec: invalid ? 'n/a' : formatMeanStd(row.wallClockSec, 1),
+      controlViolations: invalid ? 'n/a' : String(row.controlViolations),
+    };
+  });
 }
 
 const LEADERBOARD_HEADERS = [
   'model',
   'depth',
-  'trials',
+  'valid runs',
   'recall',
+  'pass@k',
   'fp rate',
   'fp gate',
   'precision',
@@ -420,8 +483,9 @@ function leaderboardCells(row: LeaderboardRow): string[] {
   return [
     row.model,
     row.depth,
-    String(row.trials),
+    row.validRuns,
     row.recall,
+    row.passAtK,
     row.falsePositiveRate,
     row.fpGatePassed,
     row.precision,

@@ -16,6 +16,7 @@
  *   --manifest path/to/manifest.json
  */
 
+import { execSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { Monkey } from '../src/monkey.js';
@@ -45,6 +46,7 @@ import {
   parseManifest,
   renderLeaderboardHtml,
   renderLeaderboardMarkdown,
+  classifyTrialValidity,
   scoreTrial,
   type AggregateMetrics,
   type GroundTruthManifest,
@@ -81,7 +83,28 @@ interface BakeoffRow {
   /** Per-call token rows, in order, before they are summed. */
   steps: TokenCostStep[];
   screenshotsDir: string;
+  valid: boolean;
+  invalidReason?: string;
   groundTruth?: TrialMetrics;
+}
+
+export const DEFAULT_PLANNER_TIMEOUT_MS = 120_000;
+
+export function parsePlannerTimeoutMs(raw: string | undefined, fallback = DEFAULT_PLANNER_TIMEOUT_MS): number {
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error('--planner-timeout-ms must be a positive integer.');
+  }
+  return value;
+}
+
+function gitCommitSha(): string {
+  try {
+    return execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
+  } catch {
+    return 'unknown';
+  }
 }
 
 function arg(name: string, argv: string[]): string | undefined {
@@ -183,7 +206,7 @@ function runOptionsFor(preset: DepthPreset): {
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.includes('-h') || argv.includes('--help')) {
-    console.log('npx tsx scripts/bakeoff.ts --urls <url>[,<url>...] --models <id>[,<id>...] [--runs N] [--depths basic,standard,deep] [--routing auto|direct|openrouter] [--reset-url <url>] [--manifest manifest.json] [--out bakeoff.json]');
+    console.log('npx tsx scripts/bakeoff.ts --urls <url>[,<url>...] --models <id>[,<id>...] [--runs N] [--depths basic,standard,deep] [--routing auto|direct|openrouter] [--planner-timeout-ms 120000] [--allow-invalid] [--reset-url <url>] [--manifest manifest.json] [--out bakeoff.json]');
     console.log('Direct keys: OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY / GOOGLE_API_KEY, XAI_API_KEY, GROQ_API_KEY, MISTRAL_API_KEY.');
     console.log('OpenRouter: OPENROUTER_API_KEY. --models may use openai/gpt-5, anthropic:claude-sonnet-4-5, or openrouter:openai/gpt-5.');
     return;
@@ -203,6 +226,14 @@ async function main(): Promise<void> {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(2);
   }
+  let plannerTimeoutMs = DEFAULT_PLANNER_TIMEOUT_MS;
+  try {
+    plannerTimeoutMs = parsePlannerTimeoutMs(arg('--planner-timeout-ms', argv));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  }
+  const allowInvalid = argv.includes('--allow-invalid');
   if (urls.length === 0 || models.length === 0) {
     console.error('Pass --urls and --models, comma-separated.');
     process.exit(2);
@@ -247,39 +278,90 @@ async function main(): Promise<void> {
             : resolve('.monkeytest/bakeoff', slug(url), slug(plannerModel), `run-${runIndex}`);
           mkdirSync(screenshotsDir, { recursive: true });
           const wallStart = Date.now();
-          const { siteMap, plan, run } = await monkey.executeAndTriage(url, {
-            explore: {
-              maxPages: limits.maxPages,
-              pageTimeoutMs: limits.pageTimeoutMs,
-              headless: true,
-              screenshotsDir,
-            },
-            plan: {
-              maxFlows: limits.maxFlows,
-              minFlows: limits.minFlows,
-              maxPages: limits.maxPages,
-              ...(limits.focus ? { focus: limits.focus } : {}),
-            },
-            run: {
-              screenshotsDir,
-              headless: true,
-              recordVideo: false,
-              stepTimeoutMs: limits.stepTimeoutMs,
-              flowTimeoutMs: limits.flowTimeoutMs,
-              totalBudgetMs: limits.totalBudgetMs,
-            },
-          });
+          let siteMap;
+          let plan;
+          let run;
+          let trialError: string | undefined;
+          try {
+            ({ siteMap, plan, run } = await monkey.executeAndTriage(url, {
+              plannerTimeoutMs,
+              explore: {
+                maxPages: limits.maxPages,
+                pageTimeoutMs: limits.pageTimeoutMs,
+                headless: true,
+                screenshotsDir,
+              },
+              plan: {
+                maxFlows: limits.maxFlows,
+                minFlows: limits.minFlows,
+                maxPages: limits.maxPages,
+                ...(limits.focus ? { focus: limits.focus } : {}),
+              },
+              run: {
+                screenshotsDir,
+                headless: true,
+                recordVideo: false,
+                stepTimeoutMs: limits.stepTimeoutMs,
+                flowTimeoutMs: limits.flowTimeoutMs,
+                totalBudgetMs: limits.totalBudgetMs,
+              },
+            }));
+          } catch (err) {
+            trialError = err instanceof Error ? err.message : String(err);
+          }
           const wallTimeMs = Date.now() - wallStart;
+          if (!siteMap || !plan || !run) {
+            const validity = classifyTrialValidity({ error: trialError ?? 'api_error' });
+            const row: BakeoffRow = {
+              url,
+              plannerModel,
+              depth: preset.id,
+              run: runIndex,
+              caseCount: 0,
+              realBugs: 0,
+              realBugTitles: [],
+              suggestions: 0,
+              suggestionTitles: [],
+              inventedFlows: 0,
+              invented: [],
+              falsePositiveCandidates: 0,
+              falsePositiveTitles: [],
+              plannerFallback: false,
+              warnings: trialError ? [trialError] : [],
+              plannerLatencyMs: 0,
+              wallTimeMs,
+              promptTokens: steps.reduce((sum, step) => sum + step.promptTokens, 0),
+              completionTokens: steps.reduce((sum, step) => sum + step.completionTokens, 0),
+              costUsd: estimateCostUsd(steps),
+              steps,
+              screenshotsDir,
+              valid: false,
+              invalidReason: validity.invalidReason ?? 'api_error',
+            };
+            rows.push(row);
+            console.log(`\n${url} · ${plannerModel} · run ${runIndex}: INVALID (${row.invalidReason})`);
+            continue;
+          }
           const scored = scoreBakeoff(run, plan);
           const invented = inventedFlows(plan, siteMap);
           const costUsd = estimateCostUsd(steps);
           const reported = run.bugs.filter(bug => !isOwnAutomationBug(bug));
+          const validity = classifyTrialValidity({
+            plannerFallback: scored.plannerFallback,
+            plannerFallbackReason: scored.plannerFallbackReason,
+            error: trialError,
+            warnings: [...(scored.warnings ?? []), ...(run.outcome_detail ? [run.outcome_detail] : [])],
+          });
           const groundTruth = manifest
             ? scoreTrial({
               reported,
               manifest,
               costUsd,
               wallClockSec: wallTimeMs / 1000,
+              plannerFallback: scored.plannerFallback,
+              plannerFallbackReason: scored.plannerFallbackReason,
+              error: trialError,
+              warnings: scored.warnings,
             })
             : undefined;
           const row: BakeoffRow = {
@@ -306,6 +388,10 @@ async function main(): Promise<void> {
             costUsd,
             steps,
             screenshotsDir,
+            valid: groundTruth ? groundTruth.valid : validity.valid,
+            ...((groundTruth?.invalidReason ?? validity.invalidReason)
+              ? { invalidReason: groundTruth?.invalidReason ?? validity.invalidReason }
+              : {}),
             ...(groundTruth ? { groundTruth } : {}),
           };
           rows.push(row);
@@ -314,24 +400,41 @@ async function main(): Promise<void> {
           mkdirSync(dirname(outPath), { recursive: true });
           writeFileSync(outPath, JSON.stringify(partial, null, 2));
           const fallback = row.plannerFallback ? ' fallback' : '';
+          const invalid = row.valid ? '' : ` INVALID (${row.invalidReason})`;
           const depthLabel = depthsExplicit || preset.id !== 'basic' ? ` · ${preset.id}` : '';
-          console.log(`\n${url} · ${plannerModel}${depthLabel} · run ${runIndex}: ${row.caseCount} cases, ${row.realBugs} real bugs, ${row.suggestions} suggestions${fallback}, ${row.wallTimeMs}ms`);
+          console.log(`\n${url} · ${plannerModel}${depthLabel} · run ${runIndex}: ${row.caseCount} cases, ${row.realBugs} real bugs, ${row.suggestions} suggestions${fallback}${invalid}, ${row.wallTimeMs}ms`);
         }
       }
     }
   }
 
-  const aggregates = manifest ? aggregateRows(rows) : [];
+  const aggregates = aggregateRows(rows, manifest?.bugs.length ?? 0);
   const report = {
+    provenance: {
+      gitCommit: gitCommitSha(),
+      timestamp: new Date().toISOString(),
+      nodeVersion: process.version,
+      routing,
+      depths: depths.map(preset => preset.id),
+      runs,
+      plannerTimeoutMs,
+      manifestSchema: manifest?.schema ?? null,
+      manifestVersion: manifest?.version ?? null,
+    },
     prices: MODEL_PRICES,
     runs: rows,
-    ...(manifest ? { manifest: { app: manifest.app, version: manifest.version, fpGateMax: manifest.fpGateMax ?? 0.10 }, aggregates } : {}),
+    ...(manifest ? { manifest: { schema: manifest.schema, app: manifest.app, version: manifest.version, fpGateMax: manifest.fpGateMax ?? 0.10 }, aggregates } : { aggregates }),
   };
   writeFileSync(outPath, JSON.stringify(report, null, 2));
-  writeSummaryArtifacts(outPath, report, aggregates, Boolean(manifest));
+  writeSummaryArtifacts(outPath, report, aggregates, true);
   printTable(rows);
-  if (manifest) printGroundTruthTable(aggregates);
+  printGroundTruthTable(aggregates);
   console.log(`\nWrote ${outPath}`);
+  const starved = aggregates.filter(row => row.validRuns === 0);
+  if (starved.length > 0 && !allowInvalid) {
+    console.error(`No valid trials for: ${starved.map(row => `${row.model}/${row.depth}`).join(', ')}. Pass --allow-invalid to exit 0.`);
+    process.exit(4);
+  }
 }
 
 export function scoreBakeoff(run: RunResult, plan: TestPlan): {
@@ -392,7 +495,7 @@ function writeRunArtifact(outPath: string, row: BakeoffRow, run: RunResult, scre
   }, null, 2));
 }
 
-function aggregateRows(rows: BakeoffRow[]): AggregateMetrics[] {
+function aggregateRows(rows: BakeoffRow[], bugCount: number): AggregateMetrics[] {
   const groups = new Map<string, BakeoffRow[]>();
   for (const row of rows) {
     const key = `${row.plannerModel}\t${row.depth}`;
@@ -402,7 +505,26 @@ function aggregateRows(rows: BakeoffRow[]): AggregateMetrics[] {
   }
   return [...groups.entries()].map(([key, group]) => {
     const [model, depth] = key.split('\t');
-    return aggregateTrials(model, depth, group.map(row => row.groundTruth).filter((item): item is TrialMetrics => Boolean(item)));
+    const trials = group.map(row => row.groundTruth ?? {
+      valid: row.valid,
+      ...(row.invalidReason ? { invalidReason: row.invalidReason } : {}),
+      recall: 0,
+      falsePositiveRate: 0,
+      fpGatePassed: false,
+      precision: null,
+      uniqueMatchedBugs: 0,
+      truePositives: 0,
+      falsePositives: 0,
+      totalReported: 0,
+      matchedBugIds: [],
+      unmatchedTitles: [],
+      controlViolations: [],
+      costPerRunUsd: row.costUsd,
+      costPerRealBugUsd: null,
+      wallClockSec: row.wallTimeMs / 1000,
+      matches: [],
+    } satisfies TrialMetrics);
+    return aggregateTrials(model, depth, trials, bugCount);
   });
 }
 

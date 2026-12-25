@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregateTrials,
+  classifyTrialValidity,
   formatPrecision,
   parseManifest,
+  passAtK,
   renderLeaderboardHtml,
   renderLeaderboardMarkdown,
   scoreTrial,
   type GroundTruthManifest,
   type ReportedBugLike,
 } from '../scripts/bakeoff-score.js';
+import { DEFAULT_PLANNER_TIMEOUT_MS, parsePlannerTimeoutMs } from '../scripts/bakeoff.js';
 
 const manifest: GroundTruthManifest = parseManifest({
   schema: 1,
@@ -230,7 +233,7 @@ describe('leaderboard tables', () => {
     const aggregate = aggregateTrials('claude-haiku-4-5', 'standard', [empty]);
     const markdown = renderLeaderboardMarkdown([aggregate]);
     const html = renderLeaderboardHtml([aggregate]);
-    expect(markdown).toContain('| model | depth | trials | recall | fp rate | fp gate | precision | usd/run | usd/bug | wall s | controls |');
+    expect(markdown).toContain('| model | depth | valid runs | recall | pass@k | fp rate | fp gate | precision | usd/run | usd/bug | wall s | controls |');
     expect(markdown).toContain('claude-haiku-4-5');
     expect(markdown).toContain('standard');
     expect(markdown).toContain('n/a');
@@ -238,5 +241,61 @@ describe('leaderboard tables', () => {
     expect(html).toContain('claude-haiku-4-5');
     expect(html).toContain('n/a');
     expect(html).not.toContain('<script>');
+  });
+});
+
+describe('invalid trial gating', () => {
+  it('marks planner fallback, planner timeout, and API errors invalid', () => {
+    expect(classifyTrialValidity({ plannerFallback: true })).toEqual({
+      valid: false,
+      invalidReason: 'planner_fallback',
+    });
+    expect(classifyTrialValidity({
+      plannerFallback: true,
+      plannerFallbackReason: 'Planner exceeded its 45000ms budget.',
+    }).invalidReason).toBe('planner_timeout');
+    expect(classifyTrialValidity({ error: 'chat.completions failed: 401 expired key' }).invalidReason).toBe('api_error');
+    expect(classifyTrialValidity({ error: '403 banned model' }).invalidReason).toBe('api_error');
+    expect(classifyTrialValidity({}).valid).toBe(true);
+  });
+
+  it('excludes invalid trials from mean/stddev and shows INVALID on the leaderboard', () => {
+    const valid = scoreTrial({
+      reported: [loginBug(), cartBug()],
+      manifest,
+      costUsd: 0.2,
+      wallClockSec: 10,
+    });
+    const invalid = scoreTrial({
+      reported: [loginBug()],
+      manifest,
+      costUsd: 0.2,
+      wallClockSec: 40,
+      plannerFallback: true,
+      plannerFallbackReason: 'Planner exceeded its 120000ms budget.',
+    });
+    expect(invalid.valid).toBe(false);
+    const aggregate = aggregateTrials('openai/gpt-5-mini', 'basic', [valid, invalid], manifest.bugs.length);
+    expect(aggregate.validRuns).toBe(1);
+    expect(aggregate.totalRuns).toBe(2);
+    expect(aggregate.recall.mean).toBe(1);
+    expect(aggregate.recall.stddev).toBe(0);
+    expect(passAtK([valid, invalid], manifest.bugs.length)).toBe(1);
+
+    const allInvalid = aggregateTrials('x-ai/grok-4.7', 'basic', [invalid], manifest.bugs.length);
+    const markdown = renderLeaderboardMarkdown([aggregate, allInvalid]);
+    const html = renderLeaderboardHtml([allInvalid]);
+    expect(markdown).toContain('1/2');
+    expect(markdown).toContain('INVALID (planner_timeout)');
+    expect(html).toContain('INVALID (planner_timeout)');
+  });
+});
+
+describe('planner timeout flag', () => {
+  it('defaults bake-off planner timeout to 120000ms and rejects bad values', () => {
+    expect(DEFAULT_PLANNER_TIMEOUT_MS).toBe(120_000);
+    expect(parsePlannerTimeoutMs(undefined)).toBe(120_000);
+    expect(parsePlannerTimeoutMs('90000')).toBe(90_000);
+    expect(() => parsePlannerTimeoutMs('0')).toThrow(/positive integer/);
   });
 });

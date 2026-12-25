@@ -80,12 +80,32 @@ describe('OpenRouter slug price lookup', () => {
     ['meta-llama/llama-3.3-70b-instruct', 'llama-3.3-70b-instruct'],
     ['deepseek/deepseek-chat', 'deepseek-chat'],
     ['qwen/qwen-2.5-72b-instruct', 'qwen-2.5-72b-instruct'],
+    ['anthropic/claude-haiku-5.5', 'claude-haiku-5.5'],
+    ['anthropic/claude-sonnet-5.6', 'claude-sonnet-5.6'],
+    ['anthropic/claude-sonnet-4.6', 'claude-sonnet-4.6'],
+    ['anthropic/claude-opus-4.6', 'claude-opus-4.6'],
+    ['google/gemini-3.5-flash-lite', 'gemini-3.5-flash-lite'],
+    ['google/gemini-3.1-pro-preview', 'gemini-3.1-pro-preview'],
+    ['google/gemini-2.5-flash-lite', 'gemini-2.5-flash-lite'],
+    ['x-ai/grok-4.20', 'grok-4.20'],
+    ['x-ai/grok-4.7', 'grok-4.7'],
+    ['openai/gpt-4.1-mini', 'gpt-4.1-mini'],
+    ['openai/gpt-4o-mini', 'gpt-4o-mini'],
   ];
 
   it('prices every listed OpenRouter slug at the bare model row', () => {
     for (const [slug, bare] of slugs) {
       expect(priceForModel(slug), slug).toEqual(MODEL_PRICES[bare]);
       expect(estimateCostUsd(slug, 1_000_000, 0)).toBe(MODEL_PRICES[bare]?.inputPerMillion);
+      expect(priceForModel(bare), bare).toEqual(MODEL_PRICES[bare]);
     }
+  });
+
+  it('locks the 2026-12-25 OpenRouter list prices', () => {
+    expect(priceForModel('claude-sonnet-5.6')).toMatchObject({ inputPerMillion: 2, outputPerMillion: 10 });
+    expect(priceForModel('anthropic/claude-haiku-5.5')).toMatchObject({ inputPerMillion: 0.1, outputPerMillion: 0.5 });
+    expect(priceForModel('google/gemini-3.1-pro-preview')).toMatchObject({ inputPerMillion: 2, outputPerMillion: 12 });
+    expect(priceForModel('x-ai/grok-4.7')).toMatchObject({ inputPerMillion: 2, outputPerMillion: 6 });
+    expect(priceForModel('openai/gpt-5')).toMatchObject({ inputPerMillion: 1.25, outputPerMillion: 10 });
   });
 });
