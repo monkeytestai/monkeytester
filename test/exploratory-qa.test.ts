@@ -1,0 +1,364 @@
+/**
+ * Closed-loop exploratory QA, mutation playbooks, state judge, and
+ * opt-in demo / CLI auth. Fixtures are generic HTML. No password is logged.
+ */
+
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { describe, expect, it } from 'vitest';
+import { chromium } from 'playwright';
+import {
+  buildPlaybookFlows,
+  extractOnPageHints,
+  isHighInteractionPage,
+  isPlaybookFlowId,
+} from '../src/planner/playbooks.js';
+import {
+  compactStateForPrompt,
+  observePage,
+} from '../src/explorer/observe.js';
+import {
+  deterministicStateFindings,
+  filterJudgeFindings,
+  judgeStateDelta,
+} from '../src/outcome/stateJudge.js';
+import {
+  decideExploratoryAction,
+  exploratoryBudget,
+  exploratoryEnabled,
+  isDeniedExploratoryAction,
+  nextDeterministicAction,
+  pickExploratoryPages,
+} from '../src/runner/exploratory.js';
+import {
+  credentialsComplete,
+  demoLoginAllowed,
+  describeAuthSource,
+  extractDemoCredentials,
+  redactCredentialText,
+  resolveCliAuthSecrets,
+} from '../src/auth/demoCredentials.js';
+import { resolveBakeoffAuth } from '../scripts/bakeoff.js';
+import { rejectCredentialArg } from '../src/auth/secretInput.js';
+import type { CompactPageState } from '../src/explorer/observe.js';
+import type { SiteMap, SiteMapPage } from '../src/types.js';
+import { AUTH_PROVIDER_CONTRACT } from '../src/auth/contract.js';
+
+const SECRET = 'demo-pass-never-log';
+
+function page(partial: Partial<SiteMapPage> & { url: string }): SiteMapPage {
+  return {
+    title: partial.title || 'Page',
+    summary: partial.summary || 'A generic page.',
+    interactive: partial.interactive || [],
+    outboundLinks: partial.outboundLinks || [],
+    authGated: partial.authGated || false,
+    ...partial,
+  };
+}
+
+function site(pages: SiteMapPage[]): SiteMap {
+  return {
+    startUrl: pages[0]?.url || 'http://127.0.0.1/',
+    siteType: 'app',
+    summary: 'Generic fixture',
+    pages,
+    pendingUrls: [],
+    failedUrls: [],
+  };
+}
+
+function state(partial: Partial<CompactPageState>): CompactPageState {
+  return {
+    url: 'http://127.0.0.1/app',
+    headings: [],
+    alerts: [],
+    controls: [],
+    inputs: [],
+    hints: [],
+    totals: [],
+    counts: [],
+    visibleText: '',
+    consoleErrors: [],
+    networkErrors: [],
+    ...partial,
+  };
+}
+
+describe('QA mutation playbooks and hint extraction', () => {
+  it('extracts visible promo codes, sample codes, and quick-prompt chips', () => {
+    const hints = extractOnPageHints('Use code SAVE20 at checkout. Sample code DEMO10.', [
+      'Ask about shipping?',
+      'Try a refund',
+    ]);
+    expect(hints.some(hint => hint.kind === 'promo' && hint.value === 'SAVE20')).toBe(true);
+    expect(hints.some(hint => hint.value === 'DEMO10')).toBe(true);
+    expect(hints.some(hint => hint.kind === 'quick-prompt')).toBe(true);
+    expect(JSON.stringify(hints)).not.toMatch(/password/i);
+  });
+
+  it('builds site-agnostic playbook flows from crawled controls only', () => {
+    const map = site([
+      page({
+        url: 'http://127.0.0.1:4173/book',
+        title: 'Book',
+        summary: 'Use code SAVE20. Step 1 of 3.',
+        forms: [{
+          method: 'post',
+          action: '/book',
+          fields: ['email', 'start', 'end'],
+          submitLabel: 'Continue',
+          inputs: [
+            { type: 'email', label: 'Email', name: 'email' },
+            { type: 'date', label: 'Start date', name: 'start' },
+            { type: 'date', label: 'End date', name: 'end' },
+          ],
+        }],
+        inputs: [
+          { type: 'email', label: 'Email', name: 'email' },
+          { type: 'date', label: 'Start date', name: 'start' },
+          { type: 'date', label: 'End date', name: 'end' },
+          { type: 'text', label: 'Promo code', name: 'promo' },
+          { type: 'number', label: 'Quantity', name: 'qty' },
+        ],
+        controls: [
+          { kind: 'button', label: 'Continue' },
+          { kind: 'button', label: '-' },
+          { kind: 'button', label: '+' },
+          { kind: 'button', label: 'Apply' },
+          { kind: 'button', label: 'Clear' },
+          { kind: 'button', label: 'Remove' },
+          { kind: 'button', label: 'Save' },
+        ],
+      }),
+    ]);
+    const flows = buildPlaybookFlows(map, { depth: 'standard' });
+    expect(buildPlaybookFlows(map).length).toBe(0);
+    expect(buildPlaybookFlows(map, { depth: 'basic' }).length).toBe(0);
+    expect(flows.length).toBeGreaterThan(0);
+    expect(flows.every(flow => isPlaybookFlowId(flow.id))).toBe(true);
+    const blob = flows.map(flow => `${flow.name} ${flow.steps.map(step => step.action).join(' ')} ${flow.steps.map(step => step.value || '').join(' ')}`).join('\n');
+    expect(blob).toMatch(/empty/i);
+    expect(blob).toMatch(/not-an-email/);
+    expect(blob).toMatch(/Start date|End date/);
+    expect(blob).toMatch(/SAVE20/);
+    expect(flows.some(flow => /checkout|logout|password/i.test(`${flow.name} ${flow.description}`))).toBe(false);
+  });
+
+  it('marks forms, carts, filters, and wizards as high-interaction', () => {
+    expect(isHighInteractionPage(page({
+      url: 'http://127.0.0.1/form',
+      forms: [{ method: 'post', fields: ['email'], submitLabel: 'Send', inputs: [{ type: 'email', label: 'Email' }] }],
+    }))).toBe(true);
+    expect(isHighInteractionPage(page({
+      url: 'http://127.0.0.1/about',
+      summary: 'Static copy',
+      controls: [{ kind: 'link', label: 'Home' }],
+    }))).toBe(false);
+  });
+});
+
+describe('closed-loop exploratory bounds and deny-list', () => {
+  it('enables the loop only for standard and deep unless forced', () => {
+    expect(exploratoryEnabled('basic')).toBe(false);
+    expect(exploratoryEnabled('shallow')).toBe(false);
+    expect(exploratoryEnabled('standard')).toBe(true);
+    expect(exploratoryEnabled('deep')).toBe(true);
+    expect(exploratoryEnabled('basic', true)).toBe(true);
+    expect(exploratoryBudget('standard').turnsPerPage).toBeGreaterThanOrEqual(3);
+    expect(exploratoryBudget('standard').turnsPerPage).toBeLessThanOrEqual(6);
+    expect(exploratoryBudget('deep').turnsPerPage).toBe(6);
+  });
+
+  it('refuses logout, credential changes, payment, and checkout actions', () => {
+    expect(isDeniedExploratoryAction({ tool: 'click', target: 'Log out' })).toBe(true);
+    expect(isDeniedExploratoryAction({ tool: 'click', target: 'Change password' })).toBe(true);
+    expect(isDeniedExploratoryAction({ tool: 'click', target: 'Place order' })).toBe(true);
+    expect(isDeniedExploratoryAction({ tool: 'goto', target: '/checkout' })).toBe(true);
+    expect(isDeniedExploratoryAction({ tool: 'click', target: 'Apply' })).toBe(false);
+    expect(isDeniedExploratoryAction({ tool: 'fill', target: 'Email', value: 'not-an-email' })).toBe(false);
+  });
+
+  it('picks only high-interaction pages and stays within the page budget', () => {
+    const map = site([
+      page({ url: 'http://127.0.0.1/about', summary: 'About', controls: [{ kind: 'link', label: 'Home' }] }),
+      page({
+        url: 'http://127.0.0.1/cart',
+        summary: 'Cart',
+        controls: [{ kind: 'button', label: '-' }, { kind: 'button', label: '+' }, { kind: 'button', label: 'Save' }],
+        inputs: [{ type: 'number', label: 'Quantity', name: 'qty' }],
+      }),
+      page({
+        url: 'http://127.0.0.1/search',
+        inputs: [{ type: 'search', label: 'Search', name: 'q' }],
+        controls: [{ kind: 'button', label: 'Clear' }, { kind: 'button', label: 'Search' }],
+      }),
+    ]);
+    const picked = pickExploratoryPages(map, exploratoryBudget('standard'));
+    expect(picked.length).toBeLessThanOrEqual(3);
+    expect(picked.every(item => item.url !== 'http://127.0.0.1/about')).toBe(true);
+  });
+
+  it('falls back to a deterministic safe action when no model is available', async () => {
+    const used = new Set<string>();
+    const current = state({
+      inputs: [{ type: 'email', label: 'Email', name: 'email' }],
+      controls: [{ kind: 'button', label: 'Submit' }],
+    });
+    const first = nextDeterministicAction(current, used);
+    expect(first?.tool).toBe('fill');
+    expect(first?.value).toBe('not-an-email');
+    const decided = await decideExploratoryAction(undefined, current, [], new Set());
+    expect(decided.tool).not.toBe('goto');
+    expect(isDeniedExploratoryAction(decided)).toBe(false);
+  });
+});
+
+describe('before/after state judge FP discipline', () => {
+  it('reports NaN totals, vanished reload state, and a failed Clear round-trip', () => {
+    const nan = deterministicStateFindings({
+      before: state({ visibleText: 'Total $12.00' }),
+      after: state({ visibleText: 'Total NaN' }),
+      actions: ['Click "-"'],
+    });
+    expect(nan.some(item => item.category === 'numeric-corruption')).toBe(true);
+
+    const reload = deterministicStateFindings({
+      before: state({ visibleText: 'monkeytester persistence probe' }),
+      after: state({ visibleText: 'Welcome back' }),
+      actions: ['Reload the page'],
+    });
+    expect(reload.some(item => item.category === 'state-persistence')).toBe(true);
+
+    const clear = deterministicStateFindings({
+      before: state({ visibleText: 'Results 4 items listed here with titles and prices', counts: ['4 items'] }),
+      after: state({ visibleText: 'No results' }),
+      actions: ['Click "Clear"'],
+    });
+    expect(clear.some(item => item.category === 'filter-clear')).toBe(true);
+  });
+
+  it('does not report a working validation error or a speculative missing feature', () => {
+    const validation = filterJudgeFindings([
+      {
+        title: 'Invalid promo code',
+        observed: 'The page said the promo code is invalid.',
+        expected: 'A discount applies.',
+        severity: 'major',
+        evidence: 'invalid promo',
+        category: 'validation',
+      },
+      {
+        title: 'Missing wishlist feature',
+        observed: 'The page should have a wishlist.',
+        expected: 'A wishlist is implemented.',
+        severity: 'minor',
+        evidence: 'no wishlist',
+        category: 'feature',
+      },
+    ], {
+      before: state({ visibleText: 'Cart total $20' }),
+      after: state({ visibleText: 'Cart total $20', alerts: ['Invalid promo code'] }),
+      actions: ['Fill promo', 'Click Apply'],
+    });
+    expect(validation).toEqual([]);
+  });
+
+  it('deduplicates judge findings against deterministic oracle errors', async () => {
+    const findings = await judgeStateDelta(undefined, {
+      before: state({ visibleText: 'Qty 1' }),
+      after: state({ visibleText: 'Qty NaN' }),
+      actions: ['Click "-"'],
+      deterministicErrors: ['numeric-corruption', 'Visible price, total, or quantity is corrupted (NaN).'],
+    });
+    expect(findings).toEqual([]);
+  });
+});
+
+describe('opt-in demo login and CLI auth without logging secrets', () => {
+  it('extracts printed demo credentials and ignores pages with no demo cue', () => {
+    const found = extractDemoCredentials(`Demo account: qa@example.test / ${SECRET}`);
+    expect(found?.email).toBe('qa@example.test');
+    expect(found?.password).toBe(SECRET);
+    expect(extractDemoCredentials('Sign in with your account')).toBeUndefined();
+  });
+
+  it('resolves --auth-email / env credentials and never describes the password', () => {
+    const flags = resolveCliAuthSecrets({ authEmail: 'qa@example.test', authPassword: SECRET, env: {} });
+    expect(credentialsComplete(flags)).toBe(true);
+    expect(describeAuthSource(flags)).not.toContain(SECRET);
+    const env = resolveCliAuthSecrets({
+      env: { MONKEYTEST_AUTH_EMAIL: 'qa@example.test', MONKEYTEST_AUTH_PASSWORD: SECRET },
+    });
+    expect(env.source).toBe('env');
+    expect(describeAuthSource(env)).not.toContain(SECRET);
+    expect(redactCredentialText(`signed in with ${SECRET}`, [SECRET])).not.toContain(SECRET);
+  });
+
+  it('keeps the existing password-on-argv rejection and the auth contract string', () => {
+    expect(rejectCredentialArg('--password')).toMatch(/command line/i);
+    expect(rejectCredentialArg('--auth-password')).toBeUndefined();
+    expect(AUTH_PROVIDER_CONTRACT).toBe('monkeytester.auth.provider.v1');
+  });
+
+  it('allows demo login on loopback when opted in, and bakeoff reads flags without printing secrets', () => {
+    expect(demoLoginAllowed('http://127.0.0.1:4173/login', true)).toBe(true);
+    expect(demoLoginAllowed('http://127.0.0.1:4173/login', false)).toBe(false);
+    const auth = resolveBakeoffAuth(
+      ['--auth-email', 'qa@example.test', '--auth-password', SECRET],
+      undefined,
+      {},
+    );
+    expect(auth?.email).toBe('qa@example.test');
+    expect(auth?.password).toBe(SECRET);
+    expect(JSON.stringify({ email: auth?.email, source: 'flag' })).not.toContain(SECRET);
+  });
+});
+
+describe('live observe snapshot', () => {
+  it('captures headings, controls, hints, and redacts password values', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent(`
+        <h1>Cart</h1>
+        <p>Use code SAVE20</p>
+        <p role="alert">Ready</p>
+        <label>Email <input type="email" name="email" value="qa@example.test" /></label>
+        <label>Password <input type="password" name="password" value="${SECRET}" /></label>
+        <button>Apply</button>
+        <p>Total $18.00</p>
+      `);
+      const snap = await observePage(tab);
+      expect(snap.headings.join(' ')).toMatch(/Cart/);
+      expect(snap.hints.some(hint => hint.value === 'SAVE20')).toBe(true);
+      expect(snap.inputs.some(input => input.type === 'password' && input.value)).toBe(false);
+      expect(compactStateForPrompt(snap)).not.toContain(SECRET);
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+describe('demo credential page probe', () => {
+  it('reads printed demo credentials from a local login page', async () => {
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<h1>Sign in</h1><p>Demo account: qa@example.test / ${SECRET}</p><input type="password" />`);
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.goto(`http://127.0.0.1:${port}/login`);
+      const text = await tab.evaluate(() => document.body.innerText);
+      const found = extractDemoCredentials(text);
+      expect(found?.email).toBe('qa@example.test');
+      expect(found?.password).toBe(SECRET);
+    } finally {
+      await browser.close();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+});

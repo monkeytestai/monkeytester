@@ -108,6 +108,12 @@ import { launchFencedBrowser } from '../auth/egress.js';
 import { adoptAttached, scrubModel, withSensitiveSinks } from '../auth/secrets.js';
 import { withCancelledOutcome } from '../outcome.js';
 import { UNPROXIED_HOSTED_EGRESS, UNPROXIED_HOSTED_WARNING } from '../auth/proxy.js';
+import { observePage } from '../explorer/observe.js';
+import { deterministicStateFindings } from '../outcome/stateJudge.js';
+import { isPlaybookFlowId } from '../planner/playbooks.js';
+import { exploratoryEnabled, runExploratoryPhase } from './exploratory.js';
+import { probeLoginEmailCase } from '../auth/caseProbe.js';
+import type { SiteMap } from '../types.js';
 
 export interface RunnerOptions {
   /**
@@ -195,6 +201,20 @@ export interface RunnerOptions {
   postLoginUrl?: string;
   postLoginSelector?: string;
   sessionWatch?: SessionWatch;
+  /**
+   * Depth preset id. `standard` and `deep` run a bounded closed-loop
+   * exploratory phase after the planned flows. Additive.
+   */
+  depth?: string;
+  /** Force the exploratory phase on or off. Omit to follow `depth`. Additive. */
+  exploratory?: boolean;
+  /** Crawl map used to pick high-interaction pages. Additive. */
+  siteMap?: SiteMap;
+  /**
+   * Test credentials for the login-case probe. Never copied onto the run.
+   * Additive.
+   */
+  testAuth?: { email: string; password: string };
 }
 
 export type RunnerEvent =
@@ -450,6 +470,57 @@ async function runPlanScoped(
         },
       });
 
+    }
+
+    if (exploratoryEnabled(opts.depth, opts.exploratory) && opts.siteMap && !opts.signal?.aborted && !envelopeClosed()) {
+      events.emit({
+        phase: 'runner', type: 'run.start',
+        message: 'Running a short closed-loop exploratory pass…',
+      });
+      const explored = await runExploratoryPhase(browser, opts.siteMap, {
+        depth: opts.depth,
+        signedIn: Boolean(opts.storageState),
+        headless: opts.headless,
+        stepTimeoutMs: stepTimeout,
+        screenshotsDir,
+        storageState: opts.storageState,
+        authOrigin: opts.authOrigin,
+        deadlineAt: opts.deadlineAt,
+        signal: opts.signal,
+        llm,
+      });
+      flows.push(...explored);
+    }
+
+    if (opts.testAuth?.email && opts.testAuth.password && !opts.storageState && !opts.signal?.aborted) {
+      const probe = await probeLoginEmailCase({
+        targetUrl: plan.startUrl,
+        email: opts.testAuth.email,
+        password: opts.testAuth.password,
+        headless: opts.headless,
+      }).catch(() => undefined);
+      if (probe?.bug) {
+        flows.push({
+          flowId: 'playbook-login-case-probe',
+          name: 'Login email case-insensitivity',
+          description: probe.detail,
+          kind: 'edge_case',
+          startUrl: plan.startUrl,
+          status: 'failed',
+          failureReason: probe.detail,
+          steps: [{
+            index: 1,
+            action: 'Sign in with the provided test email uppercased',
+            status: 'failed',
+            observation: probe.detail,
+            error: 'login-email-case',
+          }],
+          durationMs: 0,
+          assertion: 'failed',
+          bugIds: [],
+          severityIfFails: 'major',
+        });
+      }
     }
 
   } catch (err) {
@@ -849,6 +920,72 @@ async function runFlow(
       continue;
     }
 
+    if (/^go back to the previous page$/i.test(step.action.trim()) || /^reload the page$/i.test(step.action.trim())) {
+      const reload = /^reload/i.test(step.action.trim());
+      try {
+        if (reload) await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.stepTimeoutMs });
+        else await page.goBack({ timeout: opts.stepTimeoutMs });
+        await settleSPA(page);
+        const observation = reload ? 'Reloaded the page.' : 'Went back to the previous page.';
+        const screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'passed');
+        const result: StepResult = {
+          index: stepIndex,
+          action: step.action,
+          expectation: step.expectation,
+          status: 'passed',
+          observation,
+          tool: 'goto',
+          durationMs: Date.now() - stepStart,
+          screenshotPath,
+          consoleErrors: evidence.consoleByStep.get(stepIndex),
+          networkFailures: evidence.networkByStep.get(stepIndex),
+        };
+        steps.push(result);
+        traceSteps.push(serializeTraceStep({
+          index: stepIndex,
+          action: step.action,
+          tool: 'goto',
+          locator: { strategy: 'css', target: page.url() },
+          urlAfter: safePageUrl(page),
+          startedAt,
+          durationMs: result.durationMs,
+          status: 'passed',
+          observation,
+          screenshotPath,
+          consoleErrors: result.consoleErrors,
+          networkFailures: result.networkFailures,
+          resolution: 'recorded',
+        }));
+        opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        flowFailed = true;
+        firstFailureReason = firstFailureReason || msg;
+        const result: StepResult = {
+          index: stepIndex,
+          action: step.action,
+          status: 'failed',
+          observation: msg,
+          error: msg,
+          screenshotPath: await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'failed'),
+        };
+        steps.push(result);
+      }
+      continue;
+    }
+
+    if (/sign in with the provided test email uppercased/i.test(step.action)) {
+      const skipped: StepResult = {
+        index: stepIndex,
+        action: step.action,
+        status: 'skipped',
+        observation: 'The engine runs the uppercased-email probe after the planned flows. The password is not typed from this step.',
+      };
+      steps.push(skipped);
+      opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result: skipped });
+      continue;
+    }
+
     if (step.signupCheck) {
       if (i === flow.steps.length - 1) beforeLast = await snapPage(page);
       const outcome = await runSignupCheck(page, step.signupCheck, {
@@ -1110,6 +1247,36 @@ async function runFlow(
   // One more beat so a 5xx that lands while the last screenshot is taken is
   // still attributed to that step before the context closes.
   if (opts.failOn5xx) await flushStepEvents(page);
+
+  if (!flowFailed && !halted && (isPlaybookFlowId(flow.id) || flow.kind === 'happy_path' || flow.kind === 'edge_case')) {
+    try {
+      const after = await observePage(page, {
+        consoleErrors: steps.flatMap(step => (step.consoleErrors || []).map(item => item.message)),
+        networkErrors: steps.flatMap(step => (step.networkFailures || []).map(item => `${item.method || 'GET'} ${item.url} ${item.status || ''}`.trim())),
+      });
+      const before = {
+        ...after,
+        url: flow.startUrl,
+        visibleText: beforeLast?.signal || after.visibleText,
+      };
+      const findings = deterministicStateFindings({
+        before,
+        after,
+        actions: flow.steps.map(step => `${step.action} ${step.value || ''}`),
+        deterministicErrors: steps.filter(step => step.status === 'failed').map(step => step.error || step.observation),
+      });
+      if (findings[0]) {
+        const last = [...steps].reverse().find(step => step.index > 0) || steps[steps.length - 1];
+        if (last && last.status !== 'failed') {
+          last.status = 'failed';
+          last.observation = `${last.observation} ${findings[0].title}: ${findings[0].observed}`.trim();
+          last.error = findings[0].category;
+          flowFailed = true;
+          firstFailureReason = firstFailureReason || findings[0].category;
+        }
+      }
+    } catch { /* judge is best-effort */ }
+  }
 
   if (opts.strictOracles && !flowFailed && !halted) {
     const last = [...steps].reverse().find(step => step.index > 0 && (step.status === 'passed' || step.status === 'skipped'));

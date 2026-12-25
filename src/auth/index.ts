@@ -47,3 +47,6 @@ export {
   readAuthSession,
   writeAuthSession,
 } from './sessionFile.js';
+export { extractDemoCredentials, resolveCliAuthSecrets, demoLoginAllowed, describeAuthSource } from './demoCredentials.js';
+export { signInWithDemoCredentials, signInWithMemoryCredentials } from './cliSignIn.js';
+export { probeLoginEmailCase } from './caseProbe.js';

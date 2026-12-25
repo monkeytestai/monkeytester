@@ -31,6 +31,7 @@ import { plansDisallowedSensitiveSubmit } from '../runner/sensitive.js';
 import { MODEL_CREDENTIAL_RULE, signedInPlanRules } from '../auth/contract.js';
 import { signedInFlowIsUnsafe } from './signedInSafety.js';
 import { BASIC_PRESET, type PlanFocus } from '../depth.js';
+import { buildPlaybookFlows, isPlaybookFlowId, playbookPromptRules } from './playbooks.js';
 
 export interface PlannerOptions {
   /** Soft cap on flows per plan. Default 6. */
@@ -63,6 +64,15 @@ export interface PlannerOptions {
   minFlows?: number;
   /** Optional live event bus. Receives planner lifecycle events. */
   events?: EventBus;
+  /**
+   * Depth preset id. Playbook probes scale with standard/deep. Additive.
+   */
+  depth?: string;
+  /**
+   * True when the run already holds test or demo credentials. The planner
+   * never receives the secret. Additive.
+   */
+  credentialsAvailable?: boolean;
 }
 
 /**
@@ -141,6 +151,7 @@ Hard rules:
   - Do NOT assert a mandatory validation error on an optional or secondary field (coupon, promo code, voucher, gift card, referral) unless the crawl showed that field is required or the flow is an explicit empty-submit of a required field.
   - A click that opens a listed product or detail page is a successful navigation. Do not treat /shop -> /product/... as an unexpected failure, and do not use url_unchanged for that click.
   - When the budget allows, include realistic edge cases on crawled controls only: click a visible quick-prompt or sample button on a chat or assistant page; use quantity increment or decrement; try a valid and an invalid discount or coupon on a cart; use step-back on a multi-step form. Do not invent a control the crawl did not show. Do not violate the deny-list.
+  - ${playbookPromptRules()}
   - Prefer visible labels from the crawl ("Apply now", "Check eligibility") over CSS selectors.
   - Steps must be executable by a Playwright agent with no human, OTP, phone number, or payment card.
   - Do NOT invent an email address (including @example.com). The engine owns sign-up. When an inbox is configured it adds exactly one account-creation flow for a detected sign-up form. When no inbox is configured it adds validation only and does not create an account. Do not add your own completed sign-up. Empty, invalid-email, and password-mismatch checks are allowed.
@@ -235,7 +246,7 @@ Reply with JSON:
       schema: LoosePlanSchema,
     });
     const salvaged = salvageModelFlows(result.flows);
-    flows = dedupeFlowIds(salvaged.flows).filter(flow => !isAuthNegativeFlowId(flow.id) && !isPageCheckFlowId(flow.id));
+    flows = dedupeFlowIds(salvaged.flows).filter(flow => !isAuthNegativeFlowId(flow.id) && !isPageCheckFlowId(flow.id) && !isPlaybookFlowId(flow.id));
     const unsafeSignup = flows.filter(plansCompleteSignup);
     if (unsafeSignup.length > 0) {
       flows = flows.filter(flow => !plansCompleteSignup(flow));
@@ -297,7 +308,7 @@ Reply with JSON:
         schema: LoosePlanSchema,
       });
       const extra = salvageModelFlows(more.flows).flows
-        .filter(flow => !isAuthNegativeFlowId(flow.id) && !isPageCheckFlowId(flow.id))
+        .filter(flow => !isAuthNegativeFlowId(flow.id) && !isPageCheckFlowId(flow.id) && !isPlaybookFlowId(flow.id))
         .filter(flow => !plansCompleteSignup(flow))
         .filter(flow => !plansDisallowedSensitiveSubmit(flow, { inbox: opts.signupInbox === true }))
         .filter(flow => !opts.signedIn || !signedInFlowIsUnsafe(flow));
@@ -310,7 +321,7 @@ Reply with JSON:
   const reconciled = reconcileModelFlows(flows, siteMap);
   flows = reconciled.flows;
 
-  const grounded = groundFlows(siteMap, flows, maxFlows, opts.focus, opts.pageChecks !== false, opts.maxPages, opts.signupInbox === true, opts.signedIn === true);
+  const grounded = groundFlows(siteMap, flows, maxFlows, opts.focus, opts.pageChecks !== false, opts.maxPages, opts.signupInbox === true, opts.signedIn === true, opts.depth, opts.credentialsAvailable === true);
   flows = grounded.flows;
   if (plannerFallback && modelProblem) {
     const kept = flows.length > 0
@@ -450,6 +461,8 @@ function groundFlows(
   maxPages?: number,
   signupInbox = false,
   signedIn = false,
+  depth?: string,
+  credentialsAvailable = false,
 ): { flows: TestFlow[]; note?: string } {
   const capped = modelFlows.slice(0, Math.max(0, maxFlows));
   const ensured = ensurePublicFormFlow(capped, siteMap, maxFlows, signedIn);
@@ -467,8 +480,9 @@ function groundFlows(
   const auth = signedIn ? { flows: [] as TestFlow[], note: undefined as string | undefined } : buildAuthNegativeFlows(siteMap);
   const authFlows = auth.flows.slice(0, BASIC_PRESET.engineFlowCaps.authNegative);
   const signup = signedIn ? { flows: [] as TestFlow[], note: undefined as string | undefined } : buildSignupFlows(siteMap, { inbox: signupInbox });
+  const playbooks = buildPlaybookFlows(siteMap, { signedIn, credentialsAvailable, depth });
   const checks = pageChecks ? buildPageCheckFlows(siteMap, maxPages) : { flows: [], note: undefined as string | undefined };
-  const deduped = dedupePlannedFlows([...budgeted, ...authFlows, ...signup.flows, ...checks.flows], siteMap);
+  const deduped = dedupePlannedFlows([...budgeted, ...playbooks, ...authFlows, ...signup.flows, ...checks.flows], siteMap);
   const added = focused
     ? faults.added.filter(label => deduped.flows.some(flow =>
       flow.steps.some(step => step.action.toLowerCase().includes(label.toLowerCase())),
@@ -482,6 +496,7 @@ function groundFlows(
       : '',
     focused?.note || '',
     auth.note || '',
+    playbooks.length ? `Added ${playbooks.length} site-agnostic QA playbook probe${playbooks.length === 1 ? '' : 's'}.` : '',
     signup.note || '',
     checks.note || '',
     deduped.dropped.length

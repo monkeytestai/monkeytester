@@ -28,6 +28,8 @@ import { bindAuthProvider, type AuthBindInput } from './auth/bind.js';
 import type { AuthOriginPolicy, AuthPublicMetadata, AuthStorageState } from './auth/contract.js';
 import { authBlockedRun, outcomeFromAuth, publicMetadata } from './auth/report.js';
 import { secretNeedles } from './auth/redact.js';
+import { signInWithDemoCredentials, signInWithMemoryCredentials } from './auth/cliSignIn.js';
+import type { AuthResult } from './auth/establish.js';
 import { attachedSecrets, scrubString } from './auth/secrets.js';
 import type {
   MonkeyLLMConfig,
@@ -72,6 +74,11 @@ export interface MonkeyConfig {
    * validation-only. A per-call `run.inbox` overrides this. Additive.
    */
   inbox?: InboxProvider;
+  /**
+   * Depth preset id. `standard` and `deep` enable the closed-loop
+   * exploratory phase. Additive.
+   */
+  depth?: string;
 }
 
 /**
@@ -101,6 +108,20 @@ export interface ExploreAndPlanOptions {
    * still uses `plannerBudgetMs` from the run's total budget. Additive.
    */
   plannerTimeoutMs?: number;
+  /** Depth preset id. Additive. */
+  depth?: string;
+  /** True when test or demo credentials are available. Additive. */
+  credentialsAvailable?: boolean;
+  /**
+   * Opt in to signing in with demo credentials printed on a local/test
+   * login page. Additive.
+   */
+  useDemoCredentials?: boolean;
+  /**
+   * In-memory test credentials. Never copied onto the plan or run.
+   * Additive.
+   */
+  testAuth?: { email: string; password: string };
 }
 
 export interface ExecuteOptions extends ExploreAndPlanOptions {
@@ -139,6 +160,7 @@ export class Monkey {
   /** Same-origin HTTP ≥500 promotion. On unless opted out. */
   private readonly failOn5xx: boolean;
   private readonly inbox?: InboxProvider;
+  private readonly depth?: string;
 
   constructor(config: MonkeyConfig){
 
@@ -159,6 +181,7 @@ export class Monkey {
     this.strictOracles = oracles.strictOracles;
     this.failOn5xx = oracles.failOn5xx;
     this.inbox = config.inbox;
+    this.depth = config.depth;
 
   }
 
@@ -196,6 +219,8 @@ export class Monkey {
       maxPages: opts.plan?.maxPages ?? opts.explore?.maxPages,
       signupInbox: opts.plan?.signupInbox === true || Boolean(this.inbox),
       signedIn: Boolean(gate.browser.storageState),
+      depth: opts.depth ?? opts.plan?.depth ?? this.depth,
+      credentialsAvailable: Boolean(opts.credentialsAvailable || opts.testAuth || opts.plan?.credentialsAvailable),
       events,
     });
     return { siteMap, plan: gate.metadata ? { ...testPlan, auth: gate.metadata } : testPlan };
@@ -227,12 +252,16 @@ export class Monkey {
     if (opts.signal?.aborted) {
       return { siteMap: cancelledSiteMap(startUrl), plan: cancelledPlan(startUrl), run: withCancelledOutcome(emptyRun(startUrl)) };
     }
-    const gate = await gateCustomerAuth(opts.auth);
+    let gate = await gateCustomerAuth(opts.auth);
     if (!gate.ok) {
       const blockedPlan: TestPlan = {
         startUrl, siteType: 'unknown', flows: [], notes: gate.metadata.detail, auth: gate.metadata,
       };
       return { siteMap: emptySiteMap(startUrl, gate.metadata.detail), plan: blockedPlan, run: authBlockedRun(startUrl, gate.metadata) };
+    }
+    if (!opts.auth && (opts.testAuth || opts.useDemoCredentials)) {
+      const signed = await bindCliOrDemoAuth(startUrl, opts);
+      if (signed) gate = signed;
     }
 
     const siteMap = await explore(startUrl, this.explorerLLM, {
@@ -261,6 +290,8 @@ export class Monkey {
         maxPages: opts.plan?.maxPages ?? opts.explore?.maxPages,
         signupInbox: opts.plan?.signupInbox === true || Boolean(opts.run.inbox ?? this.inbox),
         signedIn: Boolean(gate.browser.storageState),
+        depth: opts.depth ?? opts.plan?.depth ?? this.depth,
+        credentialsAvailable: Boolean(opts.credentialsAvailable || opts.testAuth),
         events,
       }));
     } catch (err) {
@@ -319,6 +350,9 @@ export class Monkey {
         inbox: opts.run.inbox ?? this.inbox,
         strictOracles: opts.run.strictOracles ?? this.strictOracles,
         failOn5xx: opts.run.failOn5xx ?? this.failOn5xx,
+        depth: opts.run.depth ?? opts.depth ?? this.depth,
+        siteMap: opts.run.siteMap ?? siteMap,
+        ...(opts.testAuth ? { testAuth: opts.testAuth } : {}),
         ...gate.browser,
       });
       events.emit({
@@ -676,6 +710,53 @@ function withRunWarnings(run: RunResult, siteMap: SiteMap, plan: TestPlan): RunR
  * it so the checks keep the reserve. A slow model rejects into the caller's
  * grounded fallback instead of holding the run until the checks are starved.
  */
+async function bindCliOrDemoAuth(
+  startUrl: string,
+  opts: ExecuteAndPlanAuth,
+): Promise<
+  | { ok: true; metadata?: AuthPublicMetadata; browser: {
+    storageState?: AuthStorageState;
+    authOrigin?: AuthOriginPolicy;
+    sessionExpiresAt?: string;
+    postLoginUrl?: string;
+    postLoginSelector?: string;
+    landedPath?: string;
+  } }
+  | undefined
+> {
+  let result: AuthResult | undefined;
+  if (opts.testAuth?.email && opts.testAuth.password) {
+    result = await signInWithMemoryCredentials({
+      targetUrl: startUrl,
+      email: opts.testAuth.email,
+      password: opts.testAuth.password,
+      headless: opts.explore?.headless !== false,
+    });
+  } else if (opts.useDemoCredentials) {
+    result = await signInWithDemoCredentials({
+      targetUrl: startUrl,
+      optedIn: true,
+      headless: opts.explore?.headless !== false,
+    });
+  }
+  if (!result?.ok) return undefined;
+  return {
+    ok: true,
+    metadata: result.metadata,
+    browser: {
+      storageState: result.storageState,
+      authOrigin: result.authOrigin,
+      ...(result.landedPath ? { landedPath: result.landedPath } : {}),
+    },
+  };
+}
+
+interface ExecuteAndPlanAuth {
+  testAuth?: { email: string; password: string };
+  useDemoCredentials?: boolean;
+  explore?: { headless?: boolean };
+}
+
 async function gateCustomerAuth(auth?: AuthBindInput): Promise<
   | { ok: false; metadata: AuthPublicMetadata }
   | { ok: true; metadata?: AuthPublicMetadata; browser: {
