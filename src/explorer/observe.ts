@@ -31,6 +31,8 @@ export interface CompactPageState {
   counts: string[];
   /** Visible list, card, or row count when the page exposes one. */
   itemCount?: number;
+  /** Rendered chat or message-log text, when the page has one. Additive. */
+  messageLog?: string;
   visibleText: string;
   consoleErrors: string[];
   networkErrors: string[];
@@ -97,6 +99,7 @@ function emptyDom(url: string): Omit<CompactPageState, 'hints' | 'consoleErrors'
     totals: [],
     counts: [],
     itemCount: 0,
+    messageLog: '',
     visibleText: '',
   };
 }
@@ -171,6 +174,8 @@ function readCompactDom(): Omit<CompactPageState, 'hints' | 'consoleErrors' | 'n
   const itemNodes = Array.from(document.querySelectorAll('li, article, [role="listitem"], [class*="card" i], [class*="item" i], tbody tr'))
     .filter(shown);
   const itemCount = itemNodes.length > 0 ? itemNodes.length : undefined;
+  const log = document.querySelector('[role="log"], [aria-live="polite"], [class*="message-log" i], [class*="chat" i]');
+  const messageLog = log ? textOf(log).slice(0, 1200) : '';
 
   return {
     url: location.href,
@@ -181,6 +186,7 @@ function readCompactDom(): Omit<CompactPageState, 'hints' | 'consoleErrors' | 'n
     totals,
     counts,
     itemCount,
+    messageLog,
     visibleText,
   };
 }

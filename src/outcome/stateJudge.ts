@@ -76,6 +76,8 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     });
   }
 
+  const beforeLog = (input.before.messageLog || '').trim();
+  const afterLog = (input.after.messageLog || '').trim();
   if (/\breload\b/.test(actions) && PERSIST_TOKEN.test(beforeText) && !PERSIST_TOKEN.test(afterText) && !VALIDATION.test(afterText)) {
     findings.push({
       title: 'Created state disappeared after reload',
@@ -83,6 +85,15 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
       expected: 'Reload keeps saved user state, or the page explains why it was cleared.',
       severity: 'major',
       evidence: 'reload-persistence',
+      category: 'state-persistence',
+    });
+  } else if (/\breload\b/.test(actions) && beforeLog.length >= 8 && !afterLog.includes(beforeLog.slice(0, 24)) && !VALIDATION.test(afterText)) {
+    findings.push({
+      title: 'Chat messages disappeared after reload',
+      observed: 'Messages that were visible in the chat log before reload were gone afterwards.',
+      expected: 'Reload keeps saved chat messages, especially when a Saved indicator was shown.',
+      severity: 'major',
+      evidence: beforeLog.slice(0, 80),
       category: 'state-persistence',
     });
   }
@@ -98,7 +109,40 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     });
   }
 
-  if (/\b(go back|back to the previous|click "back"|click "previous")\b/.test(actions)) {
+  if (staleSearchAfterClear(input)) {
+    findings.push({
+      title: 'Search results stayed stuck after the query was cleared',
+      observed: 'The search box was empty, but the results still matched the previous query instead of the unfiltered baseline.',
+      expected: 'Clearing the search box restores the unfiltered list.',
+      severity: 'major',
+      evidence: 'stale-search-clear',
+      category: 'filter-clear',
+    });
+  }
+
+  if (deadControl(input)) {
+    findings.push({
+      title: 'Primary step control did nothing',
+      observed: 'A filled Continue, Next, Submit, or Apply click left the URL, visible text, field values, alerts, and network unchanged, with no validation message.',
+      expected: 'A primary step control advances, validates, or otherwise changes the page.',
+      severity: 'major',
+      evidence: 'dead-control',
+      category: 'dead-control',
+    });
+  }
+
+  if (/\b(qa created item)\b/.test(actions) && createdItemMissing(input, afterText)) {
+    findings.push({
+      title: 'Created item did not appear',
+      observed: 'After creating an item, the new value was not visible and no validation message explained the failure.',
+      expected: 'A successful create shows the new item, or the page reports a clear error.',
+      severity: 'major',
+      evidence: 'QA created item',
+      category: 'crud',
+    });
+  }
+
+  if (/(?:\bgo back\b|\bback to the previous\b|click\s+"(?:back|previous|prev)")/.test(actions)) {
     // A fresh tab whose first URL is an in-place wizard naturally lands on
     // about:blank after history.back() when the step never called pushState.
     // That is not an app bug.
@@ -332,10 +376,59 @@ function countFromState(state: CompactPageState): number | undefined {
 }
 
 function wizardStateWiped(before: CompactPageState, after: CompactPageState): boolean {
-  const beforeValues = before.inputs.map(input => (input.value || '').trim()).filter(Boolean);
+  const beforeValues = before.inputs.map(input => (input.value || '').trim()).filter(value => value.length >= 3);
   if (beforeValues.length === 0) return false;
   const afterBlob = `${after.visibleText} ${after.inputs.map(input => input.value || '').join(' ')}`;
-  return beforeValues.every(value => value.length >= 3 && !afterBlob.includes(value));
+  return beforeValues.some(value => !afterBlob.includes(value));
+}
+
+function staleSearchAfterClear(input: StateJudgeInput): boolean {
+  const actions = input.actions.join('\n').toLowerCase();
+  if (!/\b(search|press enter|fill the)\b/.test(actions)) return false;
+  const search = input.after.inputs.find(item =>
+    (item.type || '') === 'search' || /\b(search|query|filter|q)\b/i.test(`${item.label || ''} ${item.name || ''}`),
+  );
+  if (!search || (search.value || '').trim()) return false;
+  if (/\bclear filters?\b/.test(actions) && !restoredListBroken(input.before, input.after) && listsMatch(input.before, input.after)) {
+    return false;
+  }
+  const beforeCount = input.before.itemCount ?? countFromState(input.before);
+  const afterCount = input.after.itemCount ?? countFromState(input.after);
+  if (beforeCount !== undefined && afterCount !== undefined && beforeCount > 0 && afterCount > 0 && afterCount < beforeCount) {
+    return true;
+  }
+  if (listHadItems(input.before) && restoredListBroken(input.before, input.after)) return true;
+  return false;
+}
+
+function listsMatch(before: CompactPageState, after: CompactPageState): boolean {
+  const beforeCount = before.itemCount ?? countFromState(before);
+  const afterCount = after.itemCount ?? countFromState(after);
+  if (beforeCount !== undefined && afterCount !== undefined) return beforeCount === afterCount;
+  return before.visibleText === after.visibleText;
+}
+
+function deadControl(input: StateJudgeInput): boolean {
+  const actions = input.actions.join('\n');
+  if (!/\bclick\s+"(?:continue|next|submit|apply)"/i.test(actions)) return false;
+  const filled = input.before.inputs.some(item => (item.value || '').trim().length > 0);
+  if (!filled) return false;
+  const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
+  if (VALIDATION.test(afterText)) return false;
+  if (input.before.url !== input.after.url) return false;
+  if (input.before.visibleText !== input.after.visibleText) return false;
+  if (input.before.alerts.join('\n') !== input.after.alerts.join('\n')) return false;
+  const beforeValues = input.before.inputs.map(item => item.value || '').join('\n');
+  const afterValues = input.after.inputs.map(item => item.value || '').join('\n');
+  if (beforeValues !== afterValues) return false;
+  if ((input.after.networkErrors || []).length !== (input.before.networkErrors || []).length) return false;
+  return true;
+}
+
+function createdItemMissing(input: StateJudgeInput, afterText: string): boolean {
+  if (VALIDATION.test(afterText)) return false;
+  if ((input.after.consoleErrors || []).some(item => /uncaught|pageerror/i.test(item))) return true;
+  return !/qa created item/i.test(`${afterText}\n${input.after.messageLog || ''}`);
 }
 
 function malformedEmailAccepted(input: StateJudgeInput, afterText: string): boolean {

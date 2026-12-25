@@ -8,6 +8,8 @@
  */
 
 import type { Browser, Page } from 'playwright';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import type { LLM } from '../llm/index.js';
 import type { FlowResult, SiteMap, SiteMapPage, StepResult, TestFlow } from '../types.js';
@@ -299,7 +301,8 @@ async function explorePage(
         findings[0] ? `${findings[0].title}: ${findings[0].observed}` : '',
       ].filter(Boolean).join(' ');
       const status = outcome.status === 'failed' || defect || findings.length > 0 ? 'failed' as const : outcome.status;
-      const result = stepResult(turn, describeAction(action), status, observation, defect?.error || findings[0]?.category);
+      const screenshotPath = await saveExploratoryShot(page, opts.screenshotsDir, flow.id, turn, status);
+      const result = { ...stepResult(turn, describeAction(action), status, observation, defect?.error || findings[0]?.category), ...(screenshotPath ? { screenshotPath } : {}) };
       steps.push(result);
       traceSteps.push(serializeTraceStep({
         index: turn,
@@ -404,6 +407,24 @@ async function executeExploratoryAction(
   };
   const outcome = await executeAction(page, resolved, timeoutMs, { intent: describeAction(action), strictOracles: true });
   return { status: outcome.status === 'failed' ? 'failed' : outcome.status === 'skipped' ? 'skipped' : 'passed', observation: outcome.observation };
+}
+
+async function saveExploratoryShot(
+  page: Page,
+  dir: string | undefined,
+  flowId: string,
+  index: number,
+  status: string,
+): Promise<string | undefined> {
+  if (!dir) return undefined;
+  try {
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `explore-${flowId}-step-${String(index).padStart(2, '0')}-${status}.png`);
+    await page.screenshot({ path, fullPage: false });
+    return path;
+  } catch {
+    return undefined;
+  }
 }
 
 function stepResult(

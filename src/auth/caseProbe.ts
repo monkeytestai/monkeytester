@@ -42,13 +42,15 @@ export async function probeLoginEmailCase(input: {
   }
   const upper = await signIn(input, upperEmail);
   const bug = lower.ok && !upper.ok;
+  const upperReason = upper.ok ? 'ok' : (upper.metadata.rejectReason || upper.metadata.outcome);
+  const errorShown = !upper.ok && upper.metadata.rejectReason === 'error_text_detected';
   return {
     attempted: true,
     lowercaseOk: lower.ok,
     uppercaseOk: upper.ok,
     bug,
     detail: bug
-      ? 'Sign-in succeeded with the provided email and failed when the same email was uppercased.'
+      ? `Sign-in succeeded with the provided email and failed when the same email was uppercased (${upperReason}${errorShown ? ', error message shown' : ', no error banner recorded'}).`
       : 'Uppercased email sign-in matched the original result.',
   };
 }
@@ -63,6 +65,7 @@ async function signIn(
       targetUrl: input.targetUrl,
       provider,
       headless: input.headless !== false,
+      genericProof: true,
       ...(input.loginUrl ? { loginUrl: input.loginUrl } : {}),
     });
   } finally {

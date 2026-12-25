@@ -725,6 +725,7 @@ async function bindCliOrDemoAuth(
     postLoginUrl?: string;
     postLoginSelector?: string;
     landedPath?: string;
+    loginUrl?: string;
   } }
   | undefined
 > {
@@ -756,6 +757,7 @@ async function bindCliOrDemoAuth(
       storageState: result.storageState,
       authOrigin: result.authOrigin,
       ...(result.landedPath ? { landedPath: result.landedPath } : {}),
+      ...(result.metadata.loginPath ? { loginUrl: result.metadata.loginPath } : {}),
     },
   };
 }

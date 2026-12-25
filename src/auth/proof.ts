@@ -20,6 +20,48 @@ export function sessionAlreadyProved(state: object | undefined): boolean {
   return Boolean(state && provedJars.has(state));
 }
 
+/**
+ * CLI and opt-in demo sign-in may omit a post-login URL. Success is then
+ * generic: the password field is gone, the page left the login URL or a new
+ * session cookie appeared, and no login error banner is showing.
+ */
+export async function genericLoginProved(
+  page: Page,
+  policy: AuthOriginPolicy,
+  loginUrl: string,
+  cookiesBefore: string[],
+): Promise<boolean> {
+  let pageUrl: URL;
+  try { pageUrl = new URL(page.url()); }
+  catch { return false; }
+  if (!sameSiteUrl(pageUrl, policy) && !originAllowed(pageUrl, policy)) return false;
+  if (await passwordFieldVisible(page)) return false;
+  if (await loginErrorVisible(page)) return false;
+  const moved = normalisePath(pageUrl) !== normalisePath(safeUrl(loginUrl));
+  const cookies = await page.context().cookies().catch(() => []);
+  const now = cookies.map(cookie => `${cookie.name}=${cookie.value}`);
+  const grew = now.some(cookie => !cookiesBefore.includes(cookie));
+  return moved || grew;
+}
+
+async function loginErrorVisible(page: Page): Promise<boolean> {
+  const text = await page.evaluate(() => {
+    const nodes = Array.from(document.querySelectorAll('[role="alert"], [role="status"], .error, [class*="error"]'));
+    return nodes.map(node => (node.textContent || '').replace(/\s+/g, ' ').trim()).join(' ');
+  }).catch(() => '');
+  return /\b(invalid|incorrect|wrong password|could not sign|couldn't sign|login failed|sign[- ]in failed)\b/i.test(text);
+}
+
+function normalisePath(url: URL | undefined): string {
+  if (!url) return '';
+  return `${url.origin}${url.pathname.replace(/\/+$/, '') || '/'}`;
+}
+
+function safeUrl(value: string): URL | undefined {
+  try { return new URL(value); }
+  catch { return undefined; }
+}
+
 export async function loginProved(
   page: Page,
   policy: AuthOriginPolicy,

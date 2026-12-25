@@ -98,7 +98,7 @@ import {
   netEvidenceFor,
   settleActionBrowserError,
 } from './browserError.js';
-import { installDialogPolicy, installSubmissionGuards, isContactSubmitBlock, setStepIntent, type SensitiveKind } from './sensitive.js';
+import { installDialogPolicy, installSubmissionGuards, isContactSubmitBlock, refreshFormActions, setStepIntent, submissionPolicy, type SensitiveKind } from './sensitive.js';
 import { openFencedContext } from '../auth/browser.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
 import { captureDisabled, redactValue, rememberPageSecrets, secretNeedles } from '../auth/redact.js';
@@ -493,11 +493,17 @@ async function runPlanScoped(
     }
 
     if (opts.testAuth?.email && opts.testAuth.password && !opts.signal?.aborted) {
+      const loginPage = opts.siteMap?.pages.find(page =>
+        /\/(login|signin|sign-in|account\/login|auth\/login)(?:\/|$|\?)/i.test(page.url)
+        || (page.inputs ?? []).some(input => (input.type || '').toLowerCase() === 'password')
+        || (page.forms ?? []).some(form => (form.inputs ?? []).some(input => (input.type || '').toLowerCase() === 'password')),
+      );
       const probe = await probeLoginEmailCase({
         targetUrl: plan.startUrl,
         email: opts.testAuth.email,
         password: opts.testAuth.password,
         headless: opts.headless,
+        ...(loginPage?.url ? { loginUrl: loginPage.url } : {}),
       }).catch(() => undefined);
       if (probe?.bug) {
         flows.push({
@@ -637,6 +643,8 @@ async function runFlow(
   let halted: string | undefined;
   let guardedReason: string | undefined;
   let beforeLast: PageSnap | undefined;
+  let playbookBefore: Awaited<ReturnType<typeof observePage>> | undefined;
+  let stepBeforeObserve: Awaited<ReturnType<typeof observePage>> | undefined;
   const flowSuggestions: Suggestion[] = [];
   const authNeg = isAuthNegativeFlowId(flow.id);
   const signupFlow = isSignupFlowId(flow.id);
@@ -827,6 +835,15 @@ async function runFlow(
       continue;
     }
 
+    if (!playbookBefore && isPlaybookFlowId(flow.id)) {
+      playbookBefore = await observePage(page).catch(() => undefined);
+      if (flow.id.includes('empty-state')) {
+        const policy = submissionPolicy(page);
+        if (policy) policy.emptyStateProbe = true;
+      }
+      await refreshFormActions(page);
+    }
+
     if (flowFailed){
       const blocked = blockedStep(stepIndex, step, 'Earlier step failed; not attempted.');
       blocked.screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'blocked');
@@ -932,6 +949,46 @@ async function runFlow(
       };
       steps.push(result);
       opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+      continue;
+    }
+
+    if (isPlaybookFlowId(flow.id)) {
+      stepBeforeObserve = await observePage(page).catch(() => undefined);
+    }
+
+    if (/^advance the wizard until the target fields are visible$/i.test(step.action.trim())
+      || /^remove every listed item$/i.test(step.action.trim())
+      || /^press enter$/i.test(step.action.trim())) {
+      try {
+        const observation = await runPlaybookEngineStep(page, step.action, opts.stepTimeoutMs);
+        await settleSPA(page);
+        const screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'passed');
+        const result: StepResult = {
+          index: stepIndex,
+          action: step.action,
+          expectation: step.expectation,
+          status: 'passed',
+          observation,
+          durationMs: Date.now() - stepStart,
+          screenshotPath,
+          consoleErrors: evidence.consoleByStep.get(stepIndex),
+          networkFailures: evidence.networkByStep.get(stepIndex),
+        };
+        steps.push(result);
+        opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        flowFailed = true;
+        firstFailureReason = firstFailureReason || msg;
+        steps.push({
+          index: stepIndex,
+          action: step.action,
+          status: 'failed',
+          observation: msg,
+          error: msg,
+          screenshotPath: await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'failed'),
+        });
+      }
       continue;
     }
 
@@ -1277,17 +1334,22 @@ async function runFlow(
         consoleErrors: steps.flatMap(step => (step.consoleErrors || []).map(item => item.message)),
         networkErrors: steps.flatMap(step => (step.networkFailures || []).map(item => `${item.method || 'GET'} ${item.url} ${item.status || ''}`.trim())),
       });
-      const before = {
-        ...after,
-        url: flow.startUrl,
-        visibleText: beforeLast?.signal || after.visibleText,
-      };
+      const before = playbookBefore || stepBeforeObserve || await observePage(page);
+      const lastActions = flow.steps.map(step => step.action).join(' ');
       const findings = deterministicStateFindings({
-        before,
+        before: /back|reload/i.test(lastActions) && stepBeforeObserve ? stepBeforeObserve : before,
         after,
         actions: flow.steps.map(step => `${step.action} ${step.value || ''}`),
         deterministicErrors: steps.filter(step => step.status === 'failed').map(step => step.error || step.observation),
       });
+      if (stepBeforeObserve) {
+        findings.push(...deterministicStateFindings({
+          before: stepBeforeObserve,
+          after,
+          actions: [steps[steps.length - 1]?.action || ''],
+          deterministicErrors: steps.filter(step => step.status === 'failed').map(step => step.error || step.observation),
+        }).filter(item => item.category === 'dead-control'));
+      }
       if (findings[0]) {
         const last = [...steps].reverse().find(step => step.index > 0) || steps[steps.length - 1];
         if (last && last.status !== 'failed') {
@@ -1635,4 +1697,64 @@ function safePageUrl(page: Page): string | undefined {
 
 function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'flow';
+}
+
+async function runPlaybookEngineStep(page: Page, action: string, timeoutMs: number): Promise<string> {
+  if (/^press enter$/i.test(action.trim())) {
+    await page.keyboard.press('Enter');
+    return 'Pressed Enter.';
+  }
+  if (/^remove every listed item$/i.test(action.trim())) {
+    let removed = 0;
+    for (let i = 0; i < 12; i++) {
+      const button = page.getByRole('button', { name: /remove|delete/i }).first();
+      if (await button.count().catch(() => 0) < 1) break;
+      if (!(await button.isVisible().catch(() => false))) break;
+      await button.click({ timeout: timeoutMs });
+      await settleSPA(page);
+      removed += 1;
+    }
+    return removed > 0 ? `Removed ${removed} listed item${removed === 1 ? '' : 's'}.` : 'No listed Remove control remained.';
+  }
+  let advanced = 0;
+  for (let i = 0; i < 6; i++) {
+    const ready = await page.evaluate(() => {
+      const shown = (el: Element) => {
+        const html = el as HTMLElement;
+        const style = window.getComputedStyle(html);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        const rect = html.getBoundingClientRect();
+        return rect.width >= 2 && rect.height >= 2;
+      };
+      const email = Array.from(document.querySelectorAll('input[type="email"], input[name*="email" i]')).some(shown);
+      const dates = Array.from(document.querySelectorAll('input[type="date"], input[type="datetime-local"]')).filter(shown);
+      const back = Array.from(document.querySelectorAll('button, [role="button"], a')).some(el => shown(el) && /^(back|previous|prev)$/i.test((el.textContent || '').trim()));
+      return email || dates.length >= 2 || back;
+    }).catch(() => false);
+    if (ready && advanced > 0) break;
+    const next = page.getByRole('button', { name: /^(continue|next|review)$/i }).first();
+    if (await next.count().catch(() => 0) < 1 || !(await next.isVisible().catch(() => false))) break;
+    await fillEmptyWizardFields(page);
+    await next.click({ timeout: timeoutMs });
+    await settleSPA(page);
+    advanced += 1;
+    if (ready) break;
+  }
+  return advanced > 0 ? `Advanced the wizard ${advanced} step${advanced === 1 ? '' : 's'}.` : 'No further wizard step control was visible.';
+}
+
+async function fillEmptyWizardFields(page: Page): Promise<void> {
+  const fields = page.locator('input:visible, textarea:visible, select:visible');
+  const count = await fields.count().catch(() => 0);
+  for (let i = 0; i < Math.min(count, 8); i++) {
+    const field = fields.nth(i);
+    const type = ((await field.getAttribute('type').catch(() => '')) || '').toLowerCase();
+    if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'checkbox' || type === 'radio' || type === 'password') continue;
+    const value = await field.inputValue().catch(() => '');
+    if (value.trim()) continue;
+    if (type === 'email') await field.fill('qa@example.test').catch(() => {});
+    else if (type === 'date' || type === 'datetime-local') await field.fill('2026-06-10').catch(() => {});
+    else if (type === 'number') await field.fill('1').catch(() => {});
+    else await field.fill('QA sample').catch(() => {});
+  }
 }

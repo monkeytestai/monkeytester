@@ -13,7 +13,7 @@ import type {
 } from './contract.js';
 import { blockUnroutableEgress } from './browser.js';
 import { launchFencedBrowser } from './egress.js';
-import { loginProved, passwordFieldVisible } from './proof.js';
+import { genericLoginProved, loginProved, passwordFieldVisible } from './proof.js';
 import { emptyFenceState, installLoginFence, type FenceState } from './fence.js';
 import { acceptSessionMaterial, assertSessionBound, policyFrom, resolveLoginUrl, sameSiteUrl } from './origins.js';
 import { assertPublicSafe, credentialStorageNeedles, redactError, storageContainsSecret } from './redact.js';
@@ -63,6 +63,12 @@ export async function establishFormAuth(input: {
   allowHostedAuthWithoutProxy?: boolean;
   /** Path or absolute http(s) URL. Resolved against the target origin. Fragment removed. */
   loginUrl?: string;
+  /**
+   * CLI and opt-in demo sign-in may omit a post-login URL. When true, success
+   * is generic proof: password gone, login page left or a new session cookie,
+   * and no login error banner. Hosted callers leave this unset.
+   */
+  genericProof?: boolean;
 }): Promise<AuthResult> {
   const policyResult = policyFrom(input.targetUrl, input.idpOrigins ?? []);
   if (!policyResult.ok) {
@@ -91,7 +97,7 @@ export async function establishFormAuth(input: {
     return failure('form', 'not_authorized', policy, true, 'The password must be at least 8 characters. It was not typed and it was not saved.');
   }
   const secrets = [taken.password, taken.username].filter(secret => secret.length >= 4);
-  if (!input.postLoginUrl && !input.postLoginSelector) {
+  if (!input.postLoginUrl && !input.postLoginSelector && !input.genericProof) {
     input.provider.release();
     return failure('form', 'not_authorized', policy, true, 'Sign-in is not treated as success without a post-login URL or selector on the target. Nothing was typed. This is not a verified run.');
   }
@@ -179,6 +185,8 @@ export async function establishFormAuth(input: {
         });
       }
       located.loginPath = safePath(page);
+      const loginPageUrl = page.url();
+      const cookiesBefore = (await context.cookies().catch(() => [])).map(cookie => `${cookie.name}=${cookie.value}`);
       if (!(await formPostsToPolicy(page, policy))) {
         return failForm('origin_rejected', false, 'Our test couldn\'t complete the run because the sign-in form posts off the authorized origin. The password was not typed. This is not a verified run.');
       }
@@ -204,7 +212,9 @@ export async function establishFormAuth(input: {
       if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
       if (fence.originRejected || after === 'off') return failForm('origin_rejected', false, undefined, fence);
       if (after === 'mfa') return failForm('mfa_required', false);
-      const proved = await loginProved(page, policy, input.postLoginUrl, input.postLoginSelector);
+      const proved = input.genericProof && !input.postLoginUrl && !input.postLoginSelector
+        ? await genericLoginProved(page, policy, loginPageUrl, cookiesBefore)
+        : await loginProved(page, policy, input.postLoginUrl, input.postLoginSelector);
       if (after === 'login' && !proved) {
         const errored = await loginErrorText(page);
         return failForm('credentials_rejected', false, undefined, fence, {
@@ -228,7 +238,10 @@ export async function establishFormAuth(input: {
         });
       }
       if (!proved) {
-        return failForm('credentials_rejected', false, 'Our test couldn\'t complete the run because the target did not show the configured post-login URL or selector. The session was not kept. This is not a verified run.', fence, {
+        const detail = input.genericProof && !input.postLoginUrl && !input.postLoginSelector
+          ? 'Our test couldn\'t complete the run because sign-in did not leave the login page, hide the password field, or set a session cookie. The session was not kept. This is not a verified run.'
+          : 'Our test couldn\'t complete the run because the target did not show the configured post-login URL or selector. The session was not kept. This is not a verified run.';
+        return failForm('credentials_rejected', false, detail, fence, {
           rejectReason: 'post_login_url_mismatch',
           rejectContext: await rejectContext(page, filledField, signals),
         });

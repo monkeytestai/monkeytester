@@ -42,6 +42,12 @@ import { rejectCredentialArg } from '../src/auth/secretInput.js';
 import type { CompactPageState } from '../src/explorer/observe.js';
 import type { SiteMap, SiteMapPage } from '../src/types.js';
 import { AUTH_PROVIDER_CONTRACT } from '../src/auth/contract.js';
+import { isChatComposer, isContactSubmit } from '../src/runner/sensitive.js';
+import { feedbackHandledClientError, inspectUiDefects } from '../src/runner/uiDefects.js';
+import { signInWithMemoryCredentials } from '../src/auth/cliSignIn.js';
+import { establishFormAuth } from '../src/auth/establish.js';
+import { createMemorySecretProvider } from '../src/auth/provider.js';
+import { genericLoginProved } from '../src/auth/proof.js';
 
 const SECRET = 'demo-pass-never-log';
 
@@ -396,6 +402,186 @@ describe('demo credential page probe', () => {
       expect(found?.password).toBe(SECRET);
     } finally {
       await browser.close();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('replay-audit general-purpose follow-ups', () => {
+  it('does not treat a chat composer as a contact form', () => {
+    expect(isChatComposer({
+      inForm: true,
+      fields: 'prompt textarea Ask the assistant',
+      button: 'Send',
+      pageUrl: 'https://app.example/chat',
+    })).toBe(true);
+    expect(isContactSubmit({
+      inForm: true,
+      fields: 'message textarea Type a message',
+      button: 'Send',
+      pageUrl: 'https://app.example/chat',
+      intent: 'Send a chat prompt',
+    })).toBe(false);
+    expect(isContactSubmit({
+      inForm: true,
+      fields: 'message textarea Message',
+      button: 'Send message',
+      actionUrl: 'https://shop.example/contact',
+    })).toBe(true);
+  });
+
+  it('flags a dead primary control and a partial wizard wipe', () => {
+    const dead = deterministicStateFindings({
+      before: state({
+        url: 'http://127.0.0.1/book',
+        visibleText: 'Step 1 Continue',
+        inputs: [{ type: 'text', label: 'Name', value: 'Ada' }],
+      }),
+      after: state({
+        url: 'http://127.0.0.1/book',
+        visibleText: 'Step 1 Continue',
+        inputs: [{ type: 'text', label: 'Name', value: 'Ada' }],
+      }),
+      actions: ['Click "Continue"'],
+    });
+    expect(dead.some(item => item.category === 'dead-control')).toBe(true);
+
+    const wipe = deterministicStateFindings({
+      before: state({
+        visibleText: 'Step 3',
+        inputs: [
+          { type: 'text', label: 'City', value: 'Oslo' },
+          { type: 'text', label: 'Notes', value: 'Window seat' },
+        ],
+      }),
+      after: state({
+        visibleText: 'Step 2',
+        inputs: [
+          { type: 'text', label: 'City', value: 'Oslo' },
+          { type: 'text', label: 'Notes', value: '' },
+        ],
+      }),
+      actions: ['Click "Back"'],
+    });
+    expect(wipe.some(item => item.category === 'navigation')).toBe(true);
+  });
+
+  it('flags a stale search after the query box is cleared, and ignores a restored Clear filters', () => {
+    const stale = deterministicStateFindings({
+      before: state({
+        visibleText: 'Alpha Beta Gamma Delta',
+        itemCount: 4,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      after: state({
+        visibleText: 'Alpha',
+        itemCount: 1,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      actions: ['Fill the "Search" field Alpha', 'Press Enter', 'Fill the "Search" field', 'Press Enter'],
+    });
+    expect(stale.some(item => item.evidence === 'stale-search-clear')).toBe(true);
+
+    const restored = deterministicStateFindings({
+      before: state({
+        url: 'http://127.0.0.1/search?q=alpha',
+        visibleText: 'Alpha Beta Gamma Delta',
+        itemCount: 4,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      after: state({
+        url: 'http://127.0.0.1/search',
+        visibleText: 'Alpha Beta Gamma Delta',
+        itemCount: 4,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      actions: ['Click "Clear filters"'],
+    });
+    expect(restored.some(item => item.evidence === 'stale-search-clear')).toBe(false);
+  });
+
+  it('treats an already-visible identical validation message as handled 4xx feedback', () => {
+    expect(feedbackHandledClientError(
+      { regions: 'Invalid promo code', body: 'Cart total $20 Invalid promo code' },
+      { regions: 'Invalid promo code', body: 'Cart total $20 Invalid promo code' },
+    )).toBe(true);
+  });
+
+  it('filters UI chrome words out of promo hint extraction', () => {
+    const hints = extractOnPageHints('SUBTOTAL $20 TOTAL $20 COUPON APPLY CART SHIPPING Use code SAVE20');
+    expect(hints.some(hint => hint.value === 'SAVE20')).toBe(true);
+    expect(hints.some(hint => /^(SUBTOTAL|CHECKOUT|TOTAL|COUPON|APPLY|CART|SHIPPING)$/i.test(hint.value))).toBe(false);
+  });
+
+  it('detects escaped markup and unrendered markdown inside chat pre/code', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent(`
+        <div role="log" class="chat">
+          <pre><code>&amp;lt;div&amp;gt;hello&amp;lt;/div&amp;gt; **bold** and \`\`\`code\`\`\`</code></pre>
+        </div>
+      `);
+      const defect = await inspectUiDefects(tab, { pageUrl: 'http://127.0.0.1/chat', happyPath: true });
+      expect(defect?.error).toBe('raw-markup');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('accepts generic CLI post-login proof without a configured post-login URL', async () => {
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      if (req.method === 'POST' && req.url === '/login') {
+        res.writeHead(302, { location: '/dashboard', 'set-cookie': 'sid=ok; Path=/' });
+        res.end();
+        return;
+      }
+      if (req.url === '/dashboard') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<h1>Dashboard</h1><p>Signed in</p>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<h1>Sign in</h1><form method="post" action="/login"><input name="email" type="email" /><input name="password" type="password" /><button type="submit">Sign in</button></form>`);
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const origin = `http://127.0.0.1:${port}`;
+    try {
+      const signed = await signInWithMemoryCredentials({
+        targetUrl: `${origin}/login`,
+        email: 'qa@example.test',
+        password: SECRET,
+        loginUrl: `${origin}/login`,
+      });
+      expect(signed.ok).toBe(true);
+      expect(JSON.stringify(signed)).not.toContain(SECRET);
+
+      const provider = createMemorySecretProvider({ username: 'qa@example.test', password: SECRET });
+      const hosted = await establishFormAuth({
+        targetUrl: `${origin}/login`,
+        provider,
+        loginUrl: `${origin}/login`,
+      });
+      provider.release();
+      expect(hosted.ok).toBe(false);
+
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const tab = await browser.newPage();
+        await tab.goto(`${origin}/dashboard`);
+        const proved = await genericLoginProved(
+          tab,
+          { targetOrigin: origin, idpOrigins: [] },
+          `${origin}/login`,
+          [],
+        );
+        expect(proved).toBe(true);
+      } finally {
+        await browser.close();
+      }
+    } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });

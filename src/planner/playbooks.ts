@@ -47,6 +47,12 @@ const CARTISH = /\b(cart|basket|bag|list|items?|todo)\b/i;
 const CHATISH = /\b(chat|message|prompt|ask|assistant|send)\b/i;
 const EMAIL_FIELD = /\b(e-?mail|username|user name|login)\b/i;
 const WIZARD = /\b(step\s*\d+|wizard|checkout step|next step)\b/i;
+const STEP_SUBMIT = /\b(continue|next|review|submit|apply)\b/i;
+const CHROME_WORD = /^(SUBTOTAL|CHECKOUT|TOTAL|COUPON|APPLY|CART|SHIPPING|PROMO|CODE|DISCOUNT)$/i;
+const COMMON_PROMO_CODES = ['SAVE10', 'SAVE20', 'WELCOME10', 'DISCOUNT10'];
+const STATEFUL_PAGE = /\b(chat|assistant|dashboard|cart|basket|bag|list|todo|inbox|account)\b/i;
+const CREATE_ITEM = /\b(add|create|new|save)\b/i;
+const DELETE_ITEM = /\b(delete|remove)\b/i;
 
 export function isPlaybookFlowId(id: string): boolean {
   return id.startsWith(PLAYBOOK_PREFIX);
@@ -70,6 +76,7 @@ export function extractOnPageHints(text: string, controlLabels: string[] = []): 
   const push = (kind: HintKind, value: string, label?: string) => {
     const token = value.trim();
     if (!token || token.length > 40) return;
+    if (CHROME_WORD.test(token)) return;
     const key = `${kind}:${token.toLowerCase()}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -170,6 +177,10 @@ export function buildPlaybookFlows(siteMap: SiteMap, opts: PlaybookOptions = {})
     add(searchClearFlow(page));
     add(wizardBackFlow(page));
     add(emptyStateFlow(page));
+    if (signedIn) {
+      add(createItemFlow(page));
+      add(deleteReloadFlow(page));
+    }
   }
 
   if (opts.credentialsAvailable && !signedIn) {
@@ -202,12 +213,16 @@ function emptySubmitFlow(page: SiteMapPage): TestFlow | undefined {
 function malformedEmailFlow(page: SiteMapPage): TestFlow | undefined {
   const email = pageInputs(page).find(input => isEmailInput(input));
   const form = firstMutableForm(page);
-  if (!email || !form?.submitLabel) return undefined;
-  const label = fieldLabel(email);
+  const submit = form?.submitLabel || stepSubmitLabel(page);
+  if (!submit) return undefined;
+  if (!email && !hasWizardAdvance(page)) return undefined;
+  const label = email ? fieldLabel(email) : 'Email';
   if (!label) return undefined;
-  const steps: TestStep[] = fillRequiredFields(page, { except: label });
+  const steps: TestStep[] = [];
+  if (hasWizardAdvance(page)) steps.push({ action: 'Advance the wizard until the target fields are visible' });
+  steps.push(...fillRequiredFields(page, { except: label }));
   steps.push({ action: `Fill the "${label}" field`, value: 'not-an-email' });
-  steps.push({ action: `Click "${form.submitLabel}"` });
+  steps.push({ action: `Click "${submit}"` });
   return flow({
     id: `${PLAYBOOK_PREFIX}invalid-email-${slug(page.url)}`,
     name: `Invalid email on ${shortUrl(page.url)}`,
@@ -225,12 +240,34 @@ function dateRangeFlow(page: SiteMapPage): TestFlow | undefined {
   const inputs = pageInputs(page);
   const start = inputs.find(input => isDateInput(input) && DATE_START.test(fieldBlob(input)));
   const end = inputs.find(input => isDateInput(input) && DATE_END.test(fieldBlob(input)) && input !== start);
-  if (!start || !end) return undefined;
+  if ((!start || !end) && !hasWizardAdvance(page)) return undefined;
+  if (!start || !end) {
+    const submit = stepSubmitLabel(page);
+    if (!submit) return undefined;
+    return flow({
+      id: `${PLAYBOOK_PREFIX}date-range-${slug(page.url)}`,
+      name: `Date-range boundary on ${shortUrl(page.url)}`,
+      description: 'Advance a crawled wizard, set equal start and end dates, and submit.',
+      kind: 'edge_case',
+      startUrl: page.url,
+      steps: [
+        { action: 'Advance the wizard until the target fields are visible' },
+        { action: 'Fill the "Start date" field', value: '2026-06-10' },
+        { action: 'Fill the "End date" field', value: '2026-06-10' },
+        { action: `Click "${submit}"` },
+      ],
+      expectation: 'Equal dates are rejected, or the total stays a positive numeric amount rather than 0 nights, $0, or NaN.',
+      outcomeCheck: { kind: 'observable_response' },
+      severityIfFails: 'major',
+    });
+  }
   const startLabel = fieldLabel(start);
   const endLabel = fieldLabel(end);
-  const submit = firstMutableForm(page)?.submitLabel;
+  const submit = firstMutableForm(page)?.submitLabel || stepSubmitLabel(page);
   if (!startLabel || !endLabel) return undefined;
-  const steps: TestStep[] = fillRequiredFields(page, { except: `${startLabel} ${endLabel}` });
+  const steps: TestStep[] = [];
+  if (hasWizardAdvance(page)) steps.push({ action: 'Advance the wizard until the target fields are visible' });
+  steps.push(...fillRequiredFields(page, { except: `${startLabel} ${endLabel}` }));
   steps.push({ action: `Fill the "${startLabel}" field`, value: '2026-06-10' });
   steps.push({ action: `Fill the "${endLabel}" field`, value: '2026-06-10' });
   if (submit) steps.push({ action: `Click "${submit}"` });
@@ -279,14 +316,18 @@ function quantityFlow(page: SiteMapPage): TestFlow | undefined {
 function hintCodeFlow(page: SiteMapPage): TestFlow | undefined {
   const hints = extractOnPageHints(`${page.title} ${page.summary}`, controlLabels(page))
     .filter(hint => hint.kind === 'promo' || hint.kind === 'sample-code');
-  if (hints.length === 0) return undefined;
   const codeField = pageInputs(page).find(input => /\b(promo|coupon|voucher|discount|code)\b/i.test(fieldBlob(input)));
   if (!codeField) return undefined;
+  const codes = hints.length > 0 ? hints.map(hint => hint.value) : COMMON_PROMO_CODES;
+  if (codes.length === 0) return undefined;
   const label = fieldLabel(codeField);
   if (!label) return undefined;
   const apply = controlLabels(page).find(item => /\b(apply|redeem|use code)\b/i.test(item));
-  const steps: TestStep[] = [{ action: `Fill the "${label}" field`, value: hints[0].value }];
-  if (apply) steps.push({ action: `Click "${apply}"` });
+  const steps: TestStep[] = [];
+  for (const code of codes.slice(0, 4)) {
+    steps.push({ action: `Fill the "${label}" field`, value: code });
+    if (apply) steps.push({ action: `Click "${apply}"` });
+  }
   return flow({
     id: `${PLAYBOOK_PREFIX}hint-code-${slug(page.url)}`,
     name: `Apply visible code on ${shortUrl(page.url)}`,
@@ -301,17 +342,33 @@ function hintCodeFlow(page: SiteMapPage): TestFlow | undefined {
 }
 
 function quickPromptFlow(page: SiteMapPage): TestFlow | undefined {
-  const chip = extractOnPageHints(`${page.title} ${page.summary}`, controlLabels(page))
-    .find(hint => hint.kind === 'quick-prompt');
-  if (!chip) return undefined;
+  const chips = extractOnPageHints(`${page.title} ${page.summary}`, controlLabels(page))
+    .filter(hint => hint.kind === 'quick-prompt')
+    .slice(0, 5);
+  const composer = pageInputs(page).find(item => CHATISH.test(fieldBlob(item)) || (item.type || '') === 'textarea');
+  const send = controlLabels(page).find(label => CHATISH.test(label) && /\b(send|submit|ask)\b/i.test(label));
+  if (chips.length === 0 && !composer) return undefined;
+  const steps: TestStep[] = chips.map(chip => ({ action: `Click "${chip.value}"` }));
+  if (composer) {
+    const label = fieldLabel(composer);
+    if (label) {
+      steps.push({
+        action: `Fill the "${label}" field`,
+        value: 'Please explain this in detail with a short example and any caveats.',
+      });
+      if (send) steps.push({ action: `Click "${send}"` });
+      else steps.push({ action: 'Press Enter' });
+    }
+  }
+  if (steps.length === 0) return undefined;
   return flow({
     id: `${PLAYBOOK_PREFIX}quick-prompt-${slug(page.url)}`,
     name: `Quick prompt on ${shortUrl(page.url)}`,
-    description: 'Click a visible quick-prompt or sample chip the crawl listed.',
+    description: 'Click visible quick-prompt chips and send one long prompt so code, markdown, and streaming replies are exercised.',
     kind: 'happy_path',
     startUrl: page.url,
-    steps: [{ action: `Click "${chip.value}"` }],
-    expectation: 'The prompt produces a visible response without a page error.',
+    steps,
+    expectation: 'The prompt produces a visible response without a page error or unrendered markup.',
     outcomeCheck: { kind: 'observable_response' },
     severityIfFails: 'major',
   });
@@ -323,21 +380,30 @@ function searchClearFlow(page: SiteMapPage): TestFlow | undefined {
       ? pageInputs(page)[0]
       : undefined);
   const clear = controlLabels(page).find(label => CLEAR.test(label));
-  if (!search || !clear) return undefined;
+  const category = pageInputs(page).find(input => /\b(category|filter|type)\b/i.test(fieldBlob(input)) && input !== search);
+  if (!search) return undefined;
   const label = fieldLabel(search);
   if (!label) return undefined;
+  const term = visibleSearchTerm(page);
+  const steps: TestStep[] = [
+    { action: `Fill the "${label}" field`, value: term },
+    { action: 'Press Enter' },
+    { action: `Fill the "${label}" field`, value: '' },
+    { action: 'Press Enter' },
+  ];
+  if (clear) steps.push({ action: `Click "${clear}"` });
+  if (category) {
+    const categoryLabel = fieldLabel(category);
+    if (categoryLabel) steps.push({ action: `Fill the "${categoryLabel}" field`, value: 'all' });
+  }
   return flow({
     id: `${PLAYBOOK_PREFIX}search-clear-${slug(page.url)}`,
     name: `Search then Clear on ${shortUrl(page.url)}`,
-    description: 'Apply a crawled search or filter, then Clear/Reset, and expect the list to restore.',
+    description: 'Search a visible item term, clear the search box, and expect the unfiltered baseline to return.',
     kind: 'edge_case',
     startUrl: page.url,
-    steps: [
-      { action: `Fill the "${label}" field`, value: 'zzzz-no-match-qa' },
-      { action: 'Press Enter' },
-      { action: `Click "${clear}"` },
-    ],
-    expectation: 'Clear restores the previous list instead of leaving the page empty or broken.',
+    steps,
+    expectation: 'Clearing the search box restores the unfiltered list instead of leaving results stuck on the old query.',
     outcomeCheck: { kind: 'observable_response' },
     severityIfFails: 'major',
   });
@@ -353,7 +419,8 @@ function wizardBackFlow(page: SiteMapPage): TestFlow | undefined {
   }
   const steps: TestStep[] = fillRequiredFields(page);
   steps.push({ action: `Click "${next}"` });
-  steps.push({ action: `Click "${next}"` });
+  steps.push({ action: 'Advance the wizard until the target fields are visible' });
+  steps.push(...fillRequiredFields(page));
   steps.push({ action: `Click "${back}"` });
   return flow({
     id: `${PLAYBOOK_PREFIX}wizard-back-${slug(page.url)}`,
@@ -369,6 +436,7 @@ function wizardBackFlow(page: SiteMapPage): TestFlow | undefined {
 }
 
 function reloadPersistFlow(page: SiteMapPage): TestFlow | undefined {
+  if (!isStatefulPage(page)) return undefined;
   const labels = controlLabels(page);
   const send = labels.find(label => CHATISH.test(label) && /\b(send|submit|post|save|add)\b/i.test(label));
   const add = labels.find(label => /\b(add to (?:cart|bag|basket|list)|save|create|submit)\b/i.test(label));
@@ -415,9 +483,7 @@ function emptyStateFlow(page: SiteMapPage): TestFlow | undefined {
     kind: 'edge_case',
     startUrl: page.url,
     steps: [
-      { action: `Click "${remove}"` },
-      { action: `Click "${remove}"` },
-      { action: `Click "${remove}"` },
+      { action: 'Remove every listed item' },
       { action: `Click "${primary}"` },
     ],
     expectation: 'The empty state is handled with a clear message rather than a crash, 5xx, or accepted empty order.',
@@ -485,7 +551,82 @@ function pageHasPaymentFields(page: SiteMapPage): boolean {
 }
 
 function firstMutableForm(page: SiteMapPage): SiteMapForm | undefined {
-  return (page.forms ?? []).find(form => !isSearchBox(page.url, form) && Boolean(form.submitLabel));
+  const form = (page.forms ?? []).find(item => !isSearchBox(page.url, item) && Boolean(item.submitLabel));
+  if (form) return form;
+  const submit = stepSubmitLabel(page);
+  if (!submit) return undefined;
+  return { action: page.url, method: 'post', fields: pageInputs(page).map(fieldLabel).filter(Boolean), submitLabel: submit };
+}
+
+function stepSubmitLabel(page: SiteMapPage): string | undefined {
+  return controlLabels(page).find(label => STEP_SUBMIT.test(label) && !BACK_STEP.test(label));
+}
+
+function hasWizardAdvance(page: SiteMapPage): boolean {
+  return Boolean(stepSubmitLabel(page) && (WIZARD.test(`${page.title} ${page.summary} ${page.url}`) || controlLabels(page).some(label => NEXT_STEP.test(label))));
+}
+
+function isStatefulPage(page: SiteMapPage): boolean {
+  const blob = `${page.title} ${page.summary} ${page.url} ${controlLabels(page).join(' ')}`;
+  if (STATEFUL_PAGE.test(blob) || CHATISH.test(blob) || CARTISH.test(blob)) return true;
+  if (controlLabels(page).some(label => CREATE_ITEM.test(label) || DELETE_ITEM.test(label) || REMOVE.test(label))) return true;
+  return pageInputs(page).some(input => CHATISH.test(fieldBlob(input)));
+}
+
+function visibleSearchTerm(page: SiteMapPage): string {
+  const words = `${page.title} ${page.summary}`.split(/[^A-Za-z0-9]+/).filter(word => word.length >= 4 && !CHROME_WORD.test(word));
+  return words[0] || 'item';
+}
+
+function createItemFlow(page: SiteMapPage): TestFlow | undefined {
+  const labels = controlLabels(page);
+  const create = labels.find(label => CREATE_ITEM.test(label) && !isUnsafeSignedInControl(label) && !/\b(account|password)\b/i.test(label));
+  const nameField = pageInputs(page).find(input => /\b(name|title|item|task|todo)\b/i.test(fieldBlob(input)));
+  if (!create && !nameField) return undefined;
+  const steps: TestStep[] = [];
+  if (nameField) {
+    const label = fieldLabel(nameField);
+    if (label) steps.push({ action: `Fill the "${label}" field`, value: 'QA created item' });
+  } else {
+    steps.push(...fillRequiredFields(page).slice(0, 2));
+  }
+  if (create) steps.push({ action: `Click "${create}"` });
+  else {
+    const submit = stepSubmitLabel(page);
+    if (!submit) return undefined;
+    steps.push({ action: `Click "${submit}"` });
+  }
+  if (steps.length === 0) return undefined;
+  return flow({
+    id: `${PLAYBOOK_PREFIX}create-item-${slug(page.url)}`,
+    name: `Create item on ${shortUrl(page.url)}`,
+    description: 'Fill a required name field, submit, and expect the new item to appear without a page error.',
+    kind: 'happy_path',
+    startUrl: page.url,
+    steps,
+    expectation: 'The created item appears and the page does not throw an uncaught error.',
+    outcomeCheck: { kind: 'observable_response' },
+    severityIfFails: 'major',
+  });
+}
+
+function deleteReloadFlow(page: SiteMapPage): TestFlow | undefined {
+  const del = controlLabels(page).find(label => DELETE_ITEM.test(label) && !isUnsafeSignedInControl(label));
+  if (!del) return undefined;
+  return flow({
+    id: `${PLAYBOOK_PREFIX}delete-reload-${slug(page.url)}`,
+    name: `Delete then reload on ${shortUrl(page.url)}`,
+    description: 'Delete a listed item, reload, and expect the item to stay gone without an unhandled HTTP error.',
+    kind: 'edge_case',
+    startUrl: page.url,
+    steps: [
+      { action: `Click "${del}"` },
+      { action: 'Reload the page' },
+    ],
+    expectation: 'The deleted item stays gone after reload, and the delete request does not fail with an unhandled 4xx or 5xx.',
+    outcomeCheck: { kind: 'observable_response' },
+    severityIfFails: 'major',
+  });
 }
 
 function pageLooksLikeContact(page: SiteMapPage): boolean {

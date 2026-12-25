@@ -36,6 +36,7 @@ export async function signInWithMemoryCredentials(input: {
       ...(input.loginUrl ? { loginUrl: input.loginUrl } : {}),
       ...(input.postLoginUrl ? { postLoginUrl: input.postLoginUrl } : {}),
       ...(input.postLoginSelector ? { postLoginSelector: input.postLoginSelector } : {}),
+      ...(!input.postLoginUrl && !input.postLoginSelector ? { genericProof: true } : {}),
     });
   } finally {
     provider.release();
