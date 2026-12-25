@@ -93,9 +93,10 @@ export function repairOutcomeCheck(flow: {
   expectation?: string;
   outcomeCheck?: OutcomeCheck;
   steps?: Array<Pick<TestStep, 'expectation' | 'action'>>;
+  kind?: string;
 }): OutcomeCheck | undefined {
   const explicit = parseOutcomeCheck(flow.outcomeCheck);
-  if (explicit) return explicit;
+  if (explicit) return groundOutcomeCheck(explicit, flow);
   const text = [
     flow.expectation || '',
     ...(flow.steps ?? []).map(step => `${step.expectation || ''}\n${step.action || ''}`),
@@ -104,19 +105,23 @@ export function repairOutcomeCheck(flow: {
 
   const quoted = [...text.matchAll(/["“]([^"”]{2,80})["”]/g)].map(match => match[1].trim()).filter(Boolean);
   if (quoted[0] && /disappear|no longer|hidden|gone|not (be )?visible/i.test(text)) {
-    return { kind: 'text_absent', value: quoted[0] };
+    return groundOutcomeCheck({ kind: 'text_absent', value: quoted[0] }, flow);
   }
   if (quoted[0] && /see|show|visible|appear|display|message|text|reads/i.test(text)) {
-    return { kind: 'text_visible', value: quoted[0] };
+    if (looksLikeGuessedCounter(quoted[0])) return { kind: 'observable_response' };
+    return groundOutcomeCheck({ kind: 'text_visible', value: quoted[0] }, flow);
   }
   const includes = text.match(/\b(?:url|path)\s+(?:includes|contains)\s+["']?([^\s"']+)/i);
   if (includes?.[1]) return { kind: 'url_includes', value: includes[1] };
   if (/validation|invalid email|error message|required field|shows an error|in-page error/i.test(text)) {
-    return /stay|does not navigate|remains on|url stays/i.test(text)
-      ? { kind: 'validation_visible', also: [{ kind: 'url_unchanged' }] }
-      : { kind: 'validation_visible' };
+    const inferred = /stay|does not navigate|remains on|url stays/i.test(text)
+      ? { kind: 'validation_visible' as const, also: [{ kind: 'url_unchanged' as const }] }
+      : { kind: 'validation_visible' as const };
+    return groundOutcomeCheck(inferred, flow);
   }
-  if (/stay|does not navigate|remains on|url stays/i.test(text)) return { kind: 'url_unchanged' };
+  if (/stay|does not navigate|remains on|url stays/i.test(text)) {
+    return groundOutcomeCheck({ kind: 'url_unchanged' }, flow);
+  }
   if (/navigat|redirect|url (?:changes|changed|updates)|opens (a|the) page/i.test(text)) return { kind: 'url_changed' };
   if (/\b(loads?|updates?|opens?|submits?|runs?|sent|added|created|entered|accepts?|readable|success|toggles?|checked|browse|without a (?:server |page )?error)\b/i.test(text)) {
     return { kind: 'observable_response' };
@@ -129,6 +134,45 @@ export function withRepairedCheck(flow: TestFlow): TestFlow | undefined {
   const outcomeCheck = repairOutcomeCheck(flow);
   if (!outcomeCheck) return undefined;
   return outcomeCheck === flow.outcomeCheck ? flow : { ...flow, outcomeCheck };
+}
+
+const GUESSED_COUNTER = /\(\s*\d+\s*\)|\b(?:cart|bag|basket|items?|qty|quantity)\s*[:\-]?\s*\d+\b/i;
+const OPTIONAL_FIELD = /\b(coupon|promo(?:tion)?(?:\s+code)?|discount(?:\s+code)?|voucher|gift\s*card|referral)\b/i;
+const REQUIRED_VALIDATION = /\b(empty submit|required field|invalid email|leave (?:the )?(?:required|email|password)|mandatory)\b/i;
+
+export function looksLikeGuessedCounter(value: string | undefined): boolean {
+  return Boolean(value && GUESSED_COUNTER.test(value));
+}
+
+/**
+ * Rewrite brittle planner checks. A guessed badge count becomes an
+ * observable state change. Validation on an optional coupon/promo field
+ * is not treated as a required error unless the flow asked for one.
+ */
+export function groundOutcomeCheck(
+  check: OutcomeCheck,
+  flow: {
+    expectation?: string;
+    steps?: Array<Pick<TestStep, 'expectation' | 'action'>>;
+    kind?: string;
+  } = {},
+): OutcomeCheck {
+  const blob = [
+    flow.expectation || '',
+    check.value || '',
+    ...(flow.steps ?? []).map(step => `${step.action || ''}\n${step.expectation || ''}`),
+  ].join('\n');
+  if ((check.kind === 'text_visible' || check.kind === 'element_visible') && looksLikeGuessedCounter(check.value)) {
+    return { kind: 'observable_response', ...(check.also ? { also: check.also } : {}) };
+  }
+  if (check.kind === 'validation_visible' && OPTIONAL_FIELD.test(blob) && !REQUIRED_VALIDATION.test(blob)) {
+    return { kind: 'observable_response', ...(check.also ? { also: check.also } : {}) };
+  }
+  if (check.kind === 'url_unchanged' && /\b(click|open|view|product|details?)\b/i.test(blob) && /\b(product|item|detail|shop)\b/i.test(blob)) {
+    return { kind: 'observable_response', ...(check.also ? { also: check.also } : {}) };
+  }
+  const also = check.also?.map(item => groundOutcomeCheck(item, flow));
+  return also ? { ...check, also } : check;
 }
 
 export async function snapPage(page: Page): Promise<PageSnap> {
@@ -183,6 +227,8 @@ export interface OutcomeCheckContext {
   guardCaused?: boolean;
   /** Action or navigation error, used to name a `net::ERR_*` code. */
   navigationError?: string;
+  /** Last planned action, used to soften a brittle text check after a successful click. */
+  lastAction?: string;
 }
 
 export async function evaluateOutcomeCheck(
@@ -196,11 +242,14 @@ export async function evaluateOutcomeCheck(
   if (!isConcreteOutcomeCheck(check)) {
     return { state: 'unverifiable', observation: 'The outcome check is missing a value, so it was not treated as a pass.' };
   }
+  const grounded = groundOutcomeCheck(check, {
+    steps: ctx.lastAction ? [{ action: ctx.lastAction }] : undefined,
+  });
   const blocked = await browserErrorOnPage(page, ctx);
   if (blocked) return blocked;
-  const own = await evaluateOne(page, check, ctx);
+  const own = softenOutcomeVerdict(await evaluateOne(page, grounded, ctx), grounded, ctx, await snapPage(page));
   if (own.state !== 'verified') return own;
-  for (const extra of check.also ?? []) {
+  for (const extra of grounded.also ?? []) {
     const next = await evaluateOutcomeCheck(page, extra, ctx);
     if (next.state !== 'verified') return next;
   }
@@ -411,6 +460,47 @@ async function seesVisibleError(page: Page): Promise<boolean> {
     if (alerts.some(el => errorish.test(el.textContent || ''))) return true;
     return Array.from(document.querySelectorAll('[aria-invalid="true"]')).some(shown);
   }).catch(() => false);
+}
+
+/**
+ * A missed invented sentence or a stay-put check is not a high-confidence
+ * bug when the DOM shows the intended action already succeeded.
+ */
+export function softenOutcomeVerdict(
+  verdict: CheckVerdict,
+  check: OutcomeCheck,
+  ctx: OutcomeCheckContext,
+  now: PageSnap,
+): CheckVerdict {
+  if (verdict.state !== 'failed' && verdict.state !== 'unverifiable') return verdict;
+  const before = ctx.beforeAction ?? ctx.before;
+  const changed = Boolean(before && (before.url !== now.url || normalise(before.signal) !== normalise(now.signal)));
+  const navigated = Boolean(before && !sameUrl(before.url, now.url));
+  if (check.kind === 'url_unchanged' && navigated) {
+    return {
+      state: 'unverifiable',
+      observation: `The click navigated to ${now.url}. A stay-put check is inconclusive rather than a confirmed bug.`,
+    };
+  }
+  if ((check.kind === 'text_visible' || check.kind === 'element_visible') && looksLikeGuessedCounter(check.value) && changed) {
+    return {
+      state: 'unverifiable',
+      observation: `The page changed after the action, so a guessed count "${check.value}" is inconclusive rather than a confirmed bug.`,
+    };
+  }
+  if (check.kind === 'validation_visible' && OPTIONAL_FIELD.test(`${check.value || ''} ${ctx.lastAction || ''}`) && changed) {
+    return {
+      state: 'unverifiable',
+      observation: 'No validation message appeared on an optional field, and the page changed, so this is inconclusive rather than a confirmed bug.',
+    };
+  }
+  if (verdict.state === 'failed' && (check.kind === 'text_visible' || check.kind === 'element_visible') && changed) {
+    return {
+      state: 'unverifiable',
+      observation: `${verdict.observation} The page changed after the action, so this text check is inconclusive rather than a confirmed bug.`,
+    };
+  }
+  return verdict;
 }
 
 function observable(before: PageSnap | undefined, now: PageSnap): CheckVerdict {

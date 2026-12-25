@@ -37,9 +37,10 @@ import {
   isReportableRequest,
   linkEvidence,
   requestEvidence,
-  sameSiteLinks,
+  sampleSameSiteLinks,
   sitemapDocumentSeverity,
   type ObservedRequest,
+  type SampledAnchor,
 } from './http.js';
 import { axeBugSeverity, readMissingLoginAutocomplete, runAxe } from './axe.js';
 import { judgeMeta, readMetaInPage } from './meta.js';
@@ -524,8 +525,22 @@ async function probeLinks(
   budget: LinkBudget,
 ): Promise<{ url: string; status?: number; failureText?: string }[]> {
   if (budget.remaining <= 0 || captureDisabled(page)) return [];
-  const hrefs = await page.$$eval('a[href]', anchors => anchors.map(anchor => anchor.getAttribute('href') || '')).catch(() => [] as string[]);
-  const links = sameSiteLinks(hrefs, pageUrl, budget.remaining);
+  const anchors = await page.evaluate(() => {
+    const fromAnchors = Array.from(document.querySelectorAll('a[href]')).map(anchor => ({
+      href: anchor.getAttribute('href') || '',
+      text: (anchor.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      rel: anchor.getAttribute('rel') || '',
+      ariaLabel: anchor.getAttribute('aria-label') || '',
+    }));
+    const fromRel = Array.from(document.querySelectorAll('link[rel~="next"], link[rel~="prev"], link[rel~="previous"]')).map(link => ({
+      href: link.getAttribute('href') || '',
+      text: '',
+      rel: link.getAttribute('rel') || '',
+      ariaLabel: '',
+    }));
+    return [...fromRel, ...fromAnchors];
+  }).catch(() => [] as SampledAnchor[]);
+  const links = sampleSameSiteLinks(anchors, pageUrl, budget.remaining);
   const broken: { url: string; status?: number; failureText?: string }[] = [];
   for (const link of links) {
     if (budget.remaining <= 0) break;

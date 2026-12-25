@@ -137,6 +137,9 @@ Hard rules:
   - Do NOT click a control that leaves the site. OAuth and social buttons ("Continue with Google", "Sign in with Apple") are out of scope.
   - Do NOT repeat the same control label on the same page in two flows.
   - Do NOT assert exact document titles. Titles vary and are not user-critical.
+  - Do NOT invent hardcoded counters or badge numbers such as "View cart (1)" or "Cart: 1". Prefer observable_response (the count or page state changed) or element_visible for a control the crawl already showed.
+  - Do NOT assert a mandatory validation error on an optional or secondary field (coupon, promo code, voucher, gift card, referral) unless the crawl showed that field is required or the flow is an explicit empty-submit of a required field.
+  - A click that opens a listed product or detail page is a successful navigation. Do not treat /shop -> /product/... as an unexpected failure, and do not use url_unchanged for that click.
   - Prefer visible labels from the crawl ("Apply now", "Check eligibility") over CSS selectors.
   - Steps must be executable by a Playwright agent with no human, OTP, phone number, or payment card.
   - Do NOT invent an email address (including @example.com). The engine owns sign-up. When an inbox is configured it adds exactly one account-creation flow for a detected sign-up form. When no inbox is configured it adds validation only and does not create an account. Do not add your own completed sign-up. Empty, invalid-email, and password-mismatch checks are allowed.

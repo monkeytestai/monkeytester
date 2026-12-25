@@ -49,6 +49,7 @@ import {
   clickAsksForButton,
   directActionFromStep,
   executeAction,
+  fillAsksToClear,
   groundFillAction,
   resolveAction,
   settleSPA,
@@ -58,6 +59,7 @@ import {
 import { captureElementRing, installPageNameHelper, locateActionTarget } from './locate.js';
 import { createFlowTimeout } from './timeout.js';
 import { applyPassedOracles, attachStepEvidence, flushStepEvents } from './evidence.js';
+import { applyUiDefects, snapshotLoading } from './uiDefects.js';
 import { collectOrigins, outcomeWithSameOrigin5xx, promoteRecordedSteps } from './http5xx.js';
 import { serializeTrace, serializeTraceStep } from '../trace/serialize.js';
 import { humanStepLabel } from '../trace/stepLabel.js';
@@ -623,6 +625,14 @@ async function runFlow(
       if (!opts.strictOracles) await flushStepEvents(page);
       nav = outcomeWithSameOrigin5xx(nav, evidence.networkByStep.get(0), origins);
     }
+    if (opts.strictOracles) {
+      nav = await applyUiDefects(page, nav, {
+        pageUrl: safePageUrl(page) || flow.startUrl,
+        before: { keys: [], textLen: 0 },
+        network: evidence.networkByStep.get(0),
+        happyPath: !authNeg,
+      });
+    }
     appendSuggestions(flowSuggestions, nav.suggestions);
     if (nav.status === 'failed') {
       navOracleError = nav.error || nav.observation;
@@ -906,8 +916,10 @@ async function runFlow(
         if (authNeg) llmFallbacks.used += 1;
       }
       resolved = groundFillAction(drafted, skeleton);
-      if (step.value && resolved.tool === 'fill') {
+      if (resolved.tool === 'fill' && step.value !== undefined) {
         resolved = { ...resolved, value: step.value, preserveValue: true };
+      } else if (resolved.tool === 'fill' && fillAsksToClear(step.action)) {
+        resolved = { ...resolved, value: '', preserveValue: true };
       }
       if (i === flow.steps.length - 1 && !beforeLast) beforeLast = await snapPage(page);
       const blockedSignup = await signupSubmitBlock(page, resolved, {
@@ -998,6 +1010,7 @@ async function runFlow(
       ? await captureElementRing(settled.locator, resolved.locator === 'css' ? resolved.target : undefined)
       : undefined;
     const locator = await captureLocator(page, resolved);
+    const loadingBefore = await snapshotLoading(page);
     const executed = settleActionBrowserError(await executeAction(page, resolved, opts.stepTimeoutMs, {
       strictOracles: opts.strictOracles,
       intent: step.action,
@@ -1011,6 +1024,14 @@ async function runFlow(
     if (opts.failOn5xx) {
       if (!opts.strictOracles) await flushStepEvents(page);
       exec = outcomeWithSameOrigin5xx(exec, evidence.networkByStep.get(stepIndex), origins);
+    }
+    if (opts.strictOracles) {
+      exec = await applyUiDefects(page, exec, {
+        pageUrl: safePageUrl(page) || urlBefore,
+        before: loadingBefore,
+        network: evidence.networkByStep.get(stepIndex),
+        happyPath: !authNeg,
+      });
     }
     if (exec.error === 'sensitive-submit' || exec.error === 'oauth-navigation' || exec.error === 'request_blocked') {
       guardedReason = exec.observation;
@@ -1104,6 +1125,7 @@ async function runFlow(
       networkFailures,
       guardCaused: Boolean(guardedReason) || steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step)),
       navigationError: [...steps].reverse().find(step => step.error)?.error,
+      lastAction: [...flow.steps].reverse().find(step => step.action)?.action,
     });
     verdict = passSignedOutVisit(verdict, flow, landedNow, navStatus, flowSuggestions);
     const unfinished = steps.some(step => step.index > 0 && (step.status === 'skipped' || step.status === 'blocked'));

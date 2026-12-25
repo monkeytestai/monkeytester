@@ -111,14 +111,15 @@ function usableSteps(raw: unknown): TestStep[] {
     const record = item as Record<string, unknown>;
     const rawAction = text(record.action, 1) || text(record.instruction, 1) || text(record.step, 1);
     const target = text(record.target, 1) || text(record.field, 1) || text(record.element, 1) || text(record.control, 1);
-    const value = text(record.value, 1);
+    const rawValue = record.value;
+    const value = rawValue === '' ? '' : text(record.value, 1);
     const action = composeStepAction(rawAction, target, value);
     if (action.length < 3) continue;
     const expectation = text(record.expectation, 1) || undefined;
     const field = action.match(/\bfill(?:\s+in)?\s+the\s+["“]([^"”]+)["”]/i)?.[1] || target;
     const secret = /password|passwd|secret|token|otp|credential/i.test(field);
     const step: TestStep = expectation ? { action, expectation } : { action };
-    if (value && !secret && /\bfill\b/i.test(action)) step.value = value;
+    if ((value || rawValue === '') && !secret && /\bfill\b/i.test(action)) step.value = value;
     steps.push(step);
   }
   return steps;

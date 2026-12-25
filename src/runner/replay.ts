@@ -51,6 +51,7 @@ import { createFlowTimeout } from './timeout.js';
 import { isPageCheck } from '../checks/plan.js';
 import { replayPageCheck } from '../checks/execute.js';
 import { applyPassedOracles, attachStepEvidence, flushStepEvents, type StepEvidence } from './evidence.js';
+import { applyUiDefects, snapshotLoading } from './uiDefects.js';
 import { collectOrigins, outcomeWithSameOrigin5xx, promoteRecordedSteps } from './http5xx.js';
 import { resolveFlowStatus } from './flowStatus.js';
 import { installPageNameHelper } from './locate.js';
@@ -398,6 +399,7 @@ async function replayFlow(
       ].filter(Boolean).join('\n'));
       if (!beforeLast && recorded.index > 0) beforeLast = await snapPage(page);
       if (recorded.index === lastActionIndex) beforeAction = await snapPage(page);
+      const loadingBefore = recorded.tool === 'check' ? undefined : await snapshotLoading(page);
       const played = await playStep(page, trace, recorded, opts, stepTimeout, evidence, signal);
       if (played.skip) continue;
       const actionToolName = played.action.tool;
@@ -422,6 +424,14 @@ async function replayFlow(
           evidence.networkByStep.get(recorded.index),
           origins,
         );
+      }
+      if (!played.engine && recorded.tool !== 'check' && opts.strictOracles && loadingBefore) {
+        played.outcome = await applyUiDefects(page, played.outcome, {
+          pageUrl: safeUrl(page) || '',
+          before: loadingBefore,
+          network: evidence.networkByStep.get(recorded.index),
+          happyPath: !isAuthNegativeFlowId(trace.flowId),
+        });
       }
       const notes = suggestionsForReplay(trace, played.outcome.suggestions);
       const stepNotes = suggestionsForStep(stepSuggestionPages, notes);
@@ -1007,6 +1017,7 @@ async function replayAssertion(
     networkFailures,
     guardCaused: flags.guarded || steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step)),
     navigationError: [...steps].reverse().find(step => step.error)?.error,
+    lastAction: [...planSteps].reverse().find(step => step.action)?.action,
   });
   verdict = passSignedOutVisit(verdict, {
     name: trace.name || trace.flowId,
@@ -1067,6 +1078,7 @@ function actionFromRecorded(step: TraceStep): ResolvedAction {
     locator: locator?.strategy === 'testid' ? 'testid' : (locator?.strategy || 'css'),
     target: locator?.target || '',
     value: step.value,
+    ...(step.tool === 'fill' && step.value !== undefined ? { preserveValue: true } : {}),
   };
 }
 

@@ -72,7 +72,10 @@ function coerceActionInput(value: unknown): unknown {
   const tool = coerceEnum(record.tool ?? record.action, ACTION_TOOLS, TOOL_ALIASES);
   const locator = coerceEnum(record.locator ?? record.strategy, ACTION_LOCATORS, LOCATOR_ALIASES);
   const target = coerceToString(record.target ?? record.selector ?? record.url ?? record.element);
-  const filled = coerceToString(record.value ?? record.input ?? record.key);
+  const rawFilled = record.value ?? record.input ?? record.key;
+  // Empty string is a real fill value (clear the field). coerceToString
+  // drops "", so keep it here instead of falling through to a sample.
+  const filled = rawFilled === '' ? '' : coerceToString(rawFilled);
   const rationale = coerceToString(record.rationale ?? record.reason);
   return {
     ...(tool ? { tool } : {}),
@@ -81,6 +84,14 @@ function coerceActionInput(value: unknown): unknown {
     ...(filled !== undefined ? { value: filled } : {}),
     ...(rationale ? { rationale: clipText(rationale, 400) } : {}),
   };
+}
+
+/** Step wording that asks to clear a field or leave it empty. */
+export function fillAsksToClear(text: string | undefined): boolean {
+  const blob = (text || '').replace(/\s+/g, ' ').trim();
+  if (!blob) return false;
+  if (/\bwith\s+["“]\s*["”]/.test(blob)) return true;
+  return /\b(clear(?:\s+the)?(?:\s+(?:["“][^"”]+["”]|\w+)){0,4}\s+(?:field|input|box)|leave(?:\s+(?:the\s+)?(?:["“][^"”]+["”]|\w+)){0,4}\s+(?:empty|blank)|empty string|pass(?:es|ing)?\s+(?:an?\s+)?empty)\b/i.test(blob);
 }
 
 export const ActionSchema = z.preprocess(coerceActionInput, z.object({
@@ -160,8 +171,9 @@ export function directActionFromStep(
   const fill = action.match(/\bfill(?:\s+in)?\s+the\s+["“]([^"”]+)["”]\s+field/i);
   if (fill) {
     const field = fill[1].trim();
-    const inline = action.match(/\bwith\s+["“]([^"”]+)["”]/i)?.[1];
-    const value = explicitValue ?? inline;
+    const inline = action.match(/\bwith\s+["“]([^"”]*)["”]/i)?.[1];
+    const cleared = fillAsksToClear(action);
+    const value = explicitValue ?? inline ?? (cleared ? '' : undefined);
     const nameHint = action.match(/\bname\s*=\s*["“']([^"”']+)["”']/i)?.[1]?.trim();
     const typeHint = action.match(/input\[type=(?:"|')?([a-z0-9-]+)/i)?.[1]?.toLowerCase();
     const typed = typeHint
@@ -171,7 +183,7 @@ export function directActionFromStep(
       || findInput(skeleton.inputs, field)
       || (typed.length === 1 ? typed[0] : undefined);
     if (!input) return null;
-    return fillActionForInput(input, value, `Field "${field}" is on the page.`, value !== undefined);
+    return fillActionForInput(input, value, `Field "${field}" is on the page.`, value !== undefined || cleared);
   }
 
   const quoted = action.match(/(?:click|press|tap)(?:ing)?\s+(?:the\s+)?["“]([^"”]+)["”]/i);
@@ -405,48 +417,74 @@ function sampleFieldValue(input: { label?: string; placeholder?: string; name?: 
  */
 export function valueForInput(
   input: { label?: string; placeholder?: string; name?: string; type?: string },
-  proposed?: string,
+  proposed?: string | null,
 ): string {
   const type = (input.type || '').toLowerCase();
   const blob = `${type} ${input.name || ''} ${input.label || ''} ${input.placeholder || ''}`.toLowerCase();
-  const given = proposed?.trim();
+  // Fall back to a sample only when the caller omitted a value. An explicit
+  // empty string clears the field for empty-submit validation.
+  if (proposed === undefined || proposed === null) {
+    return sampleForMissingValue(type, blob);
+  }
+  if (proposed.trim() === '') return '';
+  const given = proposed.trim();
 
   if (type === 'number' || type === 'range') {
     return numericText(given, blob.includes('phone') || blob.includes('tel') ? '5550100' : '1');
   }
   if (type === 'tel') return numericText(given, '5550100');
   if (type === 'email' || (type !== 'number' && blob.includes('email'))) {
-    if (given && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(given)) return given;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(given)) return given;
     return 'qa@example.com';
   }
   if (type === 'url' || blob.includes('url') || blob.includes('website')) {
-    if (given && /^https?:\/\//i.test(given)) return given;
+    if (/^https?:\/\//i.test(given)) return given;
     return 'https://example.com';
   }
   if (type === 'date' || (type !== 'datetime-local' && /\bdate\b/.test(blob))) {
-    if (given && /^\d{4}-\d{2}-\d{2}$/.test(given)) return given;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(given)) return given;
     return '2026-01-15';
   }
   if (type === 'datetime-local') {
-    if (given && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(given)) return given;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(given)) return given;
     return '2026-01-15T09:00';
   }
   if (type === 'time') {
-    if (given && /^\d{2}:\d{2}/.test(given)) return given;
+    if (/^\d{2}:\d{2}/.test(given)) return given;
     return '09:00';
   }
-  if (type === 'month') return given && /^\d{4}-\d{2}$/.test(given) ? given : '2026-01';
-  if (type === 'week') return given && /^\d{4}-W\d{2}$/.test(given) ? given : '2026-W03';
-  if (type === 'color') return given && /^#[0-9a-f]{6}$/i.test(given) ? given : '#336699';
-  if (type === 'password') return given && given.length >= 8 ? given : 'Test-password-1';
-  if (type === 'search' || blob.includes('search')) return given && given.length > 0 ? given : 'banana';
+  if (type === 'month') return /^\d{4}-\d{2}$/.test(given) ? given : '2026-01';
+  if (type === 'week') return /^\d{4}-W\d{2}$/.test(given) ? given : '2026-W03';
+  if (type === 'color') return /^#[0-9a-f]{6}$/i.test(given) ? given : '#336699';
+  if (type === 'password') return given.length >= 8 ? given : 'Test-password-1';
+  if (type === 'search' || blob.includes('search')) return given;
   if (blob.includes('phone') || blob.includes('tel')) return numericText(given, '5550100');
   if (blob.includes('qty') || blob.includes('quantity') || blob.includes('amount')) return numericText(given, '1');
-  if (blob.includes('message') || blob.includes('comment') || type === 'textarea') {
-    return given && given.length > 0 ? given : 'Hello from monkeytest';
+  if (blob.includes('message') || blob.includes('comment') || type === 'textarea') return given;
+  if (blob.includes('name')) return given;
+  return given;
+}
+
+function sampleForMissingValue(type: string, blob: string): string {
+  if (type === 'number' || type === 'range') {
+    return blob.includes('phone') || blob.includes('tel') ? '5550100' : '1';
   }
-  if (blob.includes('name')) return given && given.length > 0 ? given : 'Test User';
-  return given && given.length > 0 ? given : 'test';
+  if (type === 'tel') return '5550100';
+  if (type === 'email' || (type !== 'number' && blob.includes('email'))) return 'qa@example.com';
+  if (type === 'url' || blob.includes('url') || blob.includes('website')) return 'https://example.com';
+  if (type === 'date' || (type !== 'datetime-local' && /\bdate\b/.test(blob))) return '2026-01-15';
+  if (type === 'datetime-local') return '2026-01-15T09:00';
+  if (type === 'time') return '09:00';
+  if (type === 'month') return '2026-01';
+  if (type === 'week') return '2026-W03';
+  if (type === 'color') return '#336699';
+  if (type === 'password') return 'Test-password-1';
+  if (type === 'search' || blob.includes('search')) return 'banana';
+  if (blob.includes('phone') || blob.includes('tel')) return '5550100';
+  if (blob.includes('qty') || blob.includes('quantity') || blob.includes('amount')) return '1';
+  if (blob.includes('message') || blob.includes('comment') || type === 'textarea') return 'Hello from monkeytest';
+  if (blob.includes('name')) return 'Test User';
+  return 'test';
 }
 
 /** Digits only. `555-0100` becomes `5550100`. A non-numeric word becomes `fallback`. */
@@ -639,9 +677,12 @@ export async function executeAction(
           await locator.check({ timeout: timeoutMs });
           return done('passed', `Checked ${describeTarget(acted)}.`, acted);
         }
-        const safeValue = meta && !action.preserveValue
-          ? valueForInput(meta, action.value ?? '')
-          : (action.value ?? '');
+        const clear = action.value === '' || fillAsksToClear(options?.intent);
+        const safeValue = clear
+          ? ''
+          : meta && !action.preserveValue
+            ? valueForInput(meta, action.value)
+            : (action.value ?? '');
         const numeric = meta?.type === 'number' || meta?.type === 'tel' || meta?.type === 'range';
         const beforeValue = await readInputValue(locator);
         await fillWithFallback(page, locator, safeValue, timeoutMs, numeric);
@@ -745,9 +786,12 @@ export async function executeAction(
         if (found){
           return { status: 'passed', observation: `Observed "${truncate(text, 60)}" on the page.` };
         }
+        const guessed = /\(\s*\d+\s*\)|\b(?:cart|bag|basket|items?)\s*[:\-]?\s*\d+\b/i.test(text);
         return {
           status: 'skipped',
-          observation: `Did not observe "${truncate(text, 60)}" on the page. Treated as an exploratory observation, not a product bug.`,
+          observation: guessed
+            ? `Did not observe the guessed count "${truncate(text, 60)}". Treated as an exploratory observation, not a product bug.`
+            : `Did not observe "${truncate(text, 60)}" on the page. Treated as an exploratory observation, not a product bug.`,
         };
       }
 
