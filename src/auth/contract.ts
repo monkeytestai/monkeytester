@@ -73,6 +73,8 @@ export interface AuthRejectContext {
   /** Pathname of the sign-in page. No query string. Additive. */
   loginPath?: string;
   sessionSignals?: Array<'cookie' | 'localStorage' | 'sessionStorage'>;
+  /** HTTP status of the sign-in request, when one was observed. Additive. */
+  httpStatus?: number;
 }
 
 export type AuthSecretSource = 'env' | 'stdin' | 'manual' | 'memory';

@@ -511,7 +511,7 @@ async function runPlanScoped(
           name: 'Login email case-insensitivity',
           description: probe.detail,
           kind: 'edge_case',
-          startUrl: plan.startUrl,
+          startUrl: probe.loginUrl || loginPage?.url || plan.startUrl,
           status: 'failed',
           failureReason: probe.detail,
           steps: [{
@@ -957,6 +957,12 @@ async function runFlow(
     }
 
     if (/^advance the wizard until the target fields are visible$/i.test(step.action.trim())
+      || /^advance the wizard until the email field is visible$/i.test(step.action.trim())
+      || /^advance the wizard until back and input fields are visible$/i.test(step.action.trim())
+      || /^advance the wizard again and check entered values remain$/i.test(step.action.trim())
+      || /^continue through remaining wizard steps$/i.test(step.action.trim())
+      || /^click the visible back button$/i.test(step.action.trim())
+      || /^search a visible list item$/i.test(step.action.trim())
       || /^remove every listed item$/i.test(step.action.trim())
       || /^press enter$/i.test(step.action.trim())) {
       try {
@@ -976,6 +982,23 @@ async function runFlow(
         };
         steps.push(result);
         opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+        if (/back|search a visible list item|press enter/i.test(step.action) && isPlaybookFlowId(flow.id)) {
+          const after = await observePage(page).catch(() => undefined);
+          if (after && (playbookBefore || stepBeforeObserve)) {
+            const findings = deterministicStateFindings({
+              before: /back/i.test(step.action) && stepBeforeObserve ? stepBeforeObserve : (playbookBefore || stepBeforeObserve!),
+              after,
+              actions: [`${step.action} ${step.value || ''}`, `${step.action} passed`],
+            }).filter(item => item.category === 'navigation' || item.evidence === 'stale-search-clear' || item.evidence === 'wizard-back-state');
+            if (findings[0]) {
+              result.status = 'failed';
+              result.observation = `${result.observation} ${findings[0].title}: ${findings[0].observed}`.trim();
+              result.error = findings[0].category;
+              flowFailed = true;
+              firstFailureReason = firstFailureReason || findings[0].category;
+            }
+          }
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         flowFailed = true;
@@ -1339,8 +1362,11 @@ async function runFlow(
       const findings = deterministicStateFindings({
         before: /back|reload/i.test(lastActions) && stepBeforeObserve ? stepBeforeObserve : before,
         after,
-        actions: flow.steps.map(step => `${step.action} ${step.value || ''}`),
-        deterministicErrors: steps.filter(step => step.status === 'failed').map(step => step.error || step.observation),
+        actions: [
+          ...flow.steps.map(step => `${step.action} ${step.value || ''}`),
+          ...steps.map(step => `${step.action} ${step.status}`),
+        ],
+        deterministicErrors: steps.filter(step => step.status === 'failed' || step.status === 'skipped').map(step => `${step.status} ${step.error || step.observation}`),
       });
       if (stepBeforeObserve) {
         findings.push(...deterministicStateFindings({
@@ -1704,6 +1730,28 @@ async function runPlaybookEngineStep(page: Page, action: string, timeoutMs: numb
     await page.keyboard.press('Enter');
     return 'Pressed Enter.';
   }
+  if (/^search a visible list item$/i.test(action.trim())) {
+    const term = await page.evaluate(() => {
+      const nodes = Array.from(document.querySelectorAll('li, article, [role="listitem"], [class*="card" i], [class*="item" i], tbody tr'));
+      for (const node of nodes) {
+        const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+        const word = text.split(/[^A-Za-z0-9]+/).find(part => part.length >= 3 && !/^(the|and|for|with|from)$/i.test(part));
+        if (word) return word;
+      }
+      return '';
+    }).catch(() => '');
+    const search = page.locator('input[type="search"], input[name="q"], input[placeholder*="search" i], input[aria-label*="search" i]').first();
+    if (!term || await search.count().catch(() => 0) < 1) return 'No visible list item was available to search.';
+    await search.fill(term);
+    await search.press('Enter');
+    return `Searched for visible item text "${term}".`;
+  }
+  if (/^click the visible back button$/i.test(action.trim())) {
+    const back = page.getByRole('button', { name: /^(back|previous|prev)$/i }).first();
+    if (await back.count().catch(() => 0) < 1) return 'No visible Back button was found.';
+    await back.click({ timeout: timeoutMs });
+    return 'Clicked the visible Back button.';
+  }
   if (/^remove every listed item$/i.test(action.trim())) {
     let removed = 0;
     for (let i = 0; i < 12; i++) {
@@ -1716,39 +1764,60 @@ async function runPlaybookEngineStep(page: Page, action: string, timeoutMs: numb
     }
     return removed > 0 ? `Removed ${removed} listed item${removed === 1 ? '' : 's'}.` : 'No listed Remove control remained.';
   }
+  const target = /^advance the wizard until the email field is visible$/i.test(action.trim())
+    ? 'email'
+    : /^advance the wizard until back and input fields are visible$/i.test(action.trim())
+      || /^advance the wizard again and check entered values remain$/i.test(action.trim())
+      ? 'back-inputs'
+      : /^continue through remaining wizard steps$/i.test(action.trim())
+        ? 'end'
+        : 'dates';
   let advanced = 0;
   for (let i = 0; i < 6; i++) {
-    const ready = await page.evaluate(() => {
-      const shown = (el: Element) => {
-        const html = el as HTMLElement;
-        const style = window.getComputedStyle(html);
-        if (style.display === 'none' || style.visibility === 'hidden') return false;
-        const rect = html.getBoundingClientRect();
-        return rect.width >= 2 && rect.height >= 2;
-      };
-      const email = Array.from(document.querySelectorAll('input[type="email"], input[name*="email" i]')).some(shown);
-      const dates = Array.from(document.querySelectorAll('input[type="date"], input[type="datetime-local"]')).filter(shown);
-      const back = Array.from(document.querySelectorAll('button, [role="button"], a')).some(el => shown(el) && /^(back|previous|prev)$/i.test((el.textContent || '').trim()));
-      return email || dates.length >= 2 || back;
-    }).catch(() => false);
-    if (ready && advanced > 0) break;
+    const ready = await wizardTargetVisible(page, target);
+    if (ready && (target !== 'end' || advanced > 0)) break;
+    if (ready && target === 'end') break;
     const next = page.getByRole('button', { name: /^(continue|next|review)$/i }).first();
     if (await next.count().catch(() => 0) < 1 || !(await next.isVisible().catch(() => false))) break;
-    await fillEmptyWizardFields(page);
+    if (target !== 'email') await fillEmptyWizardFields(page);
+    else await fillEmptyWizardFields(page, { skipEmail: true });
     await next.click({ timeout: timeoutMs });
     await settleSPA(page);
     advanced += 1;
-    if (ready) break;
   }
   return advanced > 0 ? `Advanced the wizard ${advanced} step${advanced === 1 ? '' : 's'}.` : 'No further wizard step control was visible.';
 }
 
-async function fillEmptyWizardFields(page: Page): Promise<void> {
+async function wizardTargetVisible(page: Page, target: 'email' | 'dates' | 'back-inputs' | 'end'): Promise<boolean> {
+  return page.evaluate((want) => {
+    const shown = (el: Element) => {
+      const html = el as HTMLElement;
+      const style = window.getComputedStyle(html);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = html.getBoundingClientRect();
+      return rect.width >= 2 && rect.height >= 2;
+    };
+    const email = Array.from(document.querySelectorAll('input[type="email"], input[name*="email" i]')).some(shown);
+    const dates = Array.from(document.querySelectorAll('input[type="date"], input[type="datetime-local"]')).filter(shown);
+    const back = Array.from(document.querySelectorAll('button, [role="button"], a')).some(el => shown(el) && /^(back|previous|prev)$/i.test((el.textContent || '').trim()));
+    const inputs = Array.from(document.querySelectorAll('input, textarea')).filter(el => {
+      const type = ((el as HTMLInputElement).type || '').toLowerCase();
+      return shown(el) && type !== 'hidden' && type !== 'submit' && type !== 'button';
+    });
+    if (want === 'email') return email;
+    if (want === 'back-inputs') return back && inputs.length > 0;
+    if (want === 'end') return !Array.from(document.querySelectorAll('button, [role="button"]')).some(el => shown(el) && /^(continue|next)$/i.test((el.textContent || '').trim()));
+    return dates.length >= 2 || email || back;
+  }, target).catch(() => false);
+}
+
+async function fillEmptyWizardFields(page: Page, opts: { skipEmail?: boolean } = {}): Promise<void> {
   const fields = page.locator('input:visible, textarea:visible, select:visible');
   const count = await fields.count().catch(() => 0);
   for (let i = 0; i < Math.min(count, 8); i++) {
     const field = fields.nth(i);
     const type = ((await field.getAttribute('type').catch(() => '')) || '').toLowerCase();
+    if (opts.skipEmail && type === 'email') continue;
     if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'checkbox' || type === 'radio' || type === 'password') continue;
     const value = await field.inputValue().catch(() => '');
     if (value.trim()) continue;

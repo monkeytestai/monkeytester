@@ -273,7 +273,7 @@ function readLoadingSnap(): LoadingSnap {
 function readRawMarkup(): string {
   const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'KBD', 'SAMP']);
   const tag = /<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>?/i;
-  const escaped = /&lt;\/?[a-z]+/i;
+  const escaped = /&lt;\/?[a-z][a-z0-9]*(?:\s[^&]*?)?&gt;/i;
   const fence = /```/;
   const bold = /\*\*[^*]+\*\*/;
   const prose = Array.from(document.querySelectorAll('article, main, [role="log"], [role="article"], .message, .chat, .comment, p, li, blockquote, pre, code'));

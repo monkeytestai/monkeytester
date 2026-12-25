@@ -137,6 +137,11 @@ export async function establishFormAuth(input: {
       await blockUnroutableEgress(context);
       await installLoginFence(context, policy, fence, pin);
       const page = await context.newPage();
+      let loginHttpStatus: number | undefined;
+      page.on('response', response => {
+        const method = response.request().method().toUpperCase();
+        if (method === 'POST' || method === 'PUT' || method === 'PATCH') loginHttpStatus = response.status();
+      });
       const timeout = input.timeoutMs ?? 20_000;
       const located: { loginPathSource: AuthLoginPathSource; loginPath: string } = { loginPathSource, loginPath: '' };
       const failForm = (
@@ -196,7 +201,7 @@ export async function establishFormAuth(input: {
         if (!filled.ok) {
           return failForm('fields_not_found', false, undefined, fence, {
             rejectReason: filled.reason,
-            rejectContext: await rejectContext(page, filled.field),
+            rejectContext: await rejectContext(page, filled.field, undefined, loginHttpStatus),
           });
         }
         filledField = filled.field;
@@ -219,7 +224,7 @@ export async function establishFormAuth(input: {
         const errored = await loginErrorText(page);
         return failForm('credentials_rejected', false, undefined, fence, {
           rejectReason: errored ? 'error_text_detected' : 'still_on_login_page',
-          rejectContext: await rejectContext(page, filledField),
+          rejectContext: await rejectContext(page, filledField, undefined, loginHttpStatus),
         });
       }
       const state = await snapshot(context);
@@ -234,7 +239,7 @@ export async function establishFormAuth(input: {
       if (!material.ok) {
         return failForm('credentials_rejected', false, `Our test couldn't complete the run. ${material.detail} This is not a verified run.`, fence, {
           rejectReason: 'session_not_detected',
-          rejectContext: await rejectContext(page, filledField, signals),
+          rejectContext: await rejectContext(page, filledField, signals, loginHttpStatus),
         });
       }
       if (!proved) {
@@ -243,7 +248,7 @@ export async function establishFormAuth(input: {
           : 'Our test couldn\'t complete the run because the target did not show the configured post-login URL or selector. The session was not kept. This is not a verified run.';
         return failForm('credentials_rejected', false, detail, fence, {
           rejectReason: 'post_login_url_mismatch',
-          rejectContext: await rejectContext(page, filledField, signals),
+          rejectContext: await rejectContext(page, filledField, signals, loginHttpStatus),
         });
       }
       if (storageContainsSecret(state, credentialStorageNeedles({
@@ -481,6 +486,7 @@ function scrubRejectContext(context: AuthRejectContext): AuthRejectContext {
     ...(loginPathSource ? { loginPathSource } : {}),
     ...(loginPath ? { loginPath } : {}),
     ...(context.sessionSignals ? { sessionSignals: [...context.sessionSignals] } : {}),
+    ...(typeof context.httpStatus === 'number' ? { httpStatus: context.httpStatus } : {}),
   };
 }
 
@@ -792,11 +798,17 @@ function safePath(page: Page): string {
   catch { return ''; }
 }
 
-async function rejectContext(page: Page, field?: AuthFieldDescriptor, sessionSignalsFound?: AuthRejectContext['sessionSignals']): Promise<AuthRejectContext> {
+async function rejectContext(
+  page: Page,
+  field?: AuthFieldDescriptor,
+  sessionSignalsFound?: AuthRejectContext['sessionSignals'],
+  httpStatus?: number,
+): Promise<AuthRejectContext> {
   return {
     ...(field ? { field } : {}),
     path: safePath(page),
     ...(sessionSignalsFound ? { sessionSignals: sessionSignalsFound } : {}),
+    ...(httpStatus ? { httpStatus } : {}),
   };
 }
 

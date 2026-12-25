@@ -85,7 +85,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
       expected: 'Reload keeps saved user state, or the page explains why it was cleared.',
       severity: 'major',
       evidence: 'reload-persistence',
-      category: 'state-persistence',
+      category: 'interaction',
     });
   } else if (/\breload\b/.test(actions) && beforeLog.length >= 8 && !afterLog.includes(beforeLog.slice(0, 24)) && !VALIDATION.test(afterText)) {
     findings.push({
@@ -94,7 +94,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
       expected: 'Reload keeps saved chat messages, especially when a Saved indicator was shown.',
       severity: 'major',
       evidence: beforeLog.slice(0, 80),
-      category: 'state-persistence',
+      category: 'interaction',
     });
   }
 
@@ -131,7 +131,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     });
   }
 
-  if (/\b(qa created item)\b/.test(actions) && createdItemMissing(input, afterText)) {
+  if (/\b(qa created item)\b/.test(actions) && !createFillSkipped(input) && createdItemMissing(input, afterText)) {
     findings.push({
       title: 'Created item did not appear',
       observed: 'After creating an item, the new value was not visible and no validation message explained the failure.',
@@ -142,7 +142,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     });
   }
 
-  if (/(?:\bgo back\b|\bback to the previous\b|click\s+"(?:back|previous|prev)")/.test(actions)) {
+  if (/(?:\bgo back\b|\bback to the previous\b|click\s+"(?:back|previous|prev)"|click the visible back button)/.test(actions)) {
     // A fresh tab whose first URL is an in-place wizard naturally lands on
     // about:blank after history.back() when the step never called pushState.
     // That is not an app bug.
@@ -423,6 +423,11 @@ function deadControl(input: StateJudgeInput): boolean {
   if (beforeValues !== afterValues) return false;
   if ((input.after.networkErrors || []).length !== (input.before.networkErrors || []).length) return false;
   return true;
+}
+
+function createFillSkipped(input: StateJudgeInput): boolean {
+  const blob = `${input.actions.join('\n')}\n${(input.deterministicErrors || []).join('\n')}`.toLowerCase();
+  return /\bfill\b/.test(blob) && /\b(skipped|unresolved|could not interpret|locator-unresolved)\b/.test(blob);
 }
 
 function createdItemMissing(input: StateJudgeInput, afterText: string): boolean {

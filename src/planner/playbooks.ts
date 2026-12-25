@@ -60,8 +60,8 @@ export function isPlaybookFlowId(id: string): boolean {
 
 export function playbookFlowCap(depth?: string): number {
   const id = (depth || '').toLowerCase();
-  if (id === 'deep') return 16;
-  if (id === 'standard') return 12;
+  if (id === 'deep') return 32;
+  if (id === 'standard') return 20;
   return 0;
 }
 
@@ -166,20 +166,28 @@ export function buildPlaybookFlows(siteMap: SiteMap, opts: PlaybookOptions = {})
     flows.push(flow);
   };
 
-  for (const page of pages) {
-    add(emptySubmitFlow(page));
-    add(malformedEmailFlow(page));
-    add(reloadPersistFlow(page));
-    add(dateRangeFlow(page));
-    add(quantityFlow(page));
-    add(hintCodeFlow(page));
-    add(quickPromptFlow(page));
-    add(searchClearFlow(page));
-    add(wizardBackFlow(page));
-    add(emptyStateFlow(page));
-    if (signedIn) {
-      add(createItemFlow(page));
-      add(deleteReloadFlow(page));
+  const queues = pages.map(page => [
+    ...optional(quantityFlow(page)),
+    ...optional(hintCodeFlow(page)),
+    ...optional(emptyStateFlow(page)),
+    ...optional(dateRangeFlow(page)),
+    ...optional(wizardBackFlow(page)),
+    ...optional(malformedEmailFlow(page)),
+    ...optional(searchClearFlow(page)),
+    ...quickPromptFlows(page),
+    ...optional(reloadPersistFlow(page)),
+    ...(signedIn ? optional(createItemFlow(page)) : []),
+    ...(signedIn ? optional(deleteReloadFlow(page)) : []),
+    ...optional(emptySubmitFlow(page)),
+  ]);
+  let progressed = true;
+  while (flows.length < cap && progressed) {
+    progressed = false;
+    for (const queue of queues) {
+      const next = queue.shift();
+      if (!next) continue;
+      add(next);
+      progressed = true;
     }
   }
 
@@ -189,6 +197,10 @@ export function buildPlaybookFlows(siteMap: SiteMap, opts: PlaybookOptions = {})
   }
 
   return flows.slice(0, cap);
+}
+
+function optional(flow: TestFlow | undefined): TestFlow[] {
+  return flow ? [flow] : [];
 }
 
 function emptySubmitFlow(page: SiteMapPage): TestFlow | undefined {
@@ -219,10 +231,11 @@ function malformedEmailFlow(page: SiteMapPage): TestFlow | undefined {
   const label = email ? fieldLabel(email) : 'Email';
   if (!label) return undefined;
   const steps: TestStep[] = [];
-  if (hasWizardAdvance(page)) steps.push({ action: 'Advance the wizard until the target fields are visible' });
+  if (hasWizardAdvance(page)) steps.push({ action: 'Advance the wizard until the email field is visible' });
   steps.push(...fillRequiredFields(page, { except: label }));
   steps.push({ action: `Fill the "${label}" field`, value: 'not-an-email' });
   steps.push({ action: `Click "${submit}"` });
+  if (hasWizardAdvance(page)) steps.push({ action: 'Continue through remaining wizard steps' });
   return flow({
     id: `${PLAYBOOK_PREFIX}invalid-email-${slug(page.url)}`,
     name: `Invalid email on ${shortUrl(page.url)}`,
@@ -341,37 +354,50 @@ function hintCodeFlow(page: SiteMapPage): TestFlow | undefined {
   });
 }
 
-function quickPromptFlow(page: SiteMapPage): TestFlow | undefined {
+function quickPromptFlows(page: SiteMapPage): TestFlow[] {
   const chips = extractOnPageHints(`${page.title} ${page.summary}`, controlLabels(page))
     .filter(hint => hint.kind === 'quick-prompt')
     .slice(0, 5);
   const composer = pageInputs(page).find(item => CHATISH.test(fieldBlob(item)) || (item.type || '') === 'textarea');
   const send = controlLabels(page).find(label => CHATISH.test(label) && /\b(send|submit|ask)\b/i.test(label));
-  if (chips.length === 0 && !composer) return undefined;
-  const steps: TestStep[] = chips.map(chip => ({ action: `Click "${chip.value}"` }));
+  const flows: TestFlow[] = chips.map((chip, index) => flow({
+    id: `${PLAYBOOK_PREFIX}quick-prompt-${slug(page.url)}-${index + 1}`,
+    name: `Quick prompt chip on ${shortUrl(page.url)}`,
+    description: 'Click one visible quick-prompt chip and wait for its reply.',
+    kind: 'happy_path',
+    startUrl: page.url,
+    steps: [
+      { action: `Click "${chip.value}"` },
+      { action: 'Wait for the response' },
+    ],
+    expectation: 'The quick-prompt chip produces a visible reply without a stuck spinner.',
+    outcomeCheck: { kind: 'observable_response' },
+    severityIfFails: 'major',
+  }));
   if (composer) {
     const label = fieldLabel(composer);
     if (label) {
-      steps.push({
+      const steps: TestStep[] = [{
         action: `Fill the "${label}" field`,
         value: 'Please explain this in detail with a short example and any caveats.',
-      });
+      }];
       if (send) steps.push({ action: `Click "${send}"` });
       else steps.push({ action: 'Press Enter' });
+      steps.push({ action: 'Wait for the response' });
+      flows.push(flow({
+        id: `${PLAYBOOK_PREFIX}long-prompt-${slug(page.url)}`,
+        name: `Long prompt on ${shortUrl(page.url)}`,
+        description: 'Send one long prompt so a streaming reply is exercised separately from the chips.',
+        kind: 'happy_path',
+        startUrl: page.url,
+        steps,
+        expectation: 'The long prompt produces a streamed reply without a stuck spinner.',
+        outcomeCheck: { kind: 'observable_response' },
+        severityIfFails: 'major',
+      }));
     }
   }
-  if (steps.length === 0) return undefined;
-  return flow({
-    id: `${PLAYBOOK_PREFIX}quick-prompt-${slug(page.url)}`,
-    name: `Quick prompt on ${shortUrl(page.url)}`,
-    description: 'Click visible quick-prompt chips and send one long prompt so code, markdown, and streaming replies are exercised.',
-    kind: 'happy_path',
-    startUrl: page.url,
-    steps,
-    expectation: 'The prompt produces a visible response without a page error or unrendered markup.',
-    outcomeCheck: { kind: 'observable_response' },
-    severityIfFails: 'major',
-  });
+  return flows;
 }
 
 function searchClearFlow(page: SiteMapPage): TestFlow | undefined {
@@ -379,19 +405,15 @@ function searchClearFlow(page: SiteMapPage): TestFlow | undefined {
     || ((page.forms ?? []).some(form => isSearchBox(page.url, form))
       ? pageInputs(page)[0]
       : undefined);
-  const clear = controlLabels(page).find(label => CLEAR.test(label));
   const category = pageInputs(page).find(input => /\b(category|filter|type)\b/i.test(fieldBlob(input)) && input !== search);
   if (!search) return undefined;
   const label = fieldLabel(search);
   if (!label) return undefined;
-  const term = visibleSearchTerm(page);
   const steps: TestStep[] = [
-    { action: `Fill the "${label}" field`, value: term },
-    { action: 'Press Enter' },
+    { action: 'Search a visible list item' },
     { action: `Fill the "${label}" field`, value: '' },
     { action: 'Press Enter' },
   ];
-  if (clear) steps.push({ action: `Click "${clear}"` });
   if (category) {
     const categoryLabel = fieldLabel(category);
     if (categoryLabel) steps.push({ action: `Fill the "${categoryLabel}" field`, value: 'all' });
@@ -412,16 +434,15 @@ function searchClearFlow(page: SiteMapPage): TestFlow | undefined {
 function wizardBackFlow(page: SiteMapPage): TestFlow | undefined {
   const labels = controlLabels(page);
   const next = labels.find(label => NEXT_STEP.test(label) && !BACK_STEP.test(label));
-  const back = labels.find(label => BACK_STEP.test(label));
-  if (!next || !back) return undefined;
-  if (!WIZARD.test(`${page.title} ${page.summary} ${labels.join(' ')}`) && !NEXT_STEP.test(next)) {
-    return undefined;
-  }
-  const steps: TestStep[] = fillRequiredFields(page);
-  steps.push({ action: `Click "${next}"` });
-  steps.push({ action: 'Advance the wizard until the target fields are visible' });
-  steps.push(...fillRequiredFields(page));
-  steps.push({ action: `Click "${back}"` });
+  if (!next) return undefined;
+  const multi = pageInputs(page).length >= 1 || (page.forms ?? []).length > 0 || WIZARD.test(`${page.title} ${page.summary} ${page.url}`);
+  if (!multi) return undefined;
+  const steps: TestStep[] = [
+    { action: 'Advance the wizard until Back and input fields are visible' },
+    ...fillRequiredFields(page),
+    { action: 'Click the visible Back button' },
+    { action: 'Advance the wizard again and check entered values remain' },
+  ];
   return flow({
     id: `${PLAYBOOK_PREFIX}wizard-back-${slug(page.url)}`,
     name: `Multi-step Back on ${shortUrl(page.url)}`,
@@ -573,14 +594,11 @@ function isStatefulPage(page: SiteMapPage): boolean {
   return pageInputs(page).some(input => CHATISH.test(fieldBlob(input)));
 }
 
-function visibleSearchTerm(page: SiteMapPage): string {
-  const words = `${page.title} ${page.summary}`.split(/[^A-Za-z0-9]+/).filter(word => word.length >= 4 && !CHROME_WORD.test(word));
-  return words[0] || 'item';
-}
-
 function createItemFlow(page: SiteMapPage): TestFlow | undefined {
   const labels = controlLabels(page);
-  const create = labels.find(label => CREATE_ITEM.test(label) && !isUnsafeSignedInControl(label) && !/\b(account|password)\b/i.test(label));
+  const create = labels.find(label => CREATE_ITEM.test(label) && !/\b(continue|next)\b/i.test(label) && !isUnsafeSignedInControl(label) && !/\b(account|password)\b/i.test(label));
+  const stepPrimary = labels.some(label => /\b(continue|next)\b/i.test(label));
+  if (stepPrimary && !create) return undefined;
   const nameField = pageInputs(page).find(input => /\b(name|title|item|task|todo)\b/i.test(fieldBlob(input)));
   if (!create && !nameField) return undefined;
   const steps: TestStep[] = [];

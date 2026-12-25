@@ -11,7 +11,9 @@ import {
   extractOnPageHints,
   isHighInteractionPage,
   isPlaybookFlowId,
+  playbookFlowCap,
 } from '../src/planner/playbooks.js';
+import { isTopLevelNavUrl, planCrawlOrder } from '../src/explorer/queue.js';
 import {
   compactStateForPrompt,
   observePage,
@@ -234,7 +236,7 @@ describe('before/after state judge FP discipline', () => {
       after: state({ visibleText: 'Welcome back' }),
       actions: ['Reload the page'],
     });
-    expect(reload.some(item => item.category === 'state-persistence')).toBe(true);
+    expect(reload.some(item => item.category === 'interaction')).toBe(true);
 
     const clear = deterministicStateFindings({
       before: state({ visibleText: 'Results 4 items listed here with titles and prices', counts: ['4 items'] }),
@@ -524,6 +526,7 @@ describe('replay-audit general-purpose follow-ups', () => {
       `);
       const defect = await inspectUiDefects(tab, { pageUrl: 'http://127.0.0.1/chat', happyPath: true });
       expect(defect?.error).toBe('raw-markup');
+      expect(defect?.observation).toMatch(/&lt;\/?div&gt;/);
     } finally {
       await browser.close();
     }
@@ -584,5 +587,94 @@ describe('replay-audit general-purpose follow-ups', () => {
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
+  });
+
+  it('does not plan create-item on a Continue wizard and does not flag a skipped create fill', () => {
+    const wizard = site([
+      page({
+        url: 'http://127.0.0.1/book',
+        title: 'Book',
+        summary: 'Step 1 of 3',
+        controls: [{ kind: 'button', label: 'Continue' }],
+        inputs: [{ type: 'text', label: 'Name', name: 'name' }],
+      }),
+    ]);
+    const flows = buildPlaybookFlows(wizard, { depth: 'deep', signedIn: true });
+    expect(flows.some(flow => flow.id.includes('create-item'))).toBe(false);
+
+    const skipped = deterministicStateFindings({
+      before: state({ visibleText: 'Dashboard' }),
+      after: state({ visibleText: 'Dashboard' }),
+      actions: ['Fill the "Name" field QA created item skipped', 'Click "Save"'],
+    });
+    expect(skipped.some(item => item.title === 'Created item did not appear')).toBe(false);
+  });
+
+  it('round-robins high-signal playbooks across pages and raises the caps', () => {
+    expect(playbookFlowCap('standard')).toBe(20);
+    expect(playbookFlowCap('deep')).toBe(32);
+    const map = site([
+      page({
+        url: 'http://127.0.0.1/book',
+        title: 'Book',
+        summary: 'Step 1 of 3',
+        controls: [{ kind: 'button', label: 'Continue' }, { kind: 'button', label: 'Save' }],
+        inputs: [
+          { type: 'email', label: 'Email', name: 'email' },
+          { type: 'text', label: 'Name', name: 'name' },
+        ],
+        forms: [{ method: 'post', action: '/book', fields: ['email'], submitLabel: 'Continue' }],
+      }),
+      page({
+        url: 'http://127.0.0.1/cart',
+        title: 'Cart',
+        summary: 'Items',
+        controls: [{ kind: 'button', label: '-' }, { kind: 'button', label: 'Remove' }, { kind: 'button', label: 'Checkout' }],
+        inputs: [{ type: 'number', label: 'Quantity', name: 'qty' }, { type: 'text', label: 'Promo code', name: 'promo' }],
+      }),
+      page({
+        url: 'http://127.0.0.1/chat',
+        title: 'Chat',
+        summary: 'Assistant',
+        controls: [
+          { kind: 'button', label: 'Show a code sample?' },
+          { kind: 'button', label: 'Write a long streamed answer?' },
+          { kind: 'button', label: 'Send' },
+        ],
+        inputs: [{ type: 'textarea', label: 'Message', name: 'message' }],
+      }),
+      page({
+        url: 'http://127.0.0.1/search',
+        title: 'Search',
+        summary: 'Catalog',
+        inputs: [{ type: 'search', label: 'Search', name: 'q' }],
+        controls: [{ kind: 'button', label: 'Search' }],
+      }),
+    ]);
+    const flows = buildPlaybookFlows(map, { depth: 'standard' });
+    const urls = flows.map(flow => flow.startUrl);
+    expect(urls).toContain('http://127.0.0.1/cart');
+    expect(urls).toContain('http://127.0.0.1/chat');
+    expect(flows.some(flow => flow.id.includes('wizard-back'))).toBe(true);
+    expect(flows.filter(flow => flow.id.includes('quick-prompt')).length).toBeGreaterThan(1);
+    expect(flows.some(flow => /Advance the wizard until the email field is visible/.test(flow.steps.map(step => step.action).join(' ')))).toBe(true);
+    expect(flows.some(flow => flow.steps.some(step => step.action === 'Search a visible list item'))).toBe(true);
+    expect(flows.some(flow => flow.steps.some(step => /Clear filters/i.test(step.action)))).toBe(false);
+  });
+
+  it('prioritizes a top-level nav link such as /cart before deeper product pages', () => {
+    expect(isTopLevelNavUrl('http://127.0.0.1/cart')).toBe(true);
+    expect(isTopLevelNavUrl('http://127.0.0.1/product/1')).toBe(false);
+    const order = planCrawlOrder({
+      startUrl: 'http://127.0.0.1/',
+      maxPages: 3,
+      edges: {
+        'http://127.0.0.1/': [
+          { url: 'http://127.0.0.1/product/1', text: 'Item' },
+          { url: 'http://127.0.0.1/cart', text: 'Cart' },
+        ],
+      },
+    });
+    expect(order[1]).toBe('http://127.0.0.1/cart');
   });
 });

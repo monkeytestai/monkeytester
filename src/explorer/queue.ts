@@ -322,7 +322,19 @@ export function pickNextCrawlUrl(
     const surface = queue.findIndex(item => item.surface);
     if (surface >= 0) return surface;
   }
+  const topLevel = queue.findIndex(item => isTopLevelNavUrl(item.url));
+  if (topLevel >= 0) return topLevel;
   return 0;
+}
+
+/** A distinct one-segment path such as `/cart`, not a deeper product URL. */
+export function isTopLevelNavUrl(url: string): boolean {
+  try {
+    const parts = new URL(url).pathname.split('/').filter(Boolean);
+    return parts.length === 1;
+  } catch {
+    return false;
+  }
 }
 
 export function enqueueLinks(

@@ -16,6 +16,8 @@ export interface CaseProbeResult {
   uppercaseOk: boolean;
   bug: boolean;
   detail: string;
+  /** Login page used for the probe. Additive. */
+  loginUrl?: string;
 }
 
 export async function probeLoginEmailCase(input: {
@@ -44,13 +46,17 @@ export async function probeLoginEmailCase(input: {
   const bug = lower.ok && !upper.ok;
   const upperReason = upper.ok ? 'ok' : (upper.metadata.rejectReason || upper.metadata.outcome);
   const errorShown = !upper.ok && upper.metadata.rejectReason === 'error_text_detected';
+  const httpStatus = upper.ok ? undefined : upper.metadata.rejectContext?.httpStatus;
+  const httpNote = httpStatus && httpStatus >= 400 ? `, HTTP ${httpStatus}` : '';
+  const loginUrl = input.loginUrl || upper.metadata.loginPath || lower.metadata.loginPath;
   return {
     attempted: true,
     lowercaseOk: lower.ok,
     uppercaseOk: upper.ok,
     bug,
+    ...(loginUrl ? { loginUrl } : {}),
     detail: bug
-      ? `Sign-in succeeded with the provided email and failed when the same email was uppercased (${upperReason}${errorShown ? ', error message shown' : ', no error banner recorded'}).`
+      ? `Sign-in succeeded with the provided email and failed when the same email was uppercased (${upperReason}${errorShown ? ', error message shown' : ', no error banner recorded'}${httpNote}).`
       : 'Uppercased email sign-in matched the original result.',
   };
 }
