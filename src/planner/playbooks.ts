@@ -154,7 +154,10 @@ export function buildPlaybookFlows(siteMap: SiteMap, opts: PlaybookOptions = {})
   const cap = playbookFlowCap(opts.depth);
   if (cap < 1) return [];
   const signedIn = opts.signedIn === true;
-  const pages = siteMap.pages.filter(page => signedIn || (!page.authGated && !looksLikeAuthUrl(page.url)));
+  const pages = siteMap.pages.filter(page => {
+    if (signedIn && (looksLikeAuthUrl(page.url) || pageHasPassword(page))) return false;
+    return signedIn || (!page.authGated && !looksLikeAuthUrl(page.url));
+  });
   const flows: TestFlow[] = [];
   const used = new Set<string>();
 
@@ -172,7 +175,7 @@ export function buildPlaybookFlows(siteMap: SiteMap, opts: PlaybookOptions = {})
     ...optional(emptyStateFlow(page)),
     ...optional(dateRangeFlow(page)),
     ...optional(wizardBackFlow(page)),
-    ...optional(malformedEmailFlow(page)),
+    ...optional(malformedEmailFlow(page, signedIn)),
     ...optional(searchClearFlow(page)),
     ...quickPromptFlows(page),
     ...optional(reloadPersistFlow(page)),
@@ -222,7 +225,8 @@ function emptySubmitFlow(page: SiteMapPage): TestFlow | undefined {
   });
 }
 
-function malformedEmailFlow(page: SiteMapPage): TestFlow | undefined {
+function malformedEmailFlow(page: SiteMapPage, signedIn = false): TestFlow | undefined {
+  if (signedIn && (looksLikeAuthUrl(page.url) || pageHasPassword(page))) return undefined;
   const email = pageInputs(page).find(input => isEmailInput(input));
   const form = firstMutableForm(page);
   const submit = form?.submitLabel || stepSubmitLabel(page);
@@ -355,9 +359,7 @@ function hintCodeFlow(page: SiteMapPage): TestFlow | undefined {
 }
 
 function quickPromptFlows(page: SiteMapPage): TestFlow[] {
-  const chips = extractOnPageHints(`${page.title} ${page.summary}`, controlLabels(page))
-    .filter(hint => hint.kind === 'quick-prompt')
-    .slice(0, 5);
+  const chips = chatChipLabels(page).slice(0, 5);
   const composer = pageInputs(page).find(item => CHATISH.test(fieldBlob(item)) || (item.type || '') === 'textarea');
   const send = controlLabels(page).find(label => CHATISH.test(label) && /\b(send|submit|ask)\b/i.test(label));
   const flows: TestFlow[] = chips.map((chip, index) => flow({
@@ -367,7 +369,7 @@ function quickPromptFlows(page: SiteMapPage): TestFlow[] {
     kind: 'happy_path',
     startUrl: page.url,
     steps: [
-      { action: `Click "${chip.value}"` },
+      { action: `Click "${chip}"` },
       { action: 'Wait for the response' },
     ],
     expectation: 'The quick-prompt chip produces a visible reply without a stuck spinner.',
@@ -438,10 +440,10 @@ function wizardBackFlow(page: SiteMapPage): TestFlow | undefined {
   const multi = pageInputs(page).length >= 1 || (page.forms ?? []).length > 0 || WIZARD.test(`${page.title} ${page.summary} ${page.url}`);
   if (!multi) return undefined;
   const steps: TestStep[] = [
-    { action: 'Advance the wizard until Back and input fields are visible' },
-    ...fillRequiredFields(page),
+    { action: 'Advance the wizard until Back and text inputs are visible' },
+    { action: 'Fill visible wizard inputs on this step' },
     { action: 'Click the visible Back button' },
-    { action: 'Advance the wizard again and check entered values remain' },
+    { action: 'Return to the wizard step and check recorded values' },
   ];
   return flow({
     id: `${PLAYBOOK_PREFIX}wizard-back-${slug(page.url)}`,
@@ -457,7 +459,7 @@ function wizardBackFlow(page: SiteMapPage): TestFlow | undefined {
 }
 
 function reloadPersistFlow(page: SiteMapPage): TestFlow | undefined {
-  if (!isStatefulPage(page)) return undefined;
+  if (!isStatefulPage(page) || isStaticDetailPage(page)) return undefined;
   const labels = controlLabels(page);
   const send = labels.find(label => CHATISH.test(label) && /\b(send|submit|post|save|add)\b/i.test(label));
   const add = labels.find(label => /\b(add to (?:cart|bag|basket|list)|save|create|submit)\b/i.test(label));
@@ -594,9 +596,40 @@ function isStatefulPage(page: SiteMapPage): boolean {
   return pageInputs(page).some(input => CHATISH.test(fieldBlob(input)));
 }
 
+function isStaticDetailPage(page: SiteMapPage): boolean {
+  if (pageInputs(page).some(input => CHATISH.test(fieldBlob(input)))) return false;
+  if (controlLabels(page).some(label => REMOVE.test(label) || /\b(add item|create|new item|save item)\b/i.test(label))) return false;
+  if (pageInputs(page).some(input => /\b(name|title|item|task|todo)\b/i.test(fieldBlob(input))) && controlLabels(page).some(label => /\b(add|create|new|save)\b/i.test(label) && !/\badd to (?:cart|bag|basket)\b/i.test(label))) {
+    return false;
+  }
+  return /\b(product|item|detail|sku)\b/i.test(`${page.url} ${page.title}`) || controlLabels(page).some(label => /\badd to (?:cart|bag|basket)\b/i.test(label));
+}
+
+function isProfileSettingsPage(page: SiteMapPage): boolean {
+  if (/\/(profile|settings|account)(?:\/|$|\?)/i.test(page.url)) return true;
+  return controlLabels(page).some(label => /\b(save profile|update settings|save changes|update profile|save settings)\b/i.test(label));
+}
+
+function chatChipLabels(page: SiteMapPage): string[] {
+  const hinted = extractOnPageHints(`${page.title} ${page.summary}`, controlLabels(page))
+    .filter(hint => hint.kind === 'quick-prompt')
+    .map(hint => hint.value);
+  const chatPage = CHATISH.test(`${page.title} ${page.summary} ${page.url}`)
+    || pageInputs(page).some(input => CHATISH.test(fieldBlob(input)) || (input.type || '') === 'textarea');
+  if (!chatPage) return hinted;
+  const chips = controlLabels(page).filter(label => {
+    if (!label || label.length > 48) return false;
+    if (/^(send|submit|ask|continue|next|back|previous|search|clear|apply|log ?in|sign ?in)$/i.test(label)) return false;
+    if ((page.controls ?? []).some(control => control.kind === 'link' && control.label === label)) return false;
+    return true;
+  });
+  return [...new Set([...hinted, ...chips])];
+}
+
 function createItemFlow(page: SiteMapPage): TestFlow | undefined {
+  if (isProfileSettingsPage(page) || isStaticDetailPage(page)) return undefined;
   const labels = controlLabels(page);
-  const create = labels.find(label => CREATE_ITEM.test(label) && !/\b(continue|next)\b/i.test(label) && !isUnsafeSignedInControl(label) && !/\b(account|password)\b/i.test(label));
+  const create = labels.find(label => CREATE_ITEM.test(label) && !/\b(continue|next)\b/i.test(label) && !isUnsafeSignedInControl(label) && !/\b(account|password|profile|settings|changes)\b/i.test(label));
   const stepPrimary = labels.some(label => /\b(continue|next)\b/i.test(label));
   if (stepPrimary && !create) return undefined;
   const nameField = pageInputs(page).find(input => /\b(name|title|item|task|todo)\b/i.test(fieldBlob(input)));

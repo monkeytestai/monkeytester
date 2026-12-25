@@ -111,8 +111,8 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
 
   if (staleSearchAfterClear(input)) {
     findings.push({
-      title: 'Search results stayed stuck after the query was cleared',
-      observed: 'The search box was empty, but the results still matched the previous query instead of the unfiltered baseline.',
+      title: 'Cleared search returned stale results',
+      observed: 'Cleared search returned stale results matching the previous search query.',
       expected: 'Clearing the search box restores the unfiltered list.',
       severity: 'major',
       evidence: 'stale-search-clear',
@@ -142,7 +142,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     });
   }
 
-  if (/(?:\bgo back\b|\bback to the previous\b|click\s+"(?:back|previous|prev)"|click the visible back button)/.test(actions)) {
+  if (/(?:\bgo back\b|\bback to the previous\b|click\s+"(?:back|previous|prev)"|click the visible back button|return to the wizard step)/.test(actions)) {
     // A fresh tab whose first URL is an in-place wizard naturally lands on
     // about:blank after history.back() when the step never called pushState.
     // That is not an app bug.
@@ -158,13 +158,16 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
         category: 'navigation',
       });
     } else if (wizardStateWiped(input.before, input.after)) {
+      const wiped = wipedWizardLabels(input.before, input.after);
       findings.push({
         title: 'Back wiped previously entered wizard data',
-        observed: 'After going back, previously entered field values were gone.',
+        observed: wiped.length
+          ? `After returning to the same wizard step, these fields were wiped: ${wiped.join(', ')}.`
+          : 'After returning to the same wizard step, previously entered field values were gone.',
         expected: 'Back keeps the prior step and the values already entered.',
         severity: 'major',
-        evidence: 'wizard-back-state',
-        category: 'navigation',
+        evidence: wiped.join(', ') || 'wizard-back-state',
+        category: 'interaction',
       });
     }
   }
@@ -376,10 +379,24 @@ function countFromState(state: CompactPageState): number | undefined {
 }
 
 function wizardStateWiped(before: CompactPageState, after: CompactPageState): boolean {
-  const beforeValues = before.inputs.map(input => (input.value || '').trim()).filter(value => value.length >= 3);
-  if (beforeValues.length === 0) return false;
-  const afterBlob = `${after.visibleText} ${after.inputs.map(input => input.value || '').join(' ')}`;
-  return beforeValues.some(value => !afterBlob.includes(value));
+  return wipedWizardLabels(before, after).length > 0;
+}
+
+function wipedWizardLabels(before: CompactPageState, after: CompactPageState): string[] {
+  const wiped: string[] = [];
+  for (const input of before.inputs) {
+    const value = (input.value || '').trim();
+    if (value.length < 3) continue;
+    const label = (input.label || input.name || '').trim();
+    const match = after.inputs.find(item => (item.label || item.name || '').trim().toLowerCase() === label.toLowerCase());
+    if (match) {
+      if ((match.value || '').trim() !== value) wiped.push(label || value);
+      continue;
+    }
+    const afterBlob = `${after.visibleText} ${after.inputs.map(item => item.value || '').join(' ')}`;
+    if (!afterBlob.includes(value)) wiped.push(label || value);
+  }
+  return wiped;
 }
 
 function staleSearchAfterClear(input: StateJudgeInput): boolean {
@@ -433,7 +450,8 @@ function createFillSkipped(input: StateJudgeInput): boolean {
 function createdItemMissing(input: StateJudgeInput, afterText: string): boolean {
   if (VALIDATION.test(afterText)) return false;
   if ((input.after.consoleErrors || []).some(item => /uncaught|pageerror/i.test(item))) return true;
-  return !/qa created item/i.test(`${afterText}\n${input.after.messageLog || ''}`);
+  const values = input.after.inputs.map(item => item.value || '').join(' ');
+  return !/qa created item/i.test(`${afterText}\n${input.after.messageLog || ''}\n${values}`);
 }
 
 function malformedEmailAccepted(input: StateJudgeInput, afterText: string): boolean {

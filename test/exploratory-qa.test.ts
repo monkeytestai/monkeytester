@@ -465,7 +465,8 @@ describe('replay-audit general-purpose follow-ups', () => {
       }),
       actions: ['Click "Back"'],
     });
-    expect(wipe.some(item => item.category === 'navigation')).toBe(true);
+    expect(wipe.some(item => item.category === 'interaction')).toBe(true);
+    expect(wipe.some(item => /Notes/.test(item.observed))).toBe(true);
   });
 
   it('flags a stale search after the query box is cleared, and ignores a restored Clear filters', () => {
@@ -483,6 +484,7 @@ describe('replay-audit general-purpose follow-ups', () => {
       actions: ['Fill the "Search" field Alpha', 'Press Enter', 'Fill the "Search" field', 'Press Enter'],
     });
     expect(stale.some(item => item.evidence === 'stale-search-clear')).toBe(true);
+    expect(stale.some(item => /stale/i.test(`${item.title} ${item.observed}`) && /cleared search|previous search/i.test(`${item.title} ${item.observed}`))).toBe(true);
 
     const restored = deterministicStateFindings({
       before: state({
@@ -676,5 +678,56 @@ describe('replay-audit general-purpose follow-ups', () => {
       },
     });
     expect(order[1]).toBe('http://127.0.0.1/cart');
+  });
+
+  it('skips signed-in login email probes, profile create-item, and static detail reload', () => {
+    const map = site([
+      page({
+        url: 'http://127.0.0.1/login',
+        title: 'Sign in',
+        inputs: [{ type: 'email', label: 'Email', name: 'email' }, { type: 'password', label: 'Password', name: 'password' }],
+        controls: [{ kind: 'button', label: 'Sign in' }],
+        forms: [{ method: 'post', action: '/login', fields: ['email', 'password'], submitLabel: 'Sign in' }],
+      }),
+      page({
+        url: 'http://127.0.0.1/profile',
+        title: 'Profile',
+        inputs: [{ type: 'text', label: 'Name', name: 'name' }],
+        controls: [{ kind: 'button', label: 'Save profile' }],
+      }),
+      page({
+        url: 'http://127.0.0.1/product/1',
+        title: 'Product detail',
+        controls: [{ kind: 'button', label: 'Add to cart' }],
+      }),
+      page({
+        url: 'http://127.0.0.1/chat',
+        title: 'Chat',
+        summary: 'Assistant',
+        controls: [
+          { kind: 'button', label: 'Code sample' },
+          { kind: 'button', label: 'Summarize this' },
+          { kind: 'button', label: 'Send' },
+        ],
+        inputs: [{ type: 'textarea', label: 'Message', name: 'message' }],
+      }),
+    ]);
+    const flows = buildPlaybookFlows(map, { depth: 'deep', signedIn: true });
+    expect(flows.some(flow => flow.id.includes('invalid-email') && /login/.test(flow.startUrl))).toBe(false);
+    expect(flows.some(flow => flow.id.includes('create-item') && /profile/.test(flow.startUrl))).toBe(false);
+    expect(flows.some(flow => flow.id.includes('reload') && /product/.test(flow.startUrl))).toBe(false);
+    expect(flows.filter(flow => flow.id.includes('quick-prompt')).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('treats a created value still present in an input as persisted', () => {
+    const findings = deterministicStateFindings({
+      before: state({ visibleText: 'Dashboard' }),
+      after: state({
+        visibleText: 'Dashboard',
+        inputs: [{ type: 'text', label: 'Name', value: 'QA created item' }],
+      }),
+      actions: ['Fill the "Name" field QA created item', 'Click "Save"'],
+    });
+    expect(findings.some(item => item.title === 'Created item did not appear')).toBe(false);
   });
 });
