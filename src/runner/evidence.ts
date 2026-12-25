@@ -106,7 +106,9 @@ export function attachStepEvidence(page: Page): StepEvidence {
     const status = res.status();
     const resourceType = res.request().resourceType();
     const documentMiss = status === 404 && resourceType === 'document';
-    if (status < 500 && !documentMiss) return;
+    const actionClientError = status >= 400 && status < 500
+      && (resourceType === 'xhr' || resourceType === 'fetch' || resourceType === 'document');
+    if (status < 500 && !documentMiss && !actionClientError) return;
     const quiet = captureDisabled(page);
     push(state.networkByStep, state.stepIndex, {
       url: quiet ? stripEvidenceUrl(res.url(), secretsFor(page)) : res.url(),
