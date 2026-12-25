@@ -24,12 +24,10 @@ const EMAIL = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
  * Requires a demo/sample/test cue next to an email and a password token.
  */
 export function extractDemoCredentials(text: string): DemoCredentials | undefined {
-  const blob = (text || '').replace(/\s+/g, ' ').trim();
+  const raw = text || '';
+  const blob = raw.replace(/\s+/g, ' ').trim();
   if (!blob) return undefined;
-  if (!/\b(demo|sample|test)\s+(account|login|credentials?|user|sign[- ]?in)\b/i.test(blob)
-    && !/\b(use|try)\s+(the\s+)?demo\b/i.test(blob)) {
-    return undefined;
-  }
+  if (!hasDemoCue(blob)) return undefined;
 
   const paired = blob.match(
     /\b(?:demo|sample|test)(?:\s+(?:account|login|credentials?|user))?\s*[:\-]?\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\s*[\/|,]\s*(\S{4,64})/i,
@@ -37,14 +35,33 @@ export function extractDemoCredentials(text: string): DemoCredentials | undefine
   if (paired) return cleanPair(paired[1], paired[2]);
 
   const labelled = blob.match(
-    /\b(?:email|username|user)\s*[:\-]\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}).{0,40}\b(?:password|pass|pwd)\s*[:\-]\s*(\S{4,64})/i,
+    /\b(?:email|username|user)\s*[:\-]\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}).{0,80}\b(?:password|passwd|pwd)\s*[:\-]\s*(\S{4,64})/i,
   );
   if (labelled) return cleanPair(labelled[1], labelled[2]);
 
+  const twoLine = raw.match(
+    /\b(?:email|username|user)\s*[:\-]\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\s*[\r\n]+\s*(?:password|passwd|pwd)\s*[:\-]\s*(\S{4,64})/i,
+  );
+  if (twoLine) return cleanPair(twoLine[1], twoLine[2]);
+
   const email = blob.match(EMAIL);
-  const password = blob.match(/\b(?:password|pass|pwd)\s*[:\-]\s*(\S{4,64})/i);
+  const password = blob.match(/\b(?:password|passwd|pwd)\s*[:\-]\s*(\S{4,64})/i);
   if (email && password) return cleanPair(email[0], password[1]);
   return undefined;
+}
+
+function hasDemoCue(blob: string): boolean {
+  return /\b(demo|sample|test)\b/i.test(blob)
+    && (
+      /\b(demo|sample|test)\s+(account|login|credentials?|user|sign[- ]?in)\b/i.test(blob)
+      || /\b(use|try)\s+(the\s+)?(demo|sample|test)\b/i.test(blob)
+      || /\b(?:email|username|user)\s*[:\-]/i.test(blob)
+    );
+}
+
+/** Same-origin login paths a generic app commonly uses. Not fixture-specific. */
+export function commonLoginPaths(): string[] {
+  return ['/login', '/signin', '/sign-in', '/account/login', '/auth/login', '/users/sign_in'];
 }
 
 export function isLocalOrTestTarget(url: string): boolean {

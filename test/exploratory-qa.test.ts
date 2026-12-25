@@ -194,7 +194,8 @@ describe('closed-loop exploratory bounds and deny-list', () => {
       }),
     ]);
     const picked = pickExploratoryPages(map, exploratoryBudget('standard'));
-    expect(picked.length).toBeLessThanOrEqual(3);
+    expect(picked.length).toBeLessThanOrEqual(exploratoryBudget('standard').maxPages);
+    expect(picked.map(item => item.url).sort()).toEqual(['http://127.0.0.1/cart', 'http://127.0.0.1/search']);
     expect(picked.every(item => item.url !== 'http://127.0.0.1/about')).toBe(true);
   });
 
@@ -263,6 +264,40 @@ describe('before/after state judge FP discipline', () => {
     expect(validation).toEqual([]);
   });
 
+  it('does not flag about:blank after Back on a fresh tab', () => {
+    const findings = deterministicStateFindings({
+      before: state({ url: 'http://127.0.0.1/booking', visibleText: 'Step 2' }),
+      after: state({ url: 'about:blank', visibleText: '' }),
+      actions: ['Go back to the previous page'],
+    });
+    expect(findings.some(item => item.category === 'navigation')).toBe(false);
+  });
+
+  it('compares the labeled Total after a promo code, not the first unit price', () => {
+    const findings = deterministicStateFindings({
+      before: state({ visibleText: 'Item $40.00 Total $40.00' }),
+      after: state({ visibleText: 'Item $40.00 Total $48.00' }),
+      actions: ['Fill promo SAVE20', 'Click Apply'],
+    });
+    expect(findings.some(item => item.category === 'math')).toBe(true);
+
+    const unitOnly = deterministicStateFindings({
+      before: state({ visibleText: 'Item $40.00 Total $40.00' }),
+      after: state({ visibleText: 'Item $40.00 Total $32.00' }),
+      actions: ['Fill promo SAVE20', 'Click Apply'],
+    });
+    expect(unitOnly.some(item => item.category === 'math')).toBe(false);
+  });
+
+  it('flags a malformed email that silently succeeds', () => {
+    const findings = deterministicStateFindings({
+      before: state({ url: 'http://127.0.0.1/contact', visibleText: 'Contact form' }),
+      after: state({ url: 'http://127.0.0.1/contact', visibleText: 'Thank you, your message was sent.' }),
+      actions: ['Fill the "Email" field with "not-an-email"', 'Click "Send"'],
+    });
+    expect(findings.some(item => item.category === 'validation')).toBe(true);
+  });
+
   it('deduplicates judge findings against deterministic oracle errors', async () => {
     const findings = await judgeStateDelta(undefined, {
       before: state({ visibleText: 'Qty 1' }),
@@ -280,6 +315,9 @@ describe('opt-in demo login and CLI auth without logging secrets', () => {
     expect(found?.email).toBe('qa@example.test');
     expect(found?.password).toBe(SECRET);
     expect(extractDemoCredentials('Sign in with your account')).toBeUndefined();
+    const multiline = extractDemoCredentials(`Demo login\nEmail: qa@example.test\nPassword: ${SECRET}`);
+    expect(multiline?.email).toBe('qa@example.test');
+    expect(multiline?.password).toBe(SECRET);
   });
 
   it('resolves --auth-email / env credentials and never describes the password', () => {

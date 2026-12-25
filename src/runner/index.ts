@@ -492,7 +492,7 @@ async function runPlanScoped(
       flows.push(...explored);
     }
 
-    if (opts.testAuth?.email && opts.testAuth.password && !opts.storageState && !opts.signal?.aborted) {
+    if (opts.testAuth?.email && opts.testAuth.password && !opts.signal?.aborted) {
       const probe = await probeLoginEmailCase({
         targetUrl: plan.startUrl,
         email: opts.testAuth.email,
@@ -920,11 +920,34 @@ async function runFlow(
       continue;
     }
 
+    if (/^wait for the response$/i.test(step.action.trim())) {
+      await page.waitForTimeout(800).catch(() => {});
+      await settleSPA(page);
+      const result: StepResult = {
+        index: stepIndex,
+        action: step.action,
+        status: 'passed',
+        observation: 'Waited briefly for the response.',
+        durationMs: Date.now() - stepStart,
+      };
+      steps.push(result);
+      opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+      continue;
+    }
+
     if (/^go back to the previous page$/i.test(step.action.trim()) || /^reload the page$/i.test(step.action.trim())) {
       const reload = /^reload/i.test(step.action.trim());
       try {
         if (reload) await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.stepTimeoutMs });
-        else await page.goBack({ timeout: opts.stepTimeoutMs });
+        else {
+          const history = await page.evaluate(() => window.history.length).catch(() => 1);
+          if (history <= 1) {
+            const back = page.getByRole('button', { name: /^(back|previous|prev)$/i }).first();
+            if (await back.count().catch(() => 0)) await back.click({ timeout: opts.stepTimeoutMs });
+          } else {
+            await page.goBack({ timeout: opts.stepTimeoutMs });
+          }
+        }
         await settleSPA(page);
         const observation = reload ? 'Reloaded the page.' : 'Went back to the previous page.';
         const screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'passed');
@@ -1248,7 +1271,7 @@ async function runFlow(
   // still attributed to that step before the context closes.
   if (opts.failOn5xx) await flushStepEvents(page);
 
-  if (!flowFailed && !halted && (isPlaybookFlowId(flow.id) || flow.kind === 'happy_path' || flow.kind === 'edge_case')) {
+  if (!flowFailed && !halted && isPlaybookFlowId(flow.id)) {
     try {
       const after = await observePage(page, {
         consoleErrors: steps.flatMap(step => (step.consoleErrors || []).map(item => item.message)),

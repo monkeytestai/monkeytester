@@ -54,8 +54,8 @@ export function isPlaybookFlowId(id: string): boolean {
 
 export function playbookFlowCap(depth?: string): number {
   const id = (depth || '').toLowerCase();
-  if (id === 'deep') return 8;
-  if (id === 'standard') return 6;
+  if (id === 'deep') return 16;
+  if (id === 'standard') return 12;
   return 0;
 }
 
@@ -120,8 +120,10 @@ export function isHighInteractionPage(page: SiteMapPage): boolean {
     return true;
   }
   if (labels.some(label => CARTISH.test(label) || CHATISH.test(label) || REMOVE.test(label))) return true;
+  if (labels.some(label => /\b(create|add|delete|edit|new|dashboard)\b/i.test(label))) return true;
   if (WIZARD.test(`${page.title} ${page.summary} ${page.url}`)) return true;
-  if (controls.filter(control => control.kind === 'button' && !control.disabled).length >= 3) return true;
+  if (/\b(dashboard|account|admin)\b/i.test(`${page.title} ${page.url}`)) return true;
+  if (controls.filter(control => control.kind === 'button' && !control.disabled).length >= 2) return true;
   return false;
 }
 
@@ -159,10 +161,8 @@ export function buildPlaybookFlows(siteMap: SiteMap, opts: PlaybookOptions = {})
 
   for (const page of pages) {
     add(emptySubmitFlow(page));
-    if (!pageLooksLikeContact(page)) {
-      add(malformedEmailFlow(page));
-      add(reloadPersistFlow(page));
-    }
+    add(malformedEmailFlow(page));
+    add(reloadPersistFlow(page));
     add(dateRangeFlow(page));
     add(quantityFlow(page));
     add(hintCodeFlow(page));
@@ -205,16 +205,16 @@ function malformedEmailFlow(page: SiteMapPage): TestFlow | undefined {
   if (!email || !form?.submitLabel) return undefined;
   const label = fieldLabel(email);
   if (!label) return undefined;
+  const steps: TestStep[] = fillRequiredFields(page, { except: label });
+  steps.push({ action: `Fill the "${label}" field`, value: 'not-an-email' });
+  steps.push({ action: `Click "${form.submitLabel}"` });
   return flow({
     id: `${PLAYBOOK_PREFIX}invalid-email-${slug(page.url)}`,
     name: `Invalid email on ${shortUrl(page.url)}`,
-    description: 'Type a malformed email into a crawled field and submit. A silent accept is a bug; a clear validation error is not.',
+    description: 'Fill required crawled fields, type a malformed email, and submit. A silent accept is a bug; a clear validation error is not.',
     kind: 'edge_case',
     startUrl: page.url,
-    steps: [
-      { action: `Fill the "${label}" field`, value: 'not-an-email' },
-      { action: `Click "${form.submitLabel}"` },
-    ],
+    steps,
     expectation: 'The page rejects the malformed email with a validation message.',
     outcomeCheck: { kind: 'validation_visible' },
     severityIfFails: 'major',
@@ -230,19 +230,18 @@ function dateRangeFlow(page: SiteMapPage): TestFlow | undefined {
   const endLabel = fieldLabel(end);
   const submit = firstMutableForm(page)?.submitLabel;
   if (!startLabel || !endLabel) return undefined;
-  const steps: TestStep[] = [
-    { action: `Fill the "${startLabel}" field`, value: '2026-06-10' },
-    { action: `Fill the "${endLabel}" field`, value: '2026-06-01' },
-  ];
+  const steps: TestStep[] = fillRequiredFields(page, { except: `${startLabel} ${endLabel}` });
+  steps.push({ action: `Fill the "${startLabel}" field`, value: '2026-06-10' });
+  steps.push({ action: `Fill the "${endLabel}" field`, value: '2026-06-10' });
   if (submit) steps.push({ action: `Click "${submit}"` });
   return flow({
     id: `${PLAYBOOK_PREFIX}date-range-${slug(page.url)}`,
     name: `Date-range boundary on ${shortUrl(page.url)}`,
-    description: 'Set an end date before the start date on paired crawled date fields.',
+    description: 'Set equal start and end dates on paired crawled date fields and submit.',
     kind: 'edge_case',
     startUrl: page.url,
     steps,
-    expectation: 'The page rejects an end date that is before the start date, or keeps a consistent range.',
+    expectation: 'Equal dates are rejected, or the total stays a positive numeric amount rather than 0 nights, $0, or NaN.',
     outcomeCheck: { kind: 'observable_response' },
     severityIfFails: 'major',
   });
@@ -345,22 +344,25 @@ function searchClearFlow(page: SiteMapPage): TestFlow | undefined {
 }
 
 function wizardBackFlow(page: SiteMapPage): TestFlow | undefined {
-  const next = controlLabels(page).find(label => NEXT_STEP.test(label) && !BACK_STEP.test(label));
-  if (!next) return undefined;
-  if (!WIZARD.test(`${page.title} ${page.summary} ${controlLabels(page).join(' ')}`) && !NEXT_STEP.test(next)) {
+  const labels = controlLabels(page);
+  const next = labels.find(label => NEXT_STEP.test(label) && !BACK_STEP.test(label));
+  const back = labels.find(label => BACK_STEP.test(label));
+  if (!next || !back) return undefined;
+  if (!WIZARD.test(`${page.title} ${page.summary} ${labels.join(' ')}`) && !NEXT_STEP.test(next)) {
     return undefined;
   }
+  const steps: TestStep[] = fillRequiredFields(page);
+  steps.push({ action: `Click "${next}"` });
+  steps.push({ action: `Click "${next}"` });
+  steps.push({ action: `Click "${back}"` });
   return flow({
     id: `${PLAYBOOK_PREFIX}wizard-back-${slug(page.url)}`,
     name: `Multi-step Back on ${shortUrl(page.url)}`,
-    description: 'Advance a crawled multi-step control, then go Back and inspect whether prior state survives.',
+    description: 'Fill crawled wizard fields, advance through visible Continue steps, then click the wizard Back button.',
     kind: 'edge_case',
     startUrl: page.url,
-    steps: [
-      { action: `Click "${next}"` },
-      { action: 'Go back to the previous page' },
-    ],
-    expectation: 'Back returns to the prior step without crashing or wiping required state unexpectedly.',
+    steps,
+    expectation: 'The wizard Back button returns to the prior step without crashing or wiping entered data.',
     outcomeCheck: { kind: 'observable_response' },
     severityIfFails: 'major',
   });
@@ -370,16 +372,19 @@ function reloadPersistFlow(page: SiteMapPage): TestFlow | undefined {
   const labels = controlLabels(page);
   const send = labels.find(label => CHATISH.test(label) && /\b(send|submit|post|save|add)\b/i.test(label));
   const add = labels.find(label => /\b(add to (?:cart|bag|basket|list)|save|create|submit)\b/i.test(label));
+  const chip = extractOnPageHints(`${page.title} ${page.summary}`, labels).find(hint => hint.kind === 'quick-prompt');
   const action = send || add;
-  if (!action) return undefined;
-  if (isUnsafeSignedInControl(action)) return undefined;
-  const input = pageInputs(page).find(item => CHATISH.test(fieldBlob(item)) || (item.type || '') === 'text');
+  if (!action && !chip) return undefined;
+  if (action && isUnsafeSignedInControl(action)) return undefined;
+  const input = pageInputs(page).find(item => CHATISH.test(fieldBlob(item)) || (item.type || '') === 'text' || (item.type || '') === 'textarea');
   const steps: TestStep[] = [];
   if (input) {
     const label = fieldLabel(input);
     if (label) steps.push({ action: `Fill the "${label}" field`, value: 'monkeytester persistence probe' });
   }
-  steps.push({ action: `Click "${action}"` });
+  if (chip) steps.push({ action: `Click "${chip.value}"` });
+  if (action) steps.push({ action: `Click "${action}"` });
+  steps.push({ action: 'Wait for the response' });
   steps.push({ action: 'Reload the page' });
   return flow({
     id: `${PLAYBOOK_PREFIX}reload-${slug(page.url)}`,
@@ -395,25 +400,27 @@ function reloadPersistFlow(page: SiteMapPage): TestFlow | undefined {
 }
 
 function emptyStateFlow(page: SiteMapPage): TestFlow | undefined {
+  if (pageHasPaymentFields(page)) return undefined;
   const labels = controlLabels(page);
   const remove = labels.find(label => REMOVE.test(label) && !isUnsafeSignedInControl(label));
   const primary = labels.find(label =>
-    /\b(checkout|continue|submit|place order|buy|confirm|save)\b/i.test(label)
-    && !isUnsafeSignedInControl(label),
+    /\b(checkout|continue|submit|place order|buy|confirm|save|order)\b/i.test(label)
+    && !/\b(pay now|submit payment|add card)\b/i.test(label),
   );
   if (!remove || !primary) return undefined;
-  if (/\b(checkout|place order|pay|payment|purchase)\b/i.test(primary)) return undefined;
   return flow({
     id: `${PLAYBOOK_PREFIX}empty-state-${slug(page.url)}`,
     name: `Empty-state action on ${shortUrl(page.url)}`,
-    description: 'Remove listed items, then try the primary action that is not a payment or checkout submit.',
+    description: 'Remove listed items, then try the primary action when the page has no payment card fields.',
     kind: 'edge_case',
     startUrl: page.url,
     steps: [
       { action: `Click "${remove}"` },
+      { action: `Click "${remove}"` },
+      { action: `Click "${remove}"` },
       { action: `Click "${primary}"` },
     ],
-    expectation: 'The empty state is handled with a clear message rather than a crash or corrupt total.',
+    expectation: 'The empty state is handled with a clear message rather than a crash, 5xx, or accepted empty order.',
     outcomeCheck: { kind: 'observable_response' },
     severityIfFails: 'major',
   });
@@ -444,11 +451,37 @@ function flow(input: TestFlow): TestFlow {
 function flowIsDenied(flow: TestFlow, signedIn: boolean): boolean {
   if (isUnsafeSignedInPath(flow.startUrl)) return true;
   const blob = [flow.name, flow.description, ...flow.steps.map(step => step.action)].join('\n');
-  if (/\b(log[\s-]*out|sign[\s-]*out|checkout|place order|pay now|change password|delete account)\b/i.test(blob)) {
+  if (/\b(log[\s-]*out|sign[\s-]*out|pay now|change password|delete account)\b/i.test(blob)) {
     return true;
   }
-  if (signedIn && isUnsafeSignedInAction(blob)) return true;
+  if (!flow.id.includes('empty-state') && /\b(checkout|place order)\b/i.test(blob)) return true;
+  if (signedIn && isUnsafeSignedInAction(blob) && !flow.id.includes('empty-state')) return true;
   return false;
+}
+
+function fillRequiredFields(page: SiteMapPage, opts: { except?: string } = {}): TestStep[] {
+  const skip = (opts.except || '').toLowerCase();
+  const steps: TestStep[] = [];
+  for (const input of pageInputs(page)) {
+    const label = fieldLabel(input);
+    if (!label || skip.includes(label.toLowerCase())) continue;
+    if ((input.type || '').toLowerCase() === 'password') continue;
+    if (isEmailInput(input) || isDateInput(input)) continue;
+    if (/\b(promo|coupon|code)\b/i.test(fieldBlob(input))) continue;
+    steps.push({ action: `Fill the "${label}" field`, value: sampleValue(input) });
+  }
+  return steps.slice(0, 4);
+}
+
+function sampleValue(input: SiteMapFormInput): string {
+  const type = (input.type || '').toLowerCase();
+  if (type === 'number' || QTY.test(fieldBlob(input))) return '1';
+  if (type === 'tel') return '5550100';
+  return 'QA sample';
+}
+
+function pageHasPaymentFields(page: SiteMapPage): boolean {
+  return pageInputs(page).some(input => /\b(card|cvv|cvc|expiry|payment)\b/i.test(fieldBlob(input)));
 }
 
 function firstMutableForm(page: SiteMapPage): SiteMapForm | undefined {

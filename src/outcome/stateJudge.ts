@@ -28,9 +28,11 @@ export interface StateJudgeFinding {
   category: string;
 }
 
-const VALIDATION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|must be|please enter|try again|unable to|rejected|denied|malformed)\b/i;
+const VALIDATION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|must be|please enter|try again|unable to|rejected|denied|malformed|valid email|enter a valid)\b/i;
 const EMPTY_LIST = /\b(no results|no items|nothing found|0 results|empty|your cart is empty)\b/i;
+const SUCCESS = /\b(thank you|thanks|success|submitted|confirmed|order placed|booking confirmed|message sent)\b/i;
 const PERSIST_TOKEN = /monkeytester persistence probe/i;
+const ZERO_STAY = /\b(0\s*nights?|\$0(?:\.00)?|total\s*\$?0(?:\.00)?)\b/i;
 
 const JudgeSchema = z.object({
   bugs: z.array(z.object({
@@ -85,10 +87,10 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     });
   }
 
-  if (/\b(clear|reset)\b/.test(actions) && listHadItems(input.before) && EMPTY_LIST.test(afterText) && !EMPTY_LIST.test(beforeText)) {
+  if (/\b(clear|reset)\b/.test(actions) && listHadItems(input.before) && restoredListBroken(input.before, input.after)) {
     findings.push({
       title: 'Clear left the list empty',
-      observed: 'After Clear/Reset, the page showed an empty list even though items were visible before the search or filter.',
+      observed: 'After Clear/Reset, the page showed an empty or broken list even though items were visible before the search or filter.',
       expected: 'Clear restores the previous results.',
       severity: 'major',
       evidence: 'clear-round-trip',
@@ -96,8 +98,13 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     });
   }
 
-  if (/\b(go back|back to the previous)\b/.test(actions)) {
-    if (/chrome-error|about:blank/i.test(input.after.url) || /\b(uncaught|something went wrong|application error)\b/i.test(afterText)) {
+  if (/\b(go back|back to the previous|click "back"|click "previous")\b/.test(actions)) {
+    // A fresh tab whose first URL is an in-place wizard naturally lands on
+    // about:blank after history.back() when the step never called pushState.
+    // That is not an app bug.
+    if (/about:blank/i.test(input.after.url)) {
+      // ignore
+    } else if (/chrome-error/i.test(input.after.url) || /\b(uncaught|something went wrong|application error)\b/i.test(afterText)) {
       findings.push({
         title: 'Back broke the multi-step page',
         observed: `After Back, the page landed on ${input.after.url} with a broken or error state.`,
@@ -106,17 +113,48 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
         evidence: input.after.url,
         category: 'navigation',
       });
+    } else if (wizardStateWiped(input.before, input.after)) {
+      findings.push({
+        title: 'Back wiped previously entered wizard data',
+        observed: 'After going back, previously entered field values were gone.',
+        expected: 'Back keeps the prior step and the values already entered.',
+        severity: 'major',
+        evidence: 'wizard-back-state',
+        category: 'navigation',
+      });
     }
   }
 
-  if (/\bnot-an-email\b/.test(actions) && !VALIDATION.test(afterText) && input.after.url !== input.before.url) {
+  if (/\bnot-an-email\b/.test(actions) && malformedEmailAccepted(input, afterText)) {
     findings.push({
       title: 'Malformed email was accepted',
-      observed: 'A malformed email was submitted and the page navigated on without a validation message.',
+      observed: 'A malformed email was submitted and the form succeeded without a validation message.',
       expected: 'Invalid email format is rejected with a visible validation error.',
       severity: 'major',
       evidence: 'not-an-email',
       category: 'validation',
+    });
+  }
+
+  if (/\b(start date|end date|check-in|check-out|2026-06-10)\b/.test(actions) && equalDateAccepted(input, afterText)) {
+    findings.push({
+      title: 'Equal date range was accepted',
+      observed: 'A start and end date that are the same were accepted, producing a zero-length or broken total.',
+      expected: 'Equal or inverted dates are rejected, or the total stays a positive numeric amount.',
+      severity: 'major',
+      evidence: 'equal-date-range',
+      category: 'validation',
+    });
+  }
+
+  if (/\b(remove|empty-state|place order|checkout|confirm)\b/.test(actions) && emptyOrderAccepted(input, afterText)) {
+    findings.push({
+      title: 'Empty cart or list action succeeded',
+      observed: 'After removing items, the primary action succeeded on an empty state.',
+      expected: 'An empty cart or list is rejected with a clear message, not accepted as success.',
+      severity: 'major',
+      evidence: 'empty-state-success',
+      category: 'empty-state',
     });
   }
 
@@ -150,6 +188,7 @@ export function filterJudgeFindings(
       return false;
     }
     if (/\b(missing feature|should have|would be nice|could add|not implemented)\b/i.test(blob)) return false;
+    if (/about:blank/i.test(`${blob}\n${input.after.url}`)) return false;
     if (/\bexactly \d+ items?\b/i.test(blob) && !/\b(NaN|Infinity|negative|total)\b/i.test(blob)) return false;
     if (!finding.evidence.trim() || !finding.observed.trim()) return false;
     return true;
@@ -229,13 +268,25 @@ function listHadItems(state: CompactPageState): boolean {
 
 function discountWentWrong(before: CompactPageState, after: CompactPageState, actions: string): StateJudgeFinding | undefined {
   if (!/\b(promo|coupon|code|discount)\b/.test(actions)) return undefined;
-  const beforeTotal = firstMoney(before);
-  const afterTotal = firstMoney(after);
+  const afterText = `${after.visibleText}\n${after.alerts.join('\n')}`;
+  if (VALIDATION.test(afterText)) return undefined;
+  const beforeTotal = labeledTotal(before);
+  const afterTotal = labeledTotal(after);
+  if (afterTotal !== undefined && (!Number.isFinite(afterTotal) || afterTotal < 0)) {
+    return {
+      title: 'Discount produced a broken total',
+      observed: `After applying a code, the labeled total was ${afterTotal}.`,
+      expected: 'A discount lowers the total or is rejected with a clear error.',
+      severity: 'critical',
+      evidence: String(afterTotal),
+      category: 'math',
+    };
+  }
   if (beforeTotal === undefined || afterTotal === undefined) return undefined;
   if (afterTotal > beforeTotal + 0.001) {
     return {
       title: 'Discount increased the total',
-      observed: `The visible total went from ${beforeTotal} to ${afterTotal} after applying a code.`,
+      observed: `The labeled total went from ${beforeTotal} to ${afterTotal} after applying a code.`,
       expected: 'A discount lowers the total or is rejected with a clear error.',
       severity: 'critical',
       evidence: `${beforeTotal}->${afterTotal}`,
@@ -245,13 +296,66 @@ function discountWentWrong(before: CompactPageState, after: CompactPageState, ac
   return undefined;
 }
 
-function firstMoney(state: CompactPageState): number | undefined {
+/** Prefer a labeled final Total, then the last money amount in the summary. */
+export function labeledTotal(state: CompactPageState): number | undefined {
   const blob = `${state.totals.join(' ')} ${state.visibleText}`;
-  const match = blob.match(/(?:total|subtotal|amount)[^0-9-]{0,12}(-?\d+(?:[.,]\d{1,2})?)/i)
-    || blob.match(/[$€£]\s*(-?\d+(?:[.,]\d{1,2})?)/);
-  if (!match) return undefined;
-  const value = Number(match[1].replace(',', '.'));
+  const labeled = [...blob.matchAll(/\b(?:grand\s+)?total\b[^0-9$€£-]{0,16}([$€£]?\s*-?\d+(?:[.,]\d{1,2})?|NaN|Infinity)/gi)];
+  if (labeled.length > 0) return parseMoney(labeled[labeled.length - 1][1]);
+  const amounts = [...blob.matchAll(/[$€£]\s*(-?\d+(?:[.,]\d{1,2})?)/g)];
+  if (amounts.length > 0) return parseMoney(amounts[amounts.length - 1][1]);
+  return undefined;
+}
+
+function parseMoney(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  if (/nan/i.test(raw)) return Number.NaN;
+  if (/infinity/i.test(raw)) return Number.POSITIVE_INFINITY;
+  const value = Number(raw.replace(/[$€£,\s]/g, ''));
   return Number.isFinite(value) ? value : undefined;
+}
+
+function restoredListBroken(before: CompactPageState, after: CompactPageState): boolean {
+  const afterText = `${after.visibleText}\n${after.alerts.join('\n')}`;
+  if (EMPTY_LIST.test(afterText) && !EMPTY_LIST.test(before.visibleText)) return true;
+  const beforeCount = before.itemCount ?? countFromState(before);
+  const afterCount = after.itemCount ?? countFromState(after);
+  if (beforeCount !== undefined && afterCount !== undefined && beforeCount > 0 && afterCount === 0) return true;
+  return false;
+}
+
+function countFromState(state: CompactPageState): number | undefined {
+  for (const item of state.counts) {
+    const match = item.match(/(-?\d+)/);
+    if (match) return Number(match[1]);
+  }
+  return undefined;
+}
+
+function wizardStateWiped(before: CompactPageState, after: CompactPageState): boolean {
+  const beforeValues = before.inputs.map(input => (input.value || '').trim()).filter(Boolean);
+  if (beforeValues.length === 0) return false;
+  const afterBlob = `${after.visibleText} ${after.inputs.map(input => input.value || '').join(' ')}`;
+  return beforeValues.every(value => value.length >= 3 && !afterBlob.includes(value));
+}
+
+function malformedEmailAccepted(input: StateJudgeInput, afterText: string): boolean {
+  if (VALIDATION.test(afterText)) return false;
+  if (SUCCESS.test(afterText)) return true;
+  return false;
+}
+
+function equalDateAccepted(input: StateJudgeInput, afterText: string): boolean {
+  if (VALIDATION.test(afterText)) return false;
+  if (/\bNaN\b/.test(afterText) || ZERO_STAY.test(afterText)) return true;
+  if ((input.after.networkErrors || []).some(item => /\b5\d\d\b/.test(item))) return true;
+  return SUCCESS.test(afterText);
+}
+
+function emptyOrderAccepted(input: StateJudgeInput, afterText: string): boolean {
+  if (!EMPTY_LIST.test(`${input.before.visibleText} ${afterText}`) && (input.before.itemCount ?? 1) > 0) return false;
+  if (VALIDATION.test(afterText) || EMPTY_LIST.test(afterText)) return false;
+  if ((input.after.networkErrors || []).some(item => /\b5\d\d\b/.test(item))) return true;
+  return SUCCESS.test(afterText);
 }
 
 function summarise(state: CompactPageState): Record<string, unknown> {

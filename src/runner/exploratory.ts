@@ -72,8 +72,8 @@ export function exploratoryEnabled(depth?: string, explicit?: boolean): boolean 
 
 export function exploratoryBudget(depth?: string): ExploratoryBudget {
   const id = (depth || '').toLowerCase();
-  if (id === 'deep') return { maxPages: 5, turnsPerPage: 6, budgetMs: 90_000 };
-  if (id === 'standard') return { maxPages: 3, turnsPerPage: 4, budgetMs: 45_000 };
+  if (id === 'deep') return { maxPages: 16, turnsPerPage: 6, budgetMs: 120_000 };
+  if (id === 'standard') return { maxPages: 8, turnsPerPage: 4, budgetMs: 75_000 };
   return { maxPages: 2, turnsPerPage: 3, budgetMs: 25_000 };
 }
 
@@ -150,13 +150,14 @@ export function nextDeterministicAction(state: CompactPageState, used: Set<strin
     used.add('clear');
     return { tool: 'click', target: clear.label, rationale: 'clear filter' };
   }
+  const back = state.controls.find(control => /^(back|previous|prev)$/i.test(control.label.trim()));
+  if (back && unused('wizard-back')) {
+    used.add('wizard-back');
+    return { tool: 'click', target: back.label, rationale: 'wizard back button' };
+  }
   if (unused('reload') && used.size >= 2) {
     used.add('reload');
     return { tool: 'reload', rationale: 'reload persistence' };
-  }
-  if (unused('back') && used.size >= 1) {
-    used.add('back');
-    return { tool: 'back', rationale: 'back probe' };
   }
   return undefined;
 }
@@ -367,6 +368,15 @@ async function executeExploratoryAction(
   timeoutMs: number,
 ): Promise<{ status: 'passed' | 'failed' | 'skipped'; observation: string }> {
   if (action.tool === 'back') {
+    const history = await page.evaluate(() => window.history.length).catch(() => 1);
+    if (history <= 1) {
+      const back = page.getByRole('button', { name: /^(back|previous|prev)$/i }).first();
+      if (await back.count().catch(() => 0)) {
+        await back.click({ timeout: timeoutMs }).catch(() => {});
+        return { status: 'passed', observation: 'Clicked the visible Back button.' };
+      }
+      return { status: 'skipped', observation: 'No prior same-origin history and no visible Back button.' };
+    }
     await page.goBack({ timeout: timeoutMs }).catch(() => {});
     return { status: 'passed', observation: 'Went back to the previous page.' };
   }

@@ -80,7 +80,7 @@ import {
   credentialsComplete,
   resolveCliAuthSecrets,
 } from './auth/demoCredentials.js';
-import { signInWithDemoCredentials, signInWithMemoryCredentials } from './auth/cliSignIn.js';
+import { discoverDemoLogin, signInWithDemoCredentials, signInWithMemoryCredentials } from './auth/cliSignIn.js';
 
 /* ── Tiny ANSI helpers (no chalk dep) ─────────────────────────────────── */
 
@@ -668,10 +668,16 @@ async function prepareAuth(
     };
   }
   if (wantsDemo) {
+    const found = await discoverDemoLogin(url, opts.headless);
+    if (found) {
+      opts.authEmail = found.credentials.email;
+      opts.authPassword = found.credentials.password;
+    }
     const signed = await signInWithDemoCredentials({
       targetUrl: url,
       optedIn: true,
       headless: opts.headless,
+      loginUrl: found?.loginUrl,
     });
     if (signed?.ok) {
       return {

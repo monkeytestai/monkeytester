@@ -529,6 +529,14 @@ export async function blockSensitiveClick(
   if (allowsSensitiveSubmit(kind, policy)) return undefined;
   // A link to the checkout page is not the payment submit.
   if ((kind === 'payment' || kind === 'deletion') && control?.tag === 'a' && !control.inForm) return undefined;
+  // Empty-state probes may click a primary action when the page has no card fields.
+  if (kind === 'payment') {
+    const cardFields = await page.evaluate(() => {
+      const fields = Array.from(document.querySelectorAll('input, textarea, select')) as HTMLInputElement[];
+      return fields.some(el => /\b(card|cvv|cvc|expiry|payment)\b/i.test(`${el.name || ''} ${el.id || ''} ${el.getAttribute('aria-label') || ''} ${el.placeholder || ''}`));
+    }).catch(() => true);
+    if (!cardFields) return undefined;
+  }
   if (kind !== 'payment' && kind !== 'deletion') {
     const filled = await page.evaluate(() => {
       const fields = Array.from(document.querySelectorAll('input, textarea')) as HTMLInputElement[];

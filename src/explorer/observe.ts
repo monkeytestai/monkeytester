@@ -29,6 +29,8 @@ export interface CompactPageState {
   hints: OnPageHint[];
   totals: string[];
   counts: string[];
+  /** Visible list, card, or row count when the page exposes one. */
+  itemCount?: number;
   visibleText: string;
   consoleErrors: string[];
   networkErrors: string[];
@@ -94,6 +96,7 @@ function emptyDom(url: string): Omit<CompactPageState, 'hints' | 'consoleErrors'
     inputs: [],
     totals: [],
     counts: [],
+    itemCount: 0,
     visibleText: '',
   };
 }
@@ -165,6 +168,9 @@ function readCompactDom(): Omit<CompactPageState, 'hints' | 'consoleErrors' | 'n
   const counts = Array.from(visibleText.matchAll(/\b(?:qty|quantity|items?|results?|count|cart)\s*[:\-]?\s*(-?\d+)\b/gi))
     .map(match => match[0].slice(0, 40))
     .slice(0, 8);
+  const itemNodes = Array.from(document.querySelectorAll('li, article, [role="listitem"], [class*="card" i], [class*="item" i], tbody tr'))
+    .filter(shown);
+  const itemCount = itemNodes.length > 0 ? itemNodes.length : undefined;
 
   return {
     url: location.href,
@@ -174,6 +180,7 @@ function readCompactDom(): Omit<CompactPageState, 'hints' | 'consoleErrors' | 'n
     inputs,
     totals,
     counts,
+    itemCount,
     visibleText,
   };
 }

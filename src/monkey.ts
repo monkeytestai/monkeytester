@@ -28,7 +28,7 @@ import { bindAuthProvider, type AuthBindInput } from './auth/bind.js';
 import type { AuthOriginPolicy, AuthPublicMetadata, AuthStorageState } from './auth/contract.js';
 import { authBlockedRun, outcomeFromAuth, publicMetadata } from './auth/report.js';
 import { secretNeedles } from './auth/redact.js';
-import { signInWithDemoCredentials, signInWithMemoryCredentials } from './auth/cliSignIn.js';
+import { signInWithDemoCredentialsDetailed, signInWithMemoryCredentials } from './auth/cliSignIn.js';
 import type { AuthResult } from './auth/establish.js';
 import { attachedSecrets, scrubString } from './auth/secrets.js';
 import type {
@@ -259,9 +259,13 @@ export class Monkey {
       };
       return { siteMap: emptySiteMap(startUrl, gate.metadata.detail), plan: blockedPlan, run: authBlockedRun(startUrl, gate.metadata) };
     }
+    let probeAuth = opts.testAuth;
     if (!opts.auth && (opts.testAuth || opts.useDemoCredentials)) {
       const signed = await bindCliOrDemoAuth(startUrl, opts);
-      if (signed) gate = signed;
+      if (signed) {
+        gate = signed;
+        if (signed.credentials) probeAuth = signed.credentials;
+      }
     }
 
     const siteMap = await explore(startUrl, this.explorerLLM, {
@@ -352,7 +356,7 @@ export class Monkey {
         failOn5xx: opts.run.failOn5xx ?? this.failOn5xx,
         depth: opts.run.depth ?? opts.depth ?? this.depth,
         siteMap: opts.run.siteMap ?? siteMap,
-        ...(opts.testAuth ? { testAuth: opts.testAuth } : {}),
+        ...(probeAuth ? { testAuth: probeAuth } : {}),
         ...gate.browser,
       });
       events.emit({
@@ -714,7 +718,7 @@ async function bindCliOrDemoAuth(
   startUrl: string,
   opts: ExecuteAndPlanAuth,
 ): Promise<
-  | { ok: true; metadata?: AuthPublicMetadata; browser: {
+  | { ok: true; metadata?: AuthPublicMetadata; credentials?: { email: string; password: string }; browser: {
     storageState?: AuthStorageState;
     authOrigin?: AuthOriginPolicy;
     sessionExpiresAt?: string;
@@ -725,7 +729,9 @@ async function bindCliOrDemoAuth(
   | undefined
 > {
   let result: AuthResult | undefined;
+  let credentials: { email: string; password: string } | undefined;
   if (opts.testAuth?.email && opts.testAuth.password) {
+    credentials = { email: opts.testAuth.email, password: opts.testAuth.password };
     result = await signInWithMemoryCredentials({
       targetUrl: startUrl,
       email: opts.testAuth.email,
@@ -733,16 +739,19 @@ async function bindCliOrDemoAuth(
       headless: opts.explore?.headless !== false,
     });
   } else if (opts.useDemoCredentials) {
-    result = await signInWithDemoCredentials({
+    const signed = await signInWithDemoCredentialsDetailed({
       targetUrl: startUrl,
       optedIn: true,
       headless: opts.explore?.headless !== false,
     });
+    result = signed?.result;
+    credentials = signed?.credentials;
   }
   if (!result?.ok) return undefined;
   return {
     ok: true,
     metadata: result.metadata,
+    ...(credentials ? { credentials } : {}),
     browser: {
       storageState: result.storageState,
       authOrigin: result.authOrigin,
