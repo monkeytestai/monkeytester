@@ -7,7 +7,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { chromium } from 'playwright';
-import { isPaginationLink, sampleSameSiteLinks, sameSiteLinks } from '../src/checks/http.js';
+import { isPaginationLink, linksToProbe, sampleSameSiteLinks, sameSiteLinks } from '../src/checks/http.js';
 import {
   evaluateOutcomeCheck,
   groundOutcomeCheck,
@@ -25,8 +25,10 @@ import {
 } from '../src/runner/actions.js';
 import {
   applyUiDefects,
+  feedbackHandledClientError,
   inspectUiDefects,
   isUnhandledActionClientError,
+  snapshotFeedback,
   snapshotLoading,
 } from '../src/runner/uiDefects.js';
 
@@ -231,6 +233,127 @@ describe('state-aware post-action defect oracles', () => {
       await server.close();
     }
   });
+
+  it('treats a 400 with "not valid" status text as handled, and still flags a silent 400', async () => {
+    const server = await listen((req, res) => {
+      if (req.url === '/api/cart/coupon') {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end('{"ok":false}');
+        return;
+      }
+      const silent = req.url?.includes('silent');
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html>
+        <form>
+          <input name="coupon" value="" />
+          <button id="go" type="button">Apply</button>
+          <p id="coupon-status"></p>
+        </form>
+        <script>
+          document.getElementById('go').onclick = async () => {
+            await fetch('/api/cart/coupon', { method: 'POST' });
+            if (!${silent ? 'true' : 'false'}) {
+              document.getElementById('coupon-status').textContent = 'That coupon code is not valid.';
+            }
+          };
+        </script>`);
+    });
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`${server.origin}/`);
+      const before = await snapshotFeedback(page);
+      const pending = page.waitForResponse(res => res.url().includes('/api/cart/coupon'));
+      await page.click('#go');
+      await pending;
+      await page.waitForFunction(() => (document.getElementById('coupon-status')?.textContent || '').includes('not valid'));
+      const handled = await inspectUiDefects(page, {
+        pageUrl: page.url(),
+        happyPath: true,
+        beforeFeedback: before,
+        network: [{ url: `${server.origin}/api/cart/coupon`, method: 'POST', status: 400, resourceType: 'fetch' }],
+      });
+      expect(handled).toBeUndefined();
+      expect(feedbackHandledClientError(before, await snapshotFeedback(page))).toBe(true);
+
+      await page.goto(`${server.origin}/silent`);
+      const silentBefore = await snapshotFeedback(page);
+      const silentWait = page.waitForResponse(res => res.url().includes('/api/cart/coupon'));
+      await page.click('#go');
+      await silentWait;
+      const silent = await inspectUiDefects(page, {
+        pageUrl: page.url(),
+        happyPath: true,
+        beforeFeedback: silentBefore,
+        network: [{ url: `${server.origin}/api/cart/coupon`, method: 'POST', status: 400, resourceType: 'fetch' }],
+      });
+      expect(silent?.error).toBe('http-400');
+    } finally {
+      await browser.close();
+      await server.close();
+    }
+  });
+
+  it('flags a typing indicator that stays after new content arrives', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <div id="log"><p>Hello</p></div>
+        <button id="go">Ask</button>
+        <script>
+          document.getElementById('go').onclick = () => {
+            const reply = document.createElement('p');
+            reply.textContent = 'Here is a longer answer for the visitor.';
+            document.getElementById('log').appendChild(reply);
+            const typing = document.createElement('div');
+            typing.className = 'typing';
+            typing.setAttribute('aria-live', 'polite');
+            typing.textContent = 'Typing…';
+            typing.style.width = '48px';
+            typing.style.height = '16px';
+            document.body.appendChild(typing);
+          };
+        </script>
+      `);
+      const before = await snapshotLoading(page);
+      await page.click('#go');
+      const outcome = await applyUiDefects(page, { status: 'passed', observation: 'Clicked Ask.' }, {
+        pageUrl: 'https://shop.example/chat',
+        before,
+        happyPath: true,
+        settleMs: 400,
+      });
+      expect(outcome.status).toBe('failed');
+      expect(outcome.error).toBe('stuck-loading');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('does not flag a working page with ordinary copy, prices, and code samples', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <main>
+          <h1>Catalog</h1>
+          <p>Total: $18.00</p>
+          <p>Qty: 2</p>
+          <pre><code>&lt;div&gt;sample&lt;/div&gt;</code></pre>
+          <p role="status">Coupon applied.</p>
+        </main>
+      `);
+      const hit = await inspectUiDefects(page, {
+        pageUrl: 'https://shop.example/cart',
+        happyPath: true,
+        before: await snapshotLoading(page),
+      });
+      expect(hit).toBeUndefined();
+    } finally {
+      await browser.close();
+    }
+  });
 });
 
 describe('pagination links in broken-link sampling', () => {
@@ -239,6 +362,7 @@ describe('pagination links in broken-link sampling', () => {
     expect(isPaginationLink({ href: '/list?page=2', text: '2' }, page)).toBe(true);
     expect(isPaginationLink({ href: '/page/2', text: 'Page 2' }, page)).toBe(true);
     expect(isPaginationLink({ href: '/list?page=2', text: 'Next', rel: 'next' }, page)).toBe(true);
+    expect(isPaginationLink({ href: '/directory/page/2', text: '2' }, 'https://shop.example/directory')).toBe(true);
     expect(isPaginationLink({ href: '/product/1', text: 'Blue mug' }, page)).toBe(false);
   });
 
@@ -258,6 +382,19 @@ describe('pagination links in broken-link sampling', () => {
     ], 'https://shop.example/list', 5);
     expect(rich[0]).toBe('https://shop.example/list?page=2');
     expect(rich).not.toContain('https://other.example/list?page=2');
+  });
+
+  it('still probes /directory/page/2 when the ordinary link budget is exhausted', () => {
+    const anchors = [
+      ...Array.from({ length: 24 }, (_, index) => ({
+        href: `https://shop.example/directory/item/${index}`,
+        text: `Entry ${index}`,
+      })),
+      { href: 'https://shop.example/directory/page/2', text: '2' },
+    ];
+    const probed = linksToProbe(anchors, 'https://shop.example/directory', 0);
+    expect(probed).toContain('https://shop.example/directory/page/2');
+    expect(probed.every(url => url.includes('/page/') || url.endsWith('/directory/page/2'))).toBe(true);
   });
 });
 

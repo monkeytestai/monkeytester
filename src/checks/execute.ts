@@ -37,7 +37,8 @@ import {
   isReportableRequest,
   linkEvidence,
   requestEvidence,
-  sampleSameSiteLinks,
+  linksToProbe,
+  splitSampledLinks,
   sitemapDocumentSeverity,
   type ObservedRequest,
   type SampledAnchor,
@@ -524,27 +525,39 @@ async function probeLinks(
   pageUrl: string,
   budget: LinkBudget,
 ): Promise<{ url: string; status?: number; failureText?: string }[]> {
-  if (budget.remaining <= 0 || captureDisabled(page)) return [];
+  if (captureDisabled(page)) return [];
   const anchors = await page.evaluate(() => {
+    const pager = 'nav, .pagination, .pager, .pages, [class*="paginat" i], [aria-label*="pag" i], [role="navigation"]';
     const fromAnchors = Array.from(document.querySelectorAll('a[href]')).map(anchor => ({
       href: anchor.getAttribute('href') || '',
       text: (anchor.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
       rel: anchor.getAttribute('rel') || '',
       ariaLabel: anchor.getAttribute('aria-label') || '',
+      inPagination: Boolean(anchor.closest(pager) && (
+        /pag/i.test(anchor.closest(pager)?.getAttribute('aria-label') || '')
+        || /pag|pager|pages/i.test(anchor.closest(pager)?.className || '')
+        || /^\d+$/.test((anchor.textContent || '').trim())
+        || /\b(next|prev|previous)\b/i.test((anchor.textContent || '').trim())
+      )),
     }));
     const fromRel = Array.from(document.querySelectorAll('link[rel~="next"], link[rel~="prev"], link[rel~="previous"]')).map(link => ({
       href: link.getAttribute('href') || '',
       text: '',
       rel: link.getAttribute('rel') || '',
       ariaLabel: '',
+      inPagination: true,
     }));
     return [...fromRel, ...fromAnchors];
   }).catch(() => [] as SampledAnchor[]);
-  const links = sampleSameSiteLinks(anchors, pageUrl, budget.remaining);
+  const split = splitSampledLinks(anchors, pageUrl);
+  const links = linksToProbe(anchors, pageUrl, budget.remaining);
+  const pagination = new Set(split.pagination);
   const broken: { url: string; status?: number; failureText?: string }[] = [];
   for (const link of links) {
-    if (budget.remaining <= 0) break;
-    budget.remaining -= 1;
+    if (!pagination.has(link)) {
+      if (budget.remaining <= 0) continue;
+      budget.remaining -= 1;
+    }
     try {
       const signedIn = captureDisabled(page);
       if (signedIn) {

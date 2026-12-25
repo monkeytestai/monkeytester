@@ -6,6 +6,7 @@
  * finished, raw markup painted as prose, NaN / Infinity / negative quantity
  * in visible totals, or a same-origin XHR/fetch 4xx with no user-facing
  * error. Decorative widgets that were already on the page are ignored.
+ * A 4xx that paints rejection text in a status region is handled, not a bug.
  */
 
 import type { Page } from 'playwright';
@@ -17,11 +18,16 @@ import { flushStepEvents } from './evidence.js';
 /** Bounded wait after an action before a still-visible spinner is a defect. */
 export const LOADING_SETTLE_MS = 2_500;
 
-const SKIP_CLIENT_STATUS = new Set([401, 403, 429]);
+const SKIP_CLIENT_STATUS = new Set([401, 429]);
 
 export interface LoadingSnap {
   keys: string[];
   textLen: number;
+}
+
+export interface FeedbackSnap {
+  regions: string;
+  body: string;
 }
 
 export interface UiDefect {
@@ -32,9 +38,12 @@ export interface UiDefect {
 export interface UiDefectContext {
   pageUrl: string;
   before?: LoadingSnap;
+  beforeFeedback?: FeedbackSnap;
   network?: NetworkFailureEvidence[];
   /** Happy-path flows fail on an unhandled same-origin 4xx. Auth-negative flows do not. */
   happyPath?: boolean;
+  /** Edge-case / validation flows expect 400/422 when the page shows feedback. */
+  edgeCase?: boolean;
   settleMs?: number;
 }
 
@@ -42,9 +51,15 @@ export async function snapshotLoading(page: Page): Promise<LoadingSnap> {
   return page.evaluate(readLoadingSnap).catch(() => ({ keys: [], textLen: 0 }));
 }
 
+export async function snapshotFeedback(page: Page): Promise<FeedbackSnap> {
+  return page.evaluate(readFeedbackSnap).catch(() => ({ regions: '', body: '' }));
+}
+
 /**
- * After the action, wait briefly for a spinner that this action started.
+ * After the action, wait for a spinner that this action started.
  * A spinner that was already visible is not attributed to the action.
+ * Text growth does not cancel the wait: a typing indicator that stays
+ * after a reply arrives is still stuck.
  */
 export async function waitForActionLoading(
   page: Page,
@@ -53,11 +68,14 @@ export async function waitForActionLoading(
 ): Promise<LoadingSnap> {
   await page.waitForLoadState('networkidle', { timeout: Math.min(settleMs, 1_200) }).catch(() => {});
   const started = Date.now();
+  const appearGraceMs = Math.min(450, settleMs);
+  let saw = false;
   let now = await snapshotLoading(page);
   while (Date.now() - started < settleMs) {
     const appeared = now.keys.filter(key => !before.keys.includes(key));
-    if (appeared.length === 0) return now;
-    if (now.textLen > before.textLen + 8) return now;
+    if (appeared.length > 0) saw = true;
+    if (saw && appeared.length === 0) return now;
+    if (!saw && Date.now() - started >= appearGraceMs) return now;
     await new Promise(resolve => setTimeout(resolve, 150));
     now = await snapshotLoading(page);
   }
@@ -103,7 +121,6 @@ export async function applyUiDefects(
 function stuckFromSnaps(before: LoadingSnap, after: LoadingSnap): UiDefect | undefined {
   const appeared = after.keys.filter(key => !before.keys.includes(key));
   if (appeared.length === 0) return undefined;
-  if (after.textLen > before.textLen + 8) return undefined;
   return {
     error: 'stuck-loading',
     observation: `A loading indicator stayed visible after the action (${appeared[0]}).`,
@@ -138,8 +155,8 @@ async function unhandledClientErrorDefect(page: Page, ctx: UiDefectContext): Pro
   const pageUrl = ctx.pageUrl || safeUrl(page);
   const hit = (ctx.network || []).find(item => isUnhandledActionClientError(item, pageUrl));
   if (!hit?.status) return undefined;
-  const visibleError = await page.evaluate(readVisibleError).catch(() => false);
-  if (visibleError) return undefined;
+  const after = await snapshotFeedback(page);
+  if (feedbackHandledClientError(ctx.beforeFeedback, after)) return undefined;
   return {
     error: `http-${hit.status}`,
     observation: `${hit.method || 'GET'} ${hit.url} returned HTTP ${hit.status} and the page showed no error.`,
@@ -156,6 +173,26 @@ export function isUnhandledActionClientError(item: NetworkFailureEvidence, pageU
   if (SKIP_CLIENT_STATUS.has(status)) return false;
   if (/favicon\.ico|apple-touch-icon/i.test(item.url)) return false;
   return true;
+}
+
+const REJECTION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|doesn't exist|does not exist|must be|please enter|try again|unable to|could not|couldn't|went wrong|rejected|denied)\b/i;
+
+export function feedbackHandledClientError(before: FeedbackSnap | undefined, after: FeedbackSnap): boolean {
+  const beforeRegions = normalise(before?.regions || '');
+  const afterRegions = normalise(after.regions || '');
+  if (afterRegions && afterRegions !== beforeRegions) return true;
+  const beforeBody = normalise(before?.body || '');
+  const afterBody = normalise(after.body || '');
+  if (afterBody && afterBody !== beforeBody && REJECTION.test(afterBody)) {
+    const added = afterBody.replace(beforeBody, ' ');
+    if (REJECTION.test(added) || REJECTION.test(afterBody)) return true;
+  }
+  if (!before && REJECTION.test(afterBody)) return true;
+  return false;
+}
+
+function normalise(value: string): string {
+  return value.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 function safeUrl(page: Page): string {
@@ -186,6 +223,10 @@ function readLoadingSnap(): LoadingSnap {
     '[role="progressbar"]',
     '[aria-busy="true"]',
     '[aria-live="polite"]',
+    '[aria-label*="loading" i]',
+    '[aria-label*="typing" i]',
+    '[data-loading="true"]',
+    '[data-testid*="typing" i]',
     '.spinner',
     '.loading',
     '.loader',
@@ -197,14 +238,13 @@ function readLoadingSnap(): LoadingSnap {
   for (const el of candidates) {
     if (!shown(el) || seen.has(el)) continue;
     const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-    const cls = `${el.getAttribute('class') || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
+    const cls = `${el.getAttribute('class') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-testid') || ''}`.toLowerCase();
     const role = (el.getAttribute('role') || '').toLowerCase();
-    const busy = el.getAttribute('aria-busy') === 'true';
+    const busy = el.getAttribute('aria-busy') === 'true' || el.getAttribute('data-loading') === 'true';
     const progress = role === 'progressbar';
     const named = /\b(spinner|loader|loading|typing)\b/.test(cls);
-    const spoken = /^(loading|please wait|typing)\b/i.test(text) || /\btyping[.…]*$/i.test(text);
+    const spoken = /^(loading|please wait|typing)\b/i.test(text) || /\btyping[.…]*$/i.test(text) || /^[.…·•]{1,6}$/.test(text);
     if (!busy && !progress && !named && !spoken) continue;
-    // A static decorative icon with no busy/progress/loading wording is ignored.
     if (!busy && !progress && !spoken && named && text.length > 40) continue;
     seen.add(el);
     keys.push(keyFor(el, busy ? 'busy' : progress ? 'progress' : spoken ? 'text' : 'spinner'));
@@ -230,30 +270,35 @@ function readLoadingSnap(): LoadingSnap {
 
 function readRawMarkup(): string {
   const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE', 'PRE', 'TEXTAREA', 'KBD', 'SAMP']);
-  const tag = /<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>/i;
+  const tag = /<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>?/i;
   const fence = /```/;
-  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-  let node = walker.nextNode();
-  while (node) {
-    const parent = node.parentElement;
-    if (!parent) {
+  const prose = Array.from(document.querySelectorAll('article, main, [role="log"], [role="article"], .message, .chat, .comment, p, li, blockquote'));
+  const roots = prose.length > 0 ? prose : [document.body || document.documentElement];
+  for (const root of roots) {
+    if (!root) continue;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const parent = node.parentElement;
+      if (!parent) {
+        node = walker.nextNode();
+        continue;
+      }
+      if (skip.has(parent.tagName) || parent.closest('code, pre, script, style, textarea, kbd, samp')) {
+        node = walker.nextNode();
+        continue;
+      }
+      const style = window.getComputedStyle(parent);
+      if (style.display === 'none' || style.visibility === 'hidden') {
+        node = walker.nextNode();
+        continue;
+      }
+      const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      const tagged = text.match(tag);
+      if (tagged && /[a-z]/i.test(tagged[0])) return tagged[0].slice(0, 40);
+      if (fence.test(text) && text.length < 400) return '```';
       node = walker.nextNode();
-      continue;
     }
-    if (skip.has(parent.tagName) || parent.closest('code, pre, script, style, textarea, kbd, samp')) {
-      node = walker.nextNode();
-      continue;
-    }
-    const style = window.getComputedStyle(parent);
-    if (style.display === 'none' || style.visibility === 'hidden') {
-      node = walker.nextNode();
-      continue;
-    }
-    const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
-    const tagged = text.match(tag);
-    if (tagged) return tagged[0].slice(0, 40);
-    if (fence.test(text) && text.length < 400) return '```';
-    node = walker.nextNode();
   }
   return '';
 }
@@ -276,18 +321,41 @@ function readNumericCorruption(): string {
     if (!/qty|quantity|amount|count/.test(blob) && input.type !== 'number') continue;
     if (/qty|quantity/.test(blob) && /^-/.test(input.value || '')) return `quantity ${input.value}`;
   }
+  const badges = Array.from(document.querySelectorAll('[class*="qty" i], [class*="quantity" i], [data-qty], [aria-label*="quantity" i]'));
+  for (const el of badges) {
+    const value = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (/^-\d+$/.test(value)) return `quantity ${value}`;
+  }
   return '';
 }
 
-function readVisibleError(): boolean {
-  const errorish = /\b(error|invalid|failed|unable to|could not|couldn't|not found|something went wrong|try again|went wrong|required)\b/i;
+function readFeedbackSnap(): FeedbackSnap {
   const shown = (el: Element) => {
+    const html = el as HTMLElement;
+    if (html.hidden) return false;
     const style = getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden') return false;
     return ((el.textContent || '').replace(/\s+/g, ' ').trim()).length > 0;
   };
-  const alerts = Array.from(document.querySelectorAll('[role="alert"], [role="status"], [aria-invalid="true"]')).filter(shown);
-  if (alerts.some(el => errorish.test(el.textContent || '') || el.getAttribute('aria-invalid') === 'true')) return true;
-  const text = (document.body?.innerText || '').slice(0, 4000);
-  return errorish.test(text);
+  const regions = Array.from(document.querySelectorAll([
+    '[role="alert"]',
+    '[role="status"]',
+    '[aria-live]',
+    '[aria-invalid="true"]',
+    '.error',
+    '.status',
+    '[class*="error"]',
+    '[class*="status"]',
+    '[id*="status" i]',
+    '[id*="error" i]',
+    'form .help, form .hint, form output',
+  ].join(', ')))
+    .filter(shown)
+    .map(el => (el.textContent || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' | ');
+  return {
+    regions,
+    body: (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 4000),
+  };
 }

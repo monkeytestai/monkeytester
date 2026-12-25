@@ -59,7 +59,7 @@ import {
 import { captureElementRing, installPageNameHelper, locateActionTarget } from './locate.js';
 import { createFlowTimeout } from './timeout.js';
 import { applyPassedOracles, attachStepEvidence, flushStepEvents } from './evidence.js';
-import { applyUiDefects, snapshotLoading } from './uiDefects.js';
+import { applyUiDefects, inspectUiDefects, snapshotFeedback, snapshotLoading } from './uiDefects.js';
 import { collectOrigins, outcomeWithSameOrigin5xx, promoteRecordedSteps } from './http5xx.js';
 import { serializeTrace, serializeTraceStep } from '../trace/serialize.js';
 import { humanStepLabel } from '../trace/stepLabel.js';
@@ -1011,6 +1011,7 @@ async function runFlow(
       : undefined;
     const locator = await captureLocator(page, resolved);
     const loadingBefore = await snapshotLoading(page);
+    const feedbackBefore = await snapshotFeedback(page);
     const executed = settleActionBrowserError(await executeAction(page, resolved, opts.stepTimeoutMs, {
       strictOracles: opts.strictOracles,
       intent: step.action,
@@ -1029,8 +1030,10 @@ async function runFlow(
       exec = await applyUiDefects(page, exec, {
         pageUrl: safePageUrl(page) || urlBefore,
         before: loadingBefore,
+        beforeFeedback: feedbackBefore,
         network: evidence.networkByStep.get(stepIndex),
         happyPath: !authNeg,
+        edgeCase: flow.kind === 'edge_case',
       });
     }
     if (exec.error === 'sensitive-submit' || exec.error === 'oauth-navigation' || exec.error === 'request_blocked') {
@@ -1107,6 +1110,29 @@ async function runFlow(
   // One more beat so a 5xx that lands while the last screenshot is taken is
   // still attributed to that step before the context closes.
   if (opts.failOn5xx) await flushStepEvents(page);
+
+  if (opts.strictOracles && !flowFailed && !halted) {
+    const last = [...steps].reverse().find(step => step.index > 0 && (step.status === 'passed' || step.status === 'skipped'));
+    if (last) {
+      const found = await inspectUiDefects(page, {
+        pageUrl: safePageUrl(page) || flow.startUrl,
+        happyPath: false,
+      });
+      if (found) {
+        last.status = 'failed';
+        last.observation = `${last.observation} ${found.observation}`.trim();
+        last.error = found.error;
+        flowFailed = true;
+        firstFailureReason = firstFailureReason || found.error;
+        const traced = traceSteps.find(step => step.index === last.index);
+        if (traced) {
+          traced.status = 'failed';
+          traced.observation = last.observation;
+          traced.error = last.error;
+        }
+      }
+    }
+  }
 
   const oracleFlow = authNeg || signupFlow || flow.steps.some(step => step.check || step.signupCheck || step.pageCheck);
   let assertion: FlowAssertion | undefined;

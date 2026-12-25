@@ -51,7 +51,7 @@ import { createFlowTimeout } from './timeout.js';
 import { isPageCheck } from '../checks/plan.js';
 import { replayPageCheck } from '../checks/execute.js';
 import { applyPassedOracles, attachStepEvidence, flushStepEvents, type StepEvidence } from './evidence.js';
-import { applyUiDefects, snapshotLoading } from './uiDefects.js';
+import { applyUiDefects, snapshotFeedback, snapshotLoading } from './uiDefects.js';
 import { collectOrigins, outcomeWithSameOrigin5xx, promoteRecordedSteps } from './http5xx.js';
 import { resolveFlowStatus } from './flowStatus.js';
 import { installPageNameHelper } from './locate.js';
@@ -400,6 +400,7 @@ async function replayFlow(
       if (!beforeLast && recorded.index > 0) beforeLast = await snapPage(page);
       if (recorded.index === lastActionIndex) beforeAction = await snapPage(page);
       const loadingBefore = recorded.tool === 'check' ? undefined : await snapshotLoading(page);
+      const feedbackBefore = recorded.tool === 'check' ? undefined : await snapshotFeedback(page);
       const played = await playStep(page, trace, recorded, opts, stepTimeout, evidence, signal);
       if (played.skip) continue;
       const actionToolName = played.action.tool;
@@ -429,8 +430,10 @@ async function replayFlow(
         played.outcome = await applyUiDefects(page, played.outcome, {
           pageUrl: safeUrl(page) || '',
           before: loadingBefore,
+          beforeFeedback: feedbackBefore,
           network: evidence.networkByStep.get(recorded.index),
           happyPath: !isAuthNegativeFlowId(trace.flowId),
+          edgeCase: trace.kind === 'edge_case',
         });
       }
       const notes = suggestionsForReplay(trace, played.outcome.suggestions);

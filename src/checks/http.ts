@@ -7,8 +7,11 @@
 import type { NetworkFailureEvidence } from '../types.js';
 import { isSameCrawlSite, sameCrawlPage } from '../explorer/queue.js';
 
-/** About 20 link probes per run, shared across pages. */
+/** About 20 ordinary link probes per run, shared across pages. */
 export const BROKEN_LINK_CAP = 20;
+
+/** Pagination probes are reserved per page so a long content list cannot hide Next / Page 2. */
+export const PAGINATION_PROBE_CAP = 8;
 
 const SKIP_STATUS = new Set([401, 403, 429]);
 
@@ -59,17 +62,20 @@ const SKIP_LINK = /^(?:mailto:|tel:|javascript:|#)/i;
 
 const PAGINATION_TEXT = /^(?:next|prev|previous|more|older|newer|load more|›|»|‹|«|\d+|page\s*\d+)$/i;
 const PAGINATION_TEXT_LOOSE = /\b(?:next|prev(?:ious)?|page\s*\d+)\b/i;
-const PAGINATION_HREF = /(?:[?&](?:page|pg|offset|start)=\d+|\/page\/\d+)(?:[/?#]|$)/i;
+const PAGINATION_HREF = /(?:[?&](?:page|pg|offset|start)=\d+|\/page\/\d+|\/pages\/\d+)(?:[/?#]|$)/i;
 
 export interface SampledAnchor {
   href: string;
   text?: string;
   rel?: string;
   ariaLabel?: string;
+  /** True when the anchor sits in a pagination nav / pager container. */
+  inPagination?: boolean;
 }
 
 /** True when the anchor is a same-site pagination control, not a content link. */
 export function isPaginationLink(anchor: SampledAnchor, pageUrl: string): boolean {
+  if (anchor.inPagination) return true;
   const rel = (anchor.rel || '').toLowerCase();
   if (/\b(?:next|prev|previous)\b/.test(rel)) return true;
   const label = `${anchor.text || ''} ${anchor.ariaLabel || ''}`.replace(/\s+/g, ' ').trim();
@@ -89,6 +95,18 @@ export function sameSiteLinks(hrefs: string[], pageUrl: string, remaining: numbe
 }
 
 export function sampleSameSiteLinks(anchors: SampledAnchor[], pageUrl: string, remaining: number): string[] {
+  const split = splitSampledLinks(anchors, pageUrl);
+  return [...split.pagination, ...split.ordinary].slice(0, Math.max(0, remaining));
+}
+
+/**
+ * Pagination is kept even when the ordinary per-run cap is exhausted.
+ * Ordinary links still honour `remaining`.
+ */
+export function splitSampledLinks(
+  anchors: SampledAnchor[],
+  pageUrl: string,
+): { pagination: string[]; ordinary: string[] } {
   const pagination: string[] = [];
   const ordinary: string[] = [];
   const seen = new Set<string>();
@@ -107,7 +125,16 @@ export function sampleSameSiteLinks(anchors: SampledAnchor[], pageUrl: string, r
     if (isPaginationLink({ ...anchor, href: absolute }, pageUrl)) pagination.push(absolute);
     else ordinary.push(absolute);
   }
-  return [...pagination, ...ordinary].slice(0, Math.max(0, remaining));
+  return { pagination, ordinary };
+}
+
+/** Links the broken-link check should fetch on this page. */
+export function linksToProbe(anchors: SampledAnchor[], pageUrl: string, remainingOrdinary: number): string[] {
+  const split = splitSampledLinks(anchors, pageUrl);
+  return [
+    ...split.pagination.slice(0, PAGINATION_PROBE_CAP),
+    ...split.ordinary.slice(0, Math.max(0, remainingOrdinary)),
+  ];
 }
 
 export function linkEvidence(links: BrokenLink[]): NetworkFailureEvidence[] {

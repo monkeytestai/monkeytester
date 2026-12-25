@@ -140,6 +140,7 @@ Hard rules:
   - Do NOT invent hardcoded counters or badge numbers such as "View cart (1)" or "Cart: 1". Prefer observable_response (the count or page state changed) or element_visible for a control the crawl already showed.
   - Do NOT assert a mandatory validation error on an optional or secondary field (coupon, promo code, voucher, gift card, referral) unless the crawl showed that field is required or the flow is an explicit empty-submit of a required field.
   - A click that opens a listed product or detail page is a successful navigation. Do not treat /shop -> /product/... as an unexpected failure, and do not use url_unchanged for that click.
+  - When the budget allows, include realistic edge cases on crawled controls only: click a visible quick-prompt or sample button on a chat or assistant page; use quantity increment or decrement; try a valid and an invalid discount or coupon on a cart; use step-back on a multi-step form. Do not invent a control the crawl did not show. Do not violate the deny-list.
   - Prefer visible labels from the crawl ("Apply now", "Check eligibility") over CSS selectors.
   - Steps must be executable by a Playwright agent with no human, OTP, phone number, or payment card.
   - Do NOT invent an email address (including @example.com). The engine owns sign-up. When an inbox is configured it adds exactly one account-creation flow for a detected sign-up form. When no inbox is configured it adds validation only and does not create an account. Do not add your own completed sign-up. Empty, invalid-email, and password-mismatch checks are allowed.
@@ -204,6 +205,7 @@ ${siteMap.pages.map(p => `
 Per-call constraints:
   - Produce AT MOST ${maxFlows} flows total. When the crawl has enough distinct controls, produce at least ${Math.min(5, maxFlows)}. Do not pad with a page or control that is not listed above.
   - Fill the quota with executable ${opts.signedIn ? 'signed-in' : 'public'} journeys first. A form journey should have a success check and an error or edge check when both fit.
+  - When slots remain, add one realistic edge case on a crawled control: a chat quick-prompt, a quantity decrement, an invalid coupon, or a multi-step Back button. Use only listed controls.
   - Every step must name a control or content that appears in the crawl above. If you cannot, return no flows.
   - ${authConstraint(includeAuth, opts.signedIn === true)}
   - ${opts.signupInbox
