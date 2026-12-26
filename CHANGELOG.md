@@ -7,10 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] — 2026-12-26
+
+Stable 0.7.2. Includes everything from 0.7.2-beta.1 through 0.7.2-beta.12 (see below) plus the changes in PR #48–#53.
+
 ### Added
-- Exploratory-tester personas (`senior-qa`, `ux-skeptic`, `accessibility`, `security-hygiene`) and auto-detected domain packs (`saas-app`, `ecommerce`, `forms-onboarding`, `content-directory`). CLI flags: `--persona`, `--domain`, `--no-suggestions`.
-- Advisory QA suggestions on `RunResult.qaSuggestions` (at most 5, evidence-grounded, non-blocking) plus `RunResult.persona`. Style-note `suggestions` and verified `bugs` are unchanged. Suggestions never affect the exit code.
-- Advisory suggestions collapse the same heuristic across pages, require real quantity-control signals, and record `qaSuggestionSource` when the LLM synthesis pass succeeds or falls back.
+- Closed-loop exploratory QA: `standard` and `deep` runs do a bounded Observe → Act → Inspect pass on discovered interactive pages, with a screenshot saved for each exploratory step (#50).
+- QA mutation playbooks for empty and malformed forms, date ranges, quantity boundaries, promo totals, empty states, wizard Back/Continue, chat and reload persistence, and search/Clear round-trips, plus a before/after state judge that checks labeled totals, silent invalid-email accepts, dead primary controls, wizard-state wipes, and stale search results (#50).
+- Exploratory-tester personas (`senior-qa`, `ux-skeptic`, `accessibility`, `security-hygiene`) and auto-detected domain packs (`saas-app`, `ecommerce`, `forms-onboarding`, `content-directory`). CLI flags: `--persona`, `--domain`, `--no-suggestions` (#51).
+- Non-blocking advisory QA suggestions on `RunResult.qaSuggestions` (at most 5, evidence-grounded, written in plain English) plus `RunResult.persona` and `qaSuggestionSource`. Style-note `suggestions` and verified `bugs` are unchanged. Suggestions never affect the exit code (#51).
+- Optional application charter via `--context <text>` or `--context-file <path>`. The charter guides exploration and is recorded as `applicationContext` in JSON, Markdown, and CLI output. A missing or unreadable context file exits `2` with a clear error (#52).
+- CLI and demo sign-in for local runs: login routes and printed credentials are discovered, and generic post-login proof is accepted when no post-login URL or selector is configured. Passwords are never logged (#50).
+- Verified Benchmarks report in the docs at https://docs.monkeytest.ai/benchmarks, covering the in-sample `bench-app-v0` suite and the unseen 3-app `holdout-v1` suite with model, cost, and `--context` comparisons (#53).
+- Bakeoff harness options `--depths`, `--runs`, `--reset-url`, `--manifest`, `--routing`, `--planner-timeout-ms`, and `--allow-invalid`; invalid trials (planner fallback, planner timeout, API errors) are excluded from rankings (#48).
+
+### Changed
+- Core-engine recall: empty-string fills are preserved, `assert_text` grounding is tighter, pagination links are probed even after the ordinary link budget, and stuck loading indicators and markup/quantity checks are evaluated at the end of a flow. On `bench-app-v0` the engine reached 15/15 seeded bugs at 0% false positives (#49, #50).
+- A same-origin 400/422 that shows a visible validation or rejection message is treated as handled, not as a defect. Silent 4xx on a happy-path action and any 5xx are still defects (#49).
+- `server.json` (MCP Registry metadata) now points at `@monkeytestai/monkeytester@0.7.2`.
+
+### Fixed
+- Advisory suggestions no longer flag the expected 401 from a deliberate wrong-password sign-in when the page showed an in-page error, no longer blame the site for the engine's own inconclusive flows, and no longer report an auth wall just because a public page has ordinary `Log in` / `Sign up` navigation links (#51, #52).
+- Signed-in playbooks stay off login and password pages, and wizard, icon-only, autocomplete, and search checks no longer produce false findings (#50, #51).
 
 ## [0.7.2-beta.12] - 2026-12-24
 

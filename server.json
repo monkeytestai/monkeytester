@@ -3,7 +3,7 @@
   "name": "ai.monkeytest/monkeytester",
   "title": "MonkeyTest AI Exploratory QA",
   "description": "Autonomous exploratory QA agent for web apps — crawl, find bugs, verify fixes via Playwright.",
-  "version": "0.7.2-beta.12",
+  "version": "0.7.2",
   "websiteUrl": "https://docs.monkeytest.ai/guides/mcp",
   "repository": {
     "url": "https://github.com/monkeytestai/monkeytester",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@monkeytestai/monkeytester",
-      "version": "0.7.2-beta.12",
+      "version": "0.7.2",
       "runtimeHint": "npx",
       "runtimeArguments": [
         {
