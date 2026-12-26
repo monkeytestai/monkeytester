@@ -55,6 +55,8 @@ export {
   isEngineInternalMissSuggestion,
   isEngineInternalFlow,
   passedNegativeAuthWithUiError,
+  isGenuineAuthWallPage,
+  observedAuthWallPage,
 } from './suggestions.js';
 export type { SuggestionSynthesis } from './suggestions.js';
 export {

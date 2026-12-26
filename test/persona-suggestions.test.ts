@@ -29,6 +29,8 @@ import {
   unwrapLlmPayload,
   isEngineInternalMissSuggestion,
   isExpectedAuthNoiseSuggestion,
+  isGenuineAuthWallPage,
+  observedAuthWallPage,
 } from '../src/persona/suggestions.js';
 import { attachPersonaAndSuggestions, blockingBugExitCode } from '../src/persona/attach.js';
 import {
@@ -1159,5 +1161,79 @@ describe('advisory suggestion noise filters', () => {
     expect(prompt).toContain('<application_context>');
     expect(prompt).toContain('Checkout is out of scope');
     expect(result.suggestions.some(item => /checkout/i.test(`${item.title} ${item.recommendation}`))).toBe(false);
+  });
+
+  it('does not treat public Log in / Sign up nav as an auth wall', () => {
+    const home = 'https://www.bananabeings.com/';
+    const map = site([
+      page({
+        url: home,
+        title: 'Banana Beings',
+        summary: 'Public apparel storefront with shop and about pages.',
+        authGated: true,
+        controls: [
+          { kind: 'link', label: 'Log in', href: `${home}about` },
+          { kind: 'link', label: 'Sign up', href: `${home}about` },
+          { kind: 'link', label: 'Shop', href: `${home}shop?g=men&c=vest` },
+        ],
+      }),
+      page({
+        url: `${home}about`,
+        title: 'About',
+        summary: 'About the store.',
+        controls: [
+          { kind: 'link', label: 'Log in', href: `${home}about` },
+          { kind: 'link', label: 'Sign up', href: `${home}about` },
+        ],
+      }),
+    ], { siteType: 'ecommerce', authSurfaces: ['Log in (/about)', 'Sign up (/about)', 'Log in (/shop?g=men&c=vest)'] });
+    expect(isGenuineAuthWallPage(map.pages[0])).toBe(false);
+    expect(observedAuthWallPage(map, emptyRun({ startUrl: home }))).toBeUndefined();
+    const items = deterministicSuggestions({ run: emptyRun({ startUrl: home }), siteMap: map });
+    expect(items.some(item => /auth wall was observed/i.test(item.title))).toBe(false);
+    const kept = filterSuggestions([
+      suggestion({
+        title: 'Auth wall was observed; confirm session expiry is explained',
+        pageUrl: home,
+        evidence: 'Crawl marked https://www.bananabeings.com/ as auth-gated and noted surfaces: Log in (/about), Sign up (/about).',
+        category: 'security-hygiene',
+        ruleId: 'auth-session-expiry',
+      }),
+    ], emptyRun({ startUrl: home }), map);
+    expect(kept).toHaveLength(0);
+  });
+
+  it('still emits the session-expiry note for a real sign-in gate', () => {
+    const login = `${ORIGIN}/signin`;
+    const map = site([
+      page({
+        url: login,
+        title: 'Sign in',
+        summary: 'Account sign-in form.',
+        headings: ['Sign in'],
+        authGated: false,
+        inputs: [{ type: 'email', name: 'email' }, { type: 'password', name: 'password' }],
+        forms: [{
+          action: login,
+          method: 'post',
+          fields: ['email', 'password'],
+          inputs: [{ type: 'email', name: 'email' }, { type: 'password', name: 'password' }],
+          submitLabel: 'Sign in',
+        }],
+        controls: [{ kind: 'button', label: 'Sign in' }],
+      }),
+    ], { authSurfaces: ['Sign in (/signin)'] });
+    expect(isGenuineAuthWallPage(map.pages[0])).toBe(true);
+    expect(observedAuthWallPage(map)?.url).toBe(login);
+    const kept = filterSuggestions([
+      suggestion({
+        title: 'Auth wall was observed; confirm session expiry is explained',
+        pageUrl: login,
+        evidence: 'Crawl observed an auth wall at the sign-in page with a password field.',
+        category: 'security-hygiene',
+        ruleId: 'auth-session-expiry',
+      }),
+    ], emptyRun({ startUrl: login }), map);
+    expect(kept.some(item => /auth wall was observed/i.test(item.title))).toBe(true);
   });
 });

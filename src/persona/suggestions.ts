@@ -12,6 +12,8 @@ import type { LLM } from '../llm/index.js';
 import type { BugReport, FlowResult, RunResult, SiteMap, SiteMapFormInput, SiteMapPage, Suggestion } from '../types.js';
 import { detectDomains } from './domains.js';
 import { applicationContextBlock } from '../context.js';
+import { looksLikeAuthUrl } from '../explorer/queue.js';
+import { isPublicAuthScreen } from '../explorer/screens.js';
 import { resolvePersona, resolvePersonaSelection } from './registry.js';
 import type {
   DomainOverride,
@@ -548,21 +550,19 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
     }));
   }
 
-  if (siteMap?.pages.some(page => page.authGated) || (siteMap?.authSurfaces || []).length > 0) {
-    const authPage = siteMap?.pages.find(page => page.authGated) || siteMap?.pages[0];
-    if (authPage) {
-      out.push(makeSuggestion({
-        title: 'Auth wall was observed; confirm session expiry is explained',
-        category: 'security-hygiene',
-        priority: 'medium',
-        domain: domains.includes('saas-app') ? 'saas-app' : domain,
-        pageUrl: authPage.url,
-        evidence: `Crawl marked ${authPage.url} as auth-gated${(siteMap?.authSurfaces || []).length ? ` and noted surfaces: ${(siteMap?.authSurfaces || []).slice(0, 3).join(', ')}` : ''}.`,
-        recommendation: 'When a session expires, send the visitor to sign-in with a clear reason and return them to the original path. Never log credentials.',
-        whyItMatters: 'A silent bounce to login looks like data loss and hides session bugs.',
-        ruleId: 'auth-session-expiry',
-      }));
-    }
+  const authWall = observedAuthWallPage(siteMap, run);
+  if (authWall) {
+    out.push(makeSuggestion({
+      title: 'Auth wall was observed; confirm session expiry is explained',
+      category: 'security-hygiene',
+      priority: 'medium',
+      domain: domains.includes('saas-app') ? 'saas-app' : domain,
+      pageUrl: authWall.url,
+      evidence: `Crawl observed an auth wall at ${authWall.url}${authWall.detail ? `: ${authWall.detail}` : ''}.`,
+      recommendation: 'When a session expires, send the visitor to sign-in with a clear reason and return them to the original path. Never log credentials.',
+      whyItMatters: 'A silent bounce to login looks like data loss and hides session bugs.',
+      ruleId: 'auth-session-expiry',
+    }));
   }
 
   const persona = resolvePersona(input.persona);
@@ -606,6 +606,7 @@ export function filterSuggestions(
     if (run.bugs.some(bug => suggestionRestatesBug(resolved, bug))) continue;
     if (inventsUngroundedTitleClaim(resolved, siteMap)) continue;
     if (isExpectedAuthNoiseSuggestion(resolved, run)) continue;
+    if (isFalseAuthWallSuggestion(resolved, siteMap, run)) continue;
     if (isEngineInternalMissSuggestion(resolved, run, siteMap)) continue;
     if (contradictsCharterScope(resolved, context)) continue;
     const key = `${themeKey(resolved)}|${normaliseUrl(resolved.pageUrl)}`;
@@ -1176,6 +1177,92 @@ export function isExpectedAuthConsole(message: string, flow: FlowResult, run: Ru
   if (!passedNegativeAuthWithUiError(run)) return false;
   if (flow.status === 'passed' && isNegativeAuthFlow(flow) && flowUiSurfacedAuthError(flow)) return true;
   return looksLikeAuthTarget(pageUrl) || looksLikeAuthTarget(flow.startUrl) || /failed to load resource/i.test(message);
+}
+
+const AUTH_NAV_LABEL = /\b(log[\s-]*in|sign[\s-]*in|sign[\s-]*up|register|create(?:\s+an?)?\s+account)\b/i;
+const LOGIN_GATE_COPY = /\b(sign[\s-]*in|log[\s-]*in|login|password|otp|one[- ]time)\b/i;
+const PUBLIC_CONTENT_PATH = /\/(?:about|shop|products?|collections?|cart|blog|docs|help|pricing|catalog)(?:\/|$|\?)/i;
+
+function pagePasswordFields(page: SiteMapPage): boolean {
+  const inputs = [...(page.inputs ?? []), ...(page.forms ?? []).flatMap(form => form.inputs ?? [])];
+  if (inputs.some(input => (input.type || '').toLowerCase() === 'password')) return true;
+  return (page.forms ?? []).some(form => (form.fields ?? []).some(field => /password/i.test(field)));
+}
+
+function pageLabels(page: SiteMapPage): string[] {
+  return [
+    ...(page.controls ?? []).map(control => control.label || ''),
+    ...page.interactive.map(item => item.label || ''),
+    ...(page.forms ?? []).map(form => form.submitLabel || ''),
+  ].map(label => label.trim()).filter(Boolean);
+}
+
+function isLoginSignInGate(page: SiteMapPage): boolean {
+  if (!looksLikeAuthUrl(page.url) && !isPublicAuthScreen(page.url)) return false;
+  if (pagePasswordFields(page)) return true;
+  return LOGIN_GATE_COPY.test(`${page.title} ${page.summary} ${(page.headings ?? []).join(' ')}`);
+}
+
+function looksLikePublicContentPage(page: SiteMapPage): boolean {
+  if (looksLikeAuthUrl(page.url) || isPublicAuthScreen(page.url)) return false;
+  if (pagePasswordFields(page)) return false;
+  let path = page.url;
+  try { path = new URL(page.url).pathname || '/'; } catch { /* keep raw */ }
+  if (path === '/' || path === '') return true;
+  if (PUBLIC_CONTENT_PATH.test(path) || PUBLIC_CONTENT_PATH.test(page.url)) return true;
+  const labels = pageLabels(page);
+  const publicLabels = labels.filter(label => !AUTH_NAV_LABEL.test(label));
+  return publicLabels.length > 0;
+}
+
+/**
+ * A public page with ordinary Log in / Sign up nav is not an auth wall.
+ * A wall is a login/sign-in gate, or a page whose primary content is gated.
+ */
+export function isGenuineAuthWallPage(page: SiteMapPage): boolean {
+  if (isLoginSignInGate(page)) return true;
+  if (!page.authGated) return false;
+  if (looksLikePublicContentPage(page)) return false;
+  return true;
+}
+
+export function observedAuthWallPage(
+  siteMap: SiteMap | undefined,
+  run?: RunResult,
+): { url: string; detail: string } | undefined {
+  const wall = siteMap?.pages.find(isGenuineAuthWallPage);
+  if (wall) {
+    return {
+      url: wall.url,
+      detail: isLoginSignInGate(wall)
+        ? 'the page is a sign-in gate'
+        : 'primary content is gated behind authentication',
+    };
+  }
+  const gated = run?.flows.find(flow =>
+    flow.steps.some(step =>
+      /redirect(?:ed)? to (?:the )?(?:sign[- ]?in|log[- ]?in|login)/i.test(step.observation || '')
+      || (step.networkFailures ?? []).some(failure =>
+        (failure.status === 401 || failure.status === 403)
+        && /document/i.test(failure.resourceType || 'document')
+        && !/\/api\//i.test(failure.url),
+      ),
+    ),
+  );
+  if (gated) {
+    return { url: gated.startUrl, detail: 'the run was redirected to sign-in or the view returned HTTP 401/403' };
+  }
+  return undefined;
+}
+
+export function isFalseAuthWallSuggestion(
+  suggestion: Pick<QaSuggestion, 'title' | 'evidence' | 'recommendation' | 'ruleId'>,
+  siteMap: SiteMap | undefined,
+  run: RunResult,
+): boolean {
+  const blob = `${suggestion.ruleId || ''} ${suggestion.title} ${suggestion.evidence} ${suggestion.recommendation}`;
+  if (!/auth-session-expiry|auth wall was observed|session expiry/i.test(blob)) return false;
+  return !observedAuthWallPage(siteMap, run);
 }
 
 export function isEngineInternalObservation(observation?: string, error?: string): boolean {
