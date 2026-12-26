@@ -19,7 +19,9 @@ import {
   filterSuggestions,
   hasConcreteEvidence,
   hasQuantityControl,
+  isIconOnlyLabel,
   parseLlmSuggestions,
+  redactSecrets,
   rankAndCap,
   suggestionRestatesBug,
   synthesiseSuggestions,
@@ -728,5 +730,168 @@ describe('document title facts and rich telemetry', () => {
     expect(parsed[0].evidence).toBe('No meta description on /product/1');
     expect(parsed[0].evidence).not.toContain('styleNotes');
     expect(parsed[0].evidence).not.toContain('{');
+  });
+});
+
+describe('production accuracy regressions', () => {
+  it('keeps the English word password and redacts only secret values', () => {
+    expect(redactSecrets('Forgot Your Password?')).toBe('Forgot Your Password?');
+    expect(redactSecrets('Password managers skip fields without autocomplete.')).toContain('Password managers');
+    expect(redactSecrets('bad passwords stay visible as prose')).toContain('passwords');
+    expect(redactSecrets('password=hunter2 token=abc Bearer abc.def sk-abcdefgh')).toContain('[redacted]');
+    expect(redactSecrets('password=hunter2')).not.toContain('hunter2');
+    const parsed = parseLlmSuggestions({
+      suggestions: [{
+        title: 'Forgot Your Password link is unclear',
+        category: 'ux-clarity',
+        priority: 'low',
+        pageUrl: `${ORIGIN}/signin`,
+        evidence: 'Sign-in page showed the link text Forgot Your Password.',
+        recommendation: 'Keep the Forgot Your Password label specific.',
+        whyItMatters: 'Password managers and recovery both depend on clear password wording.',
+      }],
+    }, emptyRun({ startUrl: `${ORIGIN}/signin` }), site([page({ url: `${ORIGIN}/signin`, title: 'Sign in', summary: 'Sign in.' })]), 'forms-onboarding');
+    expect(parsed[0]?.evidence).toContain('Forgot Your Password');
+    expect(parsed[0]?.whyItMatters).toContain('Password managers');
+    expect(parsed[0]?.evidence).not.toContain('[redacted]');
+  });
+
+  it('does not treat Continue with Google as a multi-step wizard', () => {
+    const map = site([
+      page({
+        url: `${ORIGIN}/signin`,
+        title: 'Sign in',
+        summary: 'Sign in to continue. Continue with Google. Continue with GitHub.',
+        forms: [{
+          action: `${ORIGIN}/signin`,
+          method: 'post',
+          fields: ['email', 'password'],
+          inputs: [
+            { type: 'email', name: 'email', label: 'Email', autocomplete: 'email' },
+            { type: 'password', name: 'password', label: 'Password', autocomplete: 'password' },
+          ],
+          submitLabel: 'Sign in',
+        }],
+        controls: [
+          { kind: 'button', label: 'Continue with Google' },
+          { kind: 'button', label: 'Continue with GitHub' },
+        ],
+      }),
+    ]);
+    const items = deterministicSuggestions({ run: emptyRun({ startUrl: `${ORIGIN}/signin` }), siteMap: map });
+    expect(items.some(item => /Back control/i.test(item.title))).toBe(false);
+  });
+
+  it('does not treat size tokens such as S as icon-only controls', () => {
+    expect(isIconOnlyLabel('S')).toBe(false);
+    expect(isIconOnlyLabel('XL')).toBe(false);
+    expect(isIconOnlyLabel('2')).toBe(false);
+    expect(isIconOnlyLabel('')).toBe(true);
+    expect(isIconOnlyLabel('×')).toBe(true);
+    const map = site([
+      page({
+        url: `${ORIGIN}/shop`,
+        title: 'Shop',
+        summary: 'Filter by size.',
+        controls: [
+          { kind: 'link', label: 'S', href: `${ORIGIN}/shop?size=s` },
+          { kind: 'link', label: 'M', href: `${ORIGIN}/shop?size=m` },
+          { kind: 'button', label: '' },
+        ],
+      }),
+    ], { siteType: 'ecommerce' });
+    const items = deterministicSuggestions({ run: emptyRun({ startUrl: `${ORIGIN}/shop` }), siteMap: map });
+    const icon = items.filter(item => /Icon-only control/i.test(item.title));
+    expect(icon).toHaveLength(1);
+    expect(icon[0].evidence).toMatch(/\(empty\)/);
+    expect(icon[0].evidence).not.toMatch(/label is "S"/);
+  });
+
+  it('emits missing autocomplete only when identity inputs lack the attribute', () => {
+    const present = site([
+      page({
+        url: `${ORIGIN}/signin`,
+        title: 'Sign in',
+        summary: 'Sign in.',
+        inputs: [
+          { type: 'email', name: 'email', label: 'Email', autocomplete: 'email' },
+          { type: 'password', name: 'password', label: 'Password', autocomplete: 'password' },
+        ],
+        forms: [{
+          action: `${ORIGIN}/signin`,
+          method: 'post',
+          fields: ['email', 'password'],
+          inputs: [
+            { type: 'email', name: 'email', label: 'Email', autocomplete: 'email' },
+            { type: 'password', name: 'password', label: 'Password', autocomplete: 'password' },
+          ],
+          submitLabel: 'Sign in',
+        }],
+      }),
+    ]);
+    const withNote = emptyRun({
+      startUrl: `${ORIGIN}/signin`,
+      suggestions: [{
+        pageUrl: `${ORIGIN}/signin`,
+        title: 'Missing autocomplete',
+        detail: 'autocomplete attribute must be used correctly',
+        kind: 'autocomplete',
+        severity: 'info',
+      }],
+    });
+    expect(deterministicSuggestions({ run: withNote, siteMap: present }).some(item => /missing autocomplete/i.test(item.title))).toBe(false);
+
+    const absent = site([
+      page({
+        url: `${ORIGIN}/signin`,
+        title: 'Sign in',
+        summary: 'Sign in.',
+        inputs: [{ type: 'email', name: 'email', label: 'Email' }],
+        forms: [{
+          action: `${ORIGIN}/signin`,
+          method: 'post',
+          fields: ['email'],
+          inputs: [{ type: 'email', name: 'email', label: 'Email' }],
+          submitLabel: 'Sign in',
+        }],
+      }),
+    ]);
+    expect(deterministicSuggestions({ run: emptyRun({ startUrl: `${ORIGIN}/signin` }), siteMap: absent }).some(item => /missing autocomplete/i.test(item.title))).toBe(true);
+  });
+
+  it('deduplicates repeated search controls in LLM telemetry and forbids absence claims', async () => {
+    const map = site([
+      page({
+        url: `${ORIGIN}/`,
+        title: 'Home',
+        summary: 'Shop home.',
+        inputs: [
+          { type: 'search', name: 'q', label: 'Search', id: 'header-search' },
+          { type: 'search', name: 'q', label: 'Search', id: 'header-search' },
+        ],
+        controls: [
+          { kind: 'button', label: 'Search' },
+          { kind: 'button', label: 'Search' },
+        ],
+      }),
+    ]);
+    const telemetry = buildSuggestionTelemetry(emptyRun(), map, ['ecommerce']);
+    const observed = (telemetry.pages as Array<{ inputs: unknown[]; controls: unknown[] }>)[0];
+    expect(observed.inputs).toHaveLength(1);
+    expect(observed.controls).toHaveLength(1);
+
+    const prompts: string[] = [];
+    const llm: LLM = {
+      providerLabel: 'stub',
+      async generateJSON(opts) {
+        prompts.push(`${opts.system || ''}\n${opts.prompt}`);
+        return { suggestions: [] };
+      },
+    };
+    await synthesiseSuggestionsDetailed({ run: emptyRun(), siteMap: map, llm });
+    const prompt = prompts.join('\n');
+    expect(prompt).toContain('NEVER claim a link, section, or control is missing from the page');
+    expect(prompt).toContain('Only comment on what WAS explicitly observed');
+    expect(prompt.match(/button "Search"/g)?.length ?? 0).toBe(1);
   });
 });

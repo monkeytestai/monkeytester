@@ -26,8 +26,14 @@ import {
   QA_SUGGESTION_PRIORITIES,
 } from './types.js';
 
-const SECRETISH = /password|passwd|secret|token|otp|credential|authorization/i;
-const ICON_ONLY = /^(?:[☰⋮⋯×✕✖+＋\-−–<>‹›«»★☆♥♡⚙🔍🔎🏠📁📂✏️📝✔✓✖]|[a-z])$/i;
+const SECRET_VALUE = /\b(?:password|passwd|pwd|token|secret|otp|api[_-]?key)\s*[:=]\s*\S+/i;
+const BEARER_VALUE = /\bBearer\s+[A-Za-z0-9._\-+=\/]+/i;
+const SK_VALUE = /\bsk-[A-Za-z0-9]{8,}\b/i;
+const ICON_ONLY = /^(?:[☰⋮⋯×✕✖+＋\-−–<>‹›«»★☆♥♡⚙🔍🔎🏠📁📂✏️📝✔✓✖.…]{1,4})$/;
+const SHORT_ALNUM = /^[A-Za-z0-9]{1,3}$/;
+const OAUTH_CONTINUE = /\bcontinue with (?:google|github|apple|microsoft|facebook|sso|email)\b/gi;
+const WIZARD_EVIDENCE = /\b(?:step\s*1\s*of|step\s*[2-9]\b|next step|progress stepper)\b/i;
+const IDENTITY_FIELD = /email|username|user(?:name)?|password/i;
 const DESTRUCTIVE = /\b(delete|remove|destroy|discard|reset|clear all|unsubscribe)\b/i;
 const EMPTY_STATE = /\b(no (?:results|items|records|data|matches)|nothing (?:here|found)|empty|0 items|no products)\b/i;
 const SEARCHY = /\b(search|filter|query)\b/i;
@@ -118,8 +124,42 @@ export function hasConcreteEvidence(suggestion: Pick<QaSuggestion, 'pageUrl' | '
   return true;
 }
 
+export function redactSecrets(text: string): string {
+  return text
+    .replace(new RegExp(SECRET_VALUE.source, 'gi'), match => `${match.split(/[:=]/)[0]}=[redacted]`)
+    .replace(new RegExp(BEARER_VALUE.source, 'gi'), 'Bearer [redacted]')
+    .replace(new RegExp(SK_VALUE.source, 'gi'), '[redacted]');
+}
+
 function redact(text: string): string {
-  return text.replace(SECRETISH, '[redacted]');
+  return redactSecrets(text);
+}
+
+export function isIconOnlyLabel(label: string): boolean {
+  const value = label.trim();
+  if (!value) return true;
+  if (SHORT_ALNUM.test(value)) return false;
+  return ICON_ONLY.test(value) || /^[^A-Za-z0-9]+$/.test(value);
+}
+
+function identityInputs(page: ObservedPage): SiteMapFormInput[] {
+  return page.inputs.filter(input => IDENTITY_FIELD.test(`${input.type || ''} ${input.name || ''} ${input.label || ''}`));
+}
+
+function missingAutocomplete(input: SiteMapFormInput): boolean {
+  return !(input.autocomplete || '').trim();
+}
+
+function dedupeByKey<T>(items: T[], keyOf: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of items) {
+    const key = keyOf(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
 }
 
 /**
@@ -302,16 +342,16 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
           ruleId: 'form-unlabeled-fields',
         }));
       }
-      const emailish = inputs.filter(item => /email|username|user/i.test(`${item.type || ''} ${item.name || ''} ${item.label || ''}`));
-      if (emailish.length > 0 && notes.some(note => note.kind === 'autocomplete' && normaliseUrl(note.pageUrl) === normaliseUrl(page.url))) {
-        const note = notes.find(item => item.kind === 'autocomplete' && normaliseUrl(item.pageUrl) === normaliseUrl(page.url))!;
+      const missingIdentity = identityInputs({ ...page, inputs }).filter(missingAutocomplete);
+      if (missingIdentity.length > 0) {
+        const names = missingIdentity.slice(0, 3).map(inputLabel).join(', ');
         out.push(makeSuggestion({
           title: 'Login or identity fields are missing autocomplete',
           category: 'ux-clarity',
           priority: 'medium',
           domain,
           pageUrl: page.url,
-          evidence: note.detail,
+          evidence: `Crawl of ${page.url} recorded identity inputs without an autocomplete attribute: ${names}.`,
           recommendation: 'Set autocomplete="username" or autocomplete="email" on the identity field the crawl recorded.',
           whyItMatters: 'Password managers and mobile keyboards skip fields without autocomplete, which raises drop-off on sign-in.',
           ruleId: 'missing-autocomplete',
@@ -355,7 +395,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
 
     for (const control of page.controls) {
       const label = (control.label || '').trim();
-      if (!label || ICON_ONLY.test(label) || label.length === 1) {
+      if (isIconOnlyLabel(label)) {
         out.push(makeSuggestion({
           title: 'Icon-only control has no accessible name',
           category: 'accessibility',
@@ -425,14 +465,15 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
       }));
     }
 
-    if (/\b(step\s*\d|wizard|continue|next)\b/i.test(page.text) && domains.includes('forms-onboarding') && !/\b(back|previous)\b/i.test(page.text)) {
+    const wizardText = page.text.replace(OAUTH_CONTINUE, ' ');
+    if (WIZARD_EVIDENCE.test(wizardText) && domains.includes('forms-onboarding') && !/\b(back|previous)\b/i.test(wizardText)) {
       out.push(makeSuggestion({
         title: 'Multi-step form has no observed Back control',
         category: 'state-resilience',
         priority: 'medium',
         domain: 'forms-onboarding',
         pageUrl: page.url,
-        evidence: `Crawl of ${page.url} showed step/continue language and no Back or Previous control in the observed labels.`,
+        evidence: `Crawl of ${page.url} showed multi-step wizard language and no Back or Previous control in the observed labels.`,
         recommendation: 'Expose Back on each step after the first, and keep entered values when the visitor returns.',
         whyItMatters: 'A wizard that cannot go back forces a full restart after a typo.',
         ruleId: 'wizard-missing-back',
@@ -473,7 +514,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
     flow.steps.flatMap(step => (step.consoleErrors ?? []).map(error => ({ url: flow.startUrl, error }))),
   );
   for (const hit of consoleHits.slice(0, 3)) {
-    if (SECRETISH.test(hit.error.message)) continue;
+    if (SECRET_VALUE.test(hit.error.message) || BEARER_VALUE.test(hit.error.message) || SK_VALUE.test(hit.error.message)) continue;
     out.push(makeSuggestion({
       title: 'Page logged a console error during the run',
       category: 'testability',
@@ -793,7 +834,7 @@ export async function synthesiseSuggestionsDetailed(input: SuggestionRunInput): 
     const telemetry = compactTelemetry(input.run, input.siteMap, domains);
     const raw = await withTimeout(input.llm.generateJSON({
       label: 'persona.suggestions',
-      system: `You are ${persona.name}, a senior exploratory QA engineer. Return 3 to 5 distinct, high-value, non-bug advisory suggestions across different categories: ux-clarity, error-handling, state-resilience, accessibility, security-hygiene, conversion-friction. At most one suggestion per theme. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string that appears in that telemetry. evidence must be a concise plain-English sentence a developer can read directly. Never put raw JSON, object literals, or internal field names such as styleNotes, kind, or pageUrl in evidence. Do not restate a verified issue. Do not invent a route, control, missing label, or missing <title>. A URL path segment such as "1" is not a document title. If documentTitle is omitted, do not claim the title is missing or equal to the path. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets.`,
+      system: `You are ${persona.name}, a senior exploratory QA engineer. Return 3 to 5 distinct, high-value, non-bug advisory suggestions across different categories: ux-clarity, error-handling, state-resilience, accessibility, security-hygiene, conversion-friction. At most one suggestion per theme. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string that appears in that telemetry. evidence must be a concise plain-English sentence a developer can read directly. Never put raw JSON, object literals, or internal field names such as styleNotes, kind, or pageUrl in evidence. Do not restate a verified issue. Do not invent a route, control, missing label, or missing <title>. NEVER claim a link, section, or control is missing from the page solely because it is absent from this truncated summary. Only comment on what WAS explicitly observed in the telemetry. A URL path segment such as "1" is not a document title. If documentTitle is omitted, do not claim the title is missing or equal to the path. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets.`,
       prompt: `${telemetry}\n\nReply with JSON only: {"suggestions":[{"title":"...","category":"ux-clarity|error-handling|state-resilience|accessibility|security-hygiene|testability|conversion-friction","priority":"high|medium|low","domain":"${domains[0] || 'general'}","pageUrl":"https://...","evidence":"...","recommendation":"...","whyItMatters":"..."}]}`,
       schema: LooseLlmSchema,
     }), timeoutMs);
@@ -826,7 +867,10 @@ export async function synthesiseSuggestions(input: SuggestionRunInput): Promise<
 export function buildSuggestionTelemetry(run: RunResult, siteMap: SiteMap | undefined, domains: string[]): Record<string, unknown> {
   const pages = (siteMap?.pages ?? []).slice(0, 12).map(page => {
     const documentTitle = capturedDocumentTitle(page.url, page.title, page.documentTitle);
-    const inputs = [...(page.inputs ?? []), ...(page.forms ?? []).flatMap(form => form.inputs ?? [])]
+    const inputs = dedupeByKey(
+      [...(page.inputs ?? []), ...(page.forms ?? []).flatMap(form => form.inputs ?? [])],
+      input => `${input.type || ''}|${input.name || ''}|${input.label || ''}|${input.id || ''}`,
+    )
       .slice(0, 8)
       .map(input => ({
         type: input.type,
@@ -853,11 +897,13 @@ export function buildSuggestionTelemetry(run: RunResult, siteMap: SiteMap | unde
           ...(input.autocomplete ? { autocomplete: input.autocomplete } : {}),
         })),
       })),
-      controls: (page.controls ?? []).slice(0, 10).map(control => ({
-        kind: control.kind,
-        label: control.label,
-        ...(control.disabled ? { disabled: true } : {}),
-      })),
+      controls: dedupeByKey(page.controls ?? [], control => `${control.kind}|${control.label}|${control.href || ''}`)
+        .slice(0, 10)
+        .map(control => ({
+          kind: control.kind,
+          label: control.label,
+          ...(control.disabled ? { disabled: true } : {}),
+        })),
       inputs,
     };
   });
