@@ -8,6 +8,9 @@
  */
 
 import type { AuthPublicMetadata } from './auth/contract.js';
+import type { PersonaSummary, QaSuggestion } from './persona/types.js';
+
+export type { PersonaSummary, QaSuggestion } from './persona/types.js';
 
 /* ── LLM configuration ────────────────────────────────────────────────── */
 
@@ -770,6 +773,18 @@ export interface RunResult {
    * 0.7.0-beta.4.
    */
   suggestions?: Suggestion[];
+  /**
+   * Active exploratory-tester persona and the domain packs detected from
+   * the crawl. Additive. Does not affect bugs, stats, or the verdict.
+   */
+  persona?: PersonaSummary;
+  /**
+   * Advisory QA suggestions from the exploratory-tester persona. At most 5.
+   * Never mixed into `bugs`, never counted in `stats`, and never a reason
+   * for a non-zero exit code. Distinct from style-note `suggestions`.
+   * Additive.
+   */
+  qaSuggestions?: QaSuggestion[];
   /**
    * Model errors and other engine warnings that are not site bugs.
    * Includes explorer summary failures. Additive in 0.7.0-beta.4.

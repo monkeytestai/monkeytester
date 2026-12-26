@@ -70,6 +70,9 @@ npx monkeytest open
 | `--bug <fingerprint>` | | `verify` one bug |
 | `--inbox <module>` | | Your `InboxProvider` module. No hosted inbox. |
 | `--inbox-http <url>` | | Your HTTP inbox. Token: `MONKEYTEST_INBOX_TOKEN`. |
+| `--persona <id>` | `senior-qa` | `senior-qa`, `ux-skeptic`, `accessibility`, `security-hygiene` |
+| `--domain <id>` | `auto` | `auto`, `saas-app`, `ecommerce`, `forms-onboarding`, `content-directory` |
+| `--no-suggestions` | off | Omit advisory QA suggestions. They never fail CI. |
 
 `--depth basic` is 6 pages, 5 LLM flows, up to 5 page checks and 6 auth-negative flows outside that budget, and a 120 second cap. Page checks run before sign-up and model flows. Suggestions (missing autocomplete, viewport, or description, overflow without a viewport, third-party and unattributed page errors) are not bugs and do not change the exit code. See [Your first run](/getting-started/first-run).
 

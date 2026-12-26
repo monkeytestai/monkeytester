@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Exploratory-tester personas (`senior-qa`, `ux-skeptic`, `accessibility`, `security-hygiene`) and auto-detected domain packs (`saas-app`, `ecommerce`, `forms-onboarding`, `content-directory`). CLI flags: `--persona`, `--domain`, `--no-suggestions`.
+- Advisory QA suggestions on `RunResult.qaSuggestions` (at most 5, evidence-grounded, non-blocking) plus `RunResult.persona`. Style-note `suggestions` and verified `bugs` are unchanged. Suggestions never affect the exit code.
+
 ## [0.7.2-beta.12] - 2026-12-24
 
 ### Added
