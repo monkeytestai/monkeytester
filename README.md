@@ -150,7 +150,7 @@ Or use the one-click link: [Install in Cursor](cursor://anysphere.cursor-deeplin
 
 ## Docs
 
-[docs.monkeytest.ai](https://docs.monkeytest.ai): [quick start](https://docs.monkeytest.ai/getting-started/quick-start) · [reading the report](https://docs.monkeytest.ai/getting-started/reading-the-report) · [rerun and diff](https://docs.monkeytest.ai/guides/rerun-and-diff) · [LLM providers](https://docs.monkeytest.ai/guides/llm-providers) · [CI](https://docs.monkeytest.ai/guides/ci) · [API](https://docs.monkeytest.ai/reference/api)
+[docs.monkeytest.ai](https://docs.monkeytest.ai): [quick start](https://docs.monkeytest.ai/getting-started/quick-start) · [benchmarks](https://docs.monkeytest.ai/benchmarks) · [reading the report](https://docs.monkeytest.ai/getting-started/reading-the-report) · [rerun and diff](https://docs.monkeytest.ai/guides/rerun-and-diff) · [LLM providers](https://docs.monkeytest.ai/guides/llm-providers) · [CI](https://docs.monkeytest.ai/guides/ci) · [API](https://docs.monkeytest.ai/reference/api)
 
 ## Contributing
 

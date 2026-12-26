@@ -819,3 +819,93 @@
   color: #FBF7F0;
   border-color: rgba(251, 247, 240, 0.2);
 }
+
+/* ============================================================================
+   Benchmarks report
+   ============================================================================ */
+.benchmarks-page .VPDoc .content-container,
+.benchmarks-page .VPDoc.has-aside .content-container {
+  max-width: 1080px !important;
+  min-width: 0;
+}
+
+.benchmarks-page .vp-doc {
+  overflow-x: clip;
+}
+
+.benchmarks-page .VPDoc .container {
+  max-width: 1180px;
+}
+
+.vp-doc .bench-gallery {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.25rem;
+  margin: 1rem 0 1.5rem;
+}
+
+.vp-doc .bench-shot {
+  margin: 0;
+  background: var(--vp-c-bg-elv);
+  border: 2px solid var(--vp-c-border);
+  border-radius: 16px;
+  box-shadow: var(--pc-shadow-sm);
+  overflow: hidden;
+}
+
+.vp-doc .bench-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #f8fafc;
+}
+
+.vp-doc .bench-shot figcaption {
+  padding: 0.85rem 1rem 1rem;
+  color: var(--vp-c-text-2);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.vp-doc .bench-shot figcaption strong {
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc .bench-table-wrap {
+  overflow-x: auto;
+  margin: 1rem 0 1.4rem;
+  border: 2px solid var(--vp-c-border);
+  border-radius: 12px;
+  background:
+    linear-gradient(90deg, var(--vp-c-bg) 30%, transparent),
+    linear-gradient(90deg, transparent, var(--vp-c-bg) 70%) 100% 0,
+    linear-gradient(90deg, rgba(24, 24, 27, 0.12), transparent),
+    linear-gradient(90deg, transparent, rgba(24, 24, 27, 0.12)) 100% 0;
+  background-repeat: no-repeat;
+  background-size: 28px 100%, 28px 100%, 12px 100%, 12px 100%;
+  background-attachment: local, local, scroll, scroll;
+}
+
+.vp-doc .bench-table-wrap table {
+  display: table;
+  min-width: 980px;
+  margin: 0;
+}
+
+.vp-doc .bench-table-wrap th,
+.vp-doc .bench-table-wrap td {
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.vp-doc .bench-table-wrap td:first-child,
+.vp-doc .bench-table-wrap th:first-child {
+  white-space: normal;
+  min-width: 14rem;
+}
+
+.vp-doc .bench-scroll-hint {
+  margin: -0.4rem 0 1rem;
+  color: var(--vp-c-text-2);
+  font-size: 0.85rem;
+}

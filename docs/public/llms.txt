@@ -45,6 +45,10 @@ https://docs.monkeytest.ai/guides/how-is-this-different
 - https://docs.monkeytest.ai/getting-started/reading-the-report
 - https://docs.monkeytest.ai/getting-started/versions
 
+## Benchmarks
+
+- https://docs.monkeytest.ai/benchmarks
+
 ## Guides
 
 - https://docs.monkeytest.ai/guides/how-is-this-different

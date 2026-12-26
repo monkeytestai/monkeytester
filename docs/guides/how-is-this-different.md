@@ -23,7 +23,7 @@ browser-use is open-source infrastructure for a browser agent. You give it a tas
 
 Recorders and scripted tools store a session you performed, or a script you authored, and play those steps back.
 
-Nothing here is a score. There is no benchmark on this page. The false-positive gate has not been measured. See [Quality methodology](/guides/quality).
+Nothing here is a score. There is no benchmark on this page. The false-positive gate has not been measured. See [Quality methodology](/guides/quality). Verified suite results are on [Benchmarks](/benchmarks).
 
 ## What monkeytester does with that freedom
 
