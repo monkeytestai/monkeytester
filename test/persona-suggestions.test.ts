@@ -10,6 +10,8 @@ import { detectDomains } from '../src/persona/domains.js';
 import { personaPlannerGuidance } from '../src/persona/prompt.js';
 import { resolvePersona, resolvePersonaSelection } from '../src/persona/registry.js';
 import {
+  buildSuggestionTelemetry,
+  capturedDocumentTitle,
   collapseThemes,
   deterministicSuggestions,
   filterSuggestions,
@@ -514,5 +516,177 @@ describe('advisory suggestion rendering', () => {
     expect(json.persona.id).toBe('senior-qa');
     expect(json.qaSuggestions[0].title).toMatch(/Contact form/);
     expect(json.bugs).toEqual([]);
+  });
+});
+
+describe('document title facts and rich telemetry', () => {
+  it('never treats a /product/1 path segment as documentTitle or a title suggestion', async () => {
+    expect(capturedDocumentTitle(`${ORIGIN}/product/1`, '1')).toBeUndefined();
+    expect(capturedDocumentTitle(`${ORIGIN}/product/1`, '1', 'Canvas Tote Bag · Bench App')).toBe('Canvas Tote Bag · Bench App');
+    const map = site([
+      page({
+        url: `${ORIGIN}/product/1`,
+        title: '1',
+        summary: 'Product detail.',
+        controls: [{ kind: 'button', label: 'Add to cart' }],
+      }),
+    ], { siteType: 'ecommerce' });
+    const run = emptyRun({ startUrl: `${ORIGIN}/product/1` });
+    const telemetry = buildSuggestionTelemetry(run, map, ['ecommerce']);
+    const encoded = JSON.stringify(telemetry);
+    expect(encoded).not.toMatch(/"documentTitle":"1"/);
+    expect(encoded).not.toMatch(/"title":"1"/);
+    const bogus = parseLlmSuggestions({
+      suggestions: [{
+        title: 'The page title is just 1',
+        category: 'ux-clarity',
+        priority: 'medium',
+        pageUrl: `${ORIGIN}/product/1`,
+        evidence: 'The page title is just \'1\' on /product/1.',
+        recommendation: 'Use a descriptive document title.',
+        whyItMatters: 'A numeric title is unclear in the browser tab.',
+      }],
+    }, run, map, 'ecommerce');
+    expect(bogus).toHaveLength(0);
+    const items = deterministicSuggestions({ run, siteMap: map });
+    expect(items.some(item => /page title is just/i.test(`${item.title} ${item.evidence}`))).toBe(false);
+  });
+
+  it('feeds rich observed telemetry into the prompt and merges 3-5 diverse suggestions', async () => {
+    const map = site([
+      page({
+        url: `${ORIGIN}/product/1`,
+        title: 'Canvas Tote Bag · Bench App',
+        documentTitle: 'Canvas Tote Bag · Bench App',
+        summary: 'Product detail with add to cart.',
+        headings: ['Canvas Tote Bag'],
+        landmarks: ['main', 'nav'],
+        inputs: [{ type: 'number', name: 'qty', label: 'Quantity', required: true }],
+        controls: [
+          { kind: 'button', label: 'Add to cart' },
+          { kind: 'button', label: '' },
+        ],
+        forms: [{
+          action: `${ORIGIN}/cart`,
+          method: 'post',
+          fields: ['qty'],
+          inputs: [{ type: 'number', name: 'qty', label: 'Quantity', required: true }],
+          submitLabel: 'Add to cart',
+        }],
+      }),
+      page({
+        url: `${ORIGIN}/search`,
+        title: 'Search · Bench App',
+        documentTitle: 'Search · Bench App',
+        summary: 'Search the catalog. No results.',
+        headings: ['Search'],
+        landmarks: ['main', 'search'],
+        controls: [{ kind: 'button', label: 'Search' }],
+        inputs: [{ type: 'search', name: 'q', label: 'Search', autocomplete: 'off' }],
+      }),
+      page({
+        url: `${ORIGIN}/login`,
+        title: 'Sign in · Bench App',
+        documentTitle: 'Sign in · Bench App',
+        summary: 'Account sign-in.',
+        headings: ['Sign in'],
+        landmarks: ['main'],
+        authGated: true,
+        inputs: [
+          { type: 'email', name: 'email', required: true },
+          { type: 'password', name: 'password', required: true },
+        ],
+        forms: [{
+          action: `${ORIGIN}/login`,
+          method: 'post',
+          fields: ['email', 'password'],
+          inputs: [
+            { type: 'email', name: 'email', required: true },
+            { type: 'password', name: 'password', required: true },
+          ],
+          submitLabel: 'Sign in',
+        }],
+      }),
+    ], { siteType: 'ecommerce', authSurfaces: ['/login'] });
+    const run = emptyRun({
+      startUrl: `${ORIGIN}/product/1`,
+      flows: [{
+        flowId: 'open-product',
+        name: 'Open product',
+        description: 'Open the tote bag.',
+        kind: 'happy_path',
+        startUrl: `${ORIGIN}/product/1`,
+        status: 'passed',
+        steps: [{ index: 1, action: 'Open product', status: 'passed', observation: 'Product heading Canvas Tote Bag is visible.' }],
+        durationMs: 10,
+        bugIds: [],
+      }],
+    });
+    const telemetry = buildSuggestionTelemetry(run, map, ['ecommerce']);
+    const encoded = JSON.stringify(telemetry);
+    expect(encoded).toContain('Canvas Tote Bag · Bench App');
+    expect(encoded).toContain('"required":true');
+    expect(encoded).toContain('"autocomplete":"off"');
+    expect(encoded).toContain('Add to cart');
+    expect(encoded).toContain('Canvas Tote Bag');
+    expect(encoded).toContain('testedFlows');
+    expect(encoded).toContain('verifiedIssues');
+    expect(encoded).not.toMatch(/"documentTitle":"1"/);
+
+    const prompts: string[] = [];
+    const llm: LLM = {
+      providerLabel: 'stub',
+      async generateJSON(opts) {
+        prompts.push(`${opts.system || ''}\n${opts.prompt}`);
+        return {
+          suggestions: [
+            {
+              title: 'Quantity field has no observed min or max',
+              category: 'state-resilience',
+              priority: 'medium',
+              pageUrl: `${ORIGIN}/product/1`,
+              evidence: 'Product page listed a required number input named qty and an Add to cart button.',
+              recommendation: 'Clamp quantity at 1 and disable decrement at the floor.',
+              whyItMatters: 'Unbounded quantity is a cart and pricing surprise.',
+            },
+            {
+              title: 'Search empty result has no recovery action',
+              category: 'error-handling',
+              priority: 'medium',
+              pageUrl: `${ORIGIN}/search`,
+              evidence: 'Search page summary said No results and listed a Search control with no Clear action.',
+              recommendation: 'Say that nothing matched and offer Clear.',
+              whyItMatters: 'A blank result looks like a broken search.',
+            },
+            {
+              title: 'Login fields lack accessible names',
+              category: 'accessibility',
+              priority: 'high',
+              pageUrl: `${ORIGIN}/login`,
+              evidence: 'Login crawl listed email and password inputs with no label.',
+              recommendation: 'Associate visible labels with the email and password fields.',
+              whyItMatters: 'Unlabelled login fields block assistive tech.',
+            },
+            {
+              title: 'Icon-only control has no accessible name',
+              category: 'ux-clarity',
+              priority: 'high',
+              pageUrl: `${ORIGIN}/product/1`,
+              evidence: 'Product page crawl recorded a button whose visible label is empty.',
+              recommendation: 'Give the icon button an aria-label.',
+              whyItMatters: 'Icon-only controls are ambiguous on mobile.',
+            },
+          ],
+        };
+      },
+    };
+    const synthesised = await synthesiseSuggestionsDetailed({ run, siteMap: map, llm });
+    expect(prompts.join('\n')).toContain('Canvas Tote Bag · Bench App');
+    expect(prompts.join('\n')).toContain('Do not invent a route, control, missing label, or missing <title>');
+    expect(prompts.join('\n')).not.toMatch(/"documentTitle":"1"/);
+    expect(synthesised.source.source).toBe('llm+deterministic');
+    expect(synthesised.suggestions.length).toBeGreaterThanOrEqual(3);
+    expect(synthesised.suggestions.length).toBeLessThanOrEqual(5);
+    expect(new Set(synthesised.suggestions.map(item => item.category)).size).toBeGreaterThanOrEqual(3);
   });
 });

@@ -59,7 +59,7 @@ function siteFromRun(run: RunResult): SiteMap {
     summary: '',
     pages: run.flows.map(flow => ({
       url: flow.startUrl,
-      title: flow.name,
+      title: '',
       summary: flow.description,
       interactive: [],
       outboundLinks: [],

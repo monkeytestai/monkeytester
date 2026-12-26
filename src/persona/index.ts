@@ -33,6 +33,8 @@ export { detectDomains, domainPlannerGuidance, pageSignalText, siteSignalText } 
 export { personaPlannerGuidance, personaSummary } from './prompt.js';
 export {
   buildAdvisorySuggestions,
+  buildSuggestionTelemetry,
+  capturedDocumentTitle,
   collapseThemes,
   deterministicSuggestions,
   filterSuggestions,

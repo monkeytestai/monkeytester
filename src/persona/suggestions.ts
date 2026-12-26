@@ -122,14 +122,45 @@ function redact(text: string): string {
   return text.replace(SECRETISH, '[redacted]');
 }
 
+/**
+ * Real captured document title, or undefined.
+ * A URL path segment such as "1" from `/product/1` is not a document title.
+ */
+export function capturedDocumentTitle(url: string, title?: string, documentTitle?: string): string | undefined {
+  const candidates = [documentTitle, title].map(value => (value || '').trim()).filter(Boolean);
+  for (const value of candidates) {
+    if (isPathSlugTitle(url, value)) continue;
+    return value;
+  }
+  return undefined;
+}
+
+export function isPathSlugTitle(url: string, title: string): boolean {
+  const value = title.trim();
+  if (!value) return true;
+  let path = '';
+  try {
+    path = new URL(url).pathname || '/';
+  } catch {
+    path = url;
+  }
+  const last = path.split('/').filter(Boolean).pop() || '';
+  const slug = last.replace(/[-_]+/g, ' ').trim();
+  if (last && value.toLowerCase() === last.toLowerCase()) return true;
+  if (slug && value.toLowerCase() === slug.toLowerCase()) return true;
+  if (value === path || value === url) return true;
+  return false;
+}
+
 function observedPages(run: RunResult, siteMap?: SiteMap): ObservedPage[] {
   const byUrl = new Map<string, ObservedPage>();
   for (const page of siteMap?.pages ?? []) {
+    const documentTitle = capturedDocumentTitle(page.url, page.title, page.documentTitle);
     byUrl.set(normaliseUrl(page.url), {
       url: page.url,
-      title: page.title,
+      title: documentTitle || '',
       summary: page.summary,
-      text: [page.title, page.summary, ...(page.controls ?? []).map(c => c.label), ...(page.forms ?? []).flatMap(f => f.fields)].join(' '),
+      text: [documentTitle || '', page.summary, ...(page.headings ?? []), ...(page.controls ?? []).map(c => c.label), ...(page.forms ?? []).flatMap(f => f.fields)].join(' '),
       forms: page.forms,
       inputs: [...(page.inputs ?? []), ...(page.forms ?? []).flatMap(form => form.inputs ?? [])],
       controls: page.controls ?? [],
@@ -140,7 +171,7 @@ function observedPages(run: RunResult, siteMap?: SiteMap): ObservedPage[] {
     if (!byUrl.has(key)) {
       byUrl.set(key, {
         url: flow.startUrl,
-        title: flow.name,
+        title: '',
         summary: flow.description,
         text: [flow.name, flow.description, ...flow.steps.map(step => `${step.action} ${step.observation}`)].join(' '),
         forms: [],
@@ -155,7 +186,7 @@ function observedPages(run: RunResult, siteMap?: SiteMap): ObservedPage[] {
   if (byUrl.size === 0 && run.startUrl) {
     byUrl.set(normaliseUrl(run.startUrl), {
       url: run.startUrl,
-      title: 'Start',
+      title: '',
       summary: run.outcome_detail || '',
       text: run.outcome_detail || run.startUrl,
       forms: [],
@@ -528,6 +559,7 @@ export function filterSuggestions(
       continue;
     }
     if (run.bugs.some(bug => suggestionRestatesBug(resolved, bug))) continue;
+    if (inventsUngroundedTitleClaim(resolved, siteMap)) continue;
     const key = `${themeKey(resolved)}|${normaliseUrl(resolved.pageUrl)}`;
     if (seen.has(key)) continue;
     if (resolved.category === 'accessibility' && /has no accessible name/i.test(resolved.title)
@@ -761,7 +793,7 @@ export async function synthesiseSuggestionsDetailed(input: SuggestionRunInput): 
     const telemetry = compactTelemetry(input.run, input.siteMap, domains);
     const raw = await withTimeout(input.llm.generateJSON({
       label: 'persona.suggestions',
-      system: `You are ${persona.name}, a senior exploratory QA engineer. Distill 3 to 5 advisory suggestions from the observed run. Use distinct categories. At most one suggestion per theme. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string observed on that page. Do not restate a verified bug. Do not invent a route or control. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets.`,
+      system: `You are ${persona.name}, a senior exploratory QA engineer. Return 3 to 5 distinct, high-value, non-bug advisory suggestions across different categories: ux-clarity, error-handling, state-resilience, accessibility, security-hygiene, conversion-friction. At most one suggestion per theme. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string that appears in that telemetry. Do not restate a verified issue. Do not invent a route, control, missing label, or missing <title>. A URL path segment such as "1" is not a document title. If documentTitle is omitted, do not claim the title is missing or equal to the path. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets.`,
       prompt: `${telemetry}\n\nReply with JSON only: {"suggestions":[{"title":"...","category":"ux-clarity|error-handling|state-resilience|accessibility|security-hygiene|testability|conversion-friction","priority":"high|medium|low","domain":"${domains[0] || 'general'}","pageUrl":"https://...","evidence":"...","recommendation":"...","whyItMatters":"..."}]}`,
       schema: LooseLlmSchema,
     }), timeoutMs);
@@ -791,25 +823,100 @@ export async function synthesiseSuggestions(input: SuggestionRunInput): Promise<
   return (await synthesiseSuggestionsDetailed(input)).suggestions;
 }
 
-function compactTelemetry(run: RunResult, siteMap: SiteMap | undefined, domains: string[]): string {
-  const pages = (siteMap?.pages ?? []).slice(0, 12).map(page => ({
-    url: page.url,
-    title: page.title,
-    summary: page.summary.slice(0, 180),
-    forms: (page.forms ?? []).map(form => ({ action: form.action, fields: form.fields.slice(0, 8), submit: form.submitLabel })),
-    controls: (page.controls ?? []).slice(0, 10).map(control => control.label),
-    inputs: (page.inputs ?? []).slice(0, 8).map(input => ({ type: input.type, label: input.label, name: input.name })),
+export function buildSuggestionTelemetry(run: RunResult, siteMap: SiteMap | undefined, domains: string[]): Record<string, unknown> {
+  const pages = (siteMap?.pages ?? []).slice(0, 12).map(page => {
+    const documentTitle = capturedDocumentTitle(page.url, page.title, page.documentTitle);
+    const inputs = [...(page.inputs ?? []), ...(page.forms ?? []).flatMap(form => form.inputs ?? [])]
+      .slice(0, 8)
+      .map(input => ({
+        type: input.type,
+        name: input.name,
+        label: input.label,
+        ...(input.required ? { required: true } : {}),
+        ...(input.autocomplete ? { autocomplete: input.autocomplete } : {}),
+      }));
+    return {
+      url: page.url,
+      ...(documentTitle ? { documentTitle } : {}),
+      summary: page.summary.slice(0, 180),
+      ...(page.headings?.length ? { headings: page.headings.slice(0, 6) } : {}),
+      ...(page.landmarks?.length ? { landmarks: page.landmarks.slice(0, 6) } : {}),
+      forms: (page.forms ?? []).slice(0, 4).map(form => ({
+        action: form.action,
+        method: form.method,
+        submit: form.submitLabel,
+        fields: (form.inputs ?? []).slice(0, 8).map(input => ({
+          type: input.type,
+          name: input.name,
+          label: input.label,
+          ...(input.required ? { required: true } : {}),
+          ...(input.autocomplete ? { autocomplete: input.autocomplete } : {}),
+        })),
+      })),
+      controls: (page.controls ?? []).slice(0, 10).map(control => ({
+        kind: control.kind,
+        label: control.label,
+        ...(control.disabled ? { disabled: true } : {}),
+      })),
+      inputs,
+    };
+  });
+  const issues = run.bugs.map(bug => ({
+    title: bug.title,
+    page: bug.page_url,
+    observed: bug.observed.slice(0, 120),
   }));
-  const bugs = run.bugs.map(bug => ({ title: bug.title, page: bug.page_url, observed: bug.observed.slice(0, 120) }));
+  const flows = run.flows.slice(0, 10).map(flow => ({
+    name: flow.name,
+    status: flow.status,
+    startUrl: flow.startUrl,
+    observations: flow.steps.slice(0, 4).map(step => step.observation.slice(0, 100)),
+  }));
+  const network = run.flows.flatMap(flow =>
+    flow.steps.flatMap(step => (step.networkFailures ?? []).slice(0, 2).map(failure => ({
+      pageUrl: flow.startUrl,
+      url: failure.url,
+      status: failure.status,
+      method: failure.method,
+    }))),
+  ).slice(0, 8);
   const notes = styleNotes(run).slice(0, 12).map(note => ({ kind: note.kind, pageUrl: note.pageUrl, detail: note.detail.slice(0, 120) }));
-  return JSON.stringify({
+  return {
     startUrl: run.startUrl,
     domains,
     pages,
-    verifiedBugs: bugs,
+    testedFlows: flows,
+    verifiedIssues: issues,
+    networkAnomalies: network,
     styleNotes: notes,
     outcome: run.outcome,
-  });
+  };
+}
+
+function compactTelemetry(run: RunResult, siteMap: SiteMap | undefined, domains: string[]): string {
+  return JSON.stringify(buildSuggestionTelemetry(run, siteMap, domains));
+}
+
+function inventsUngroundedTitleClaim(suggestion: QaSuggestion, siteMap?: SiteMap): boolean {
+  const blob = `${suggestion.title} ${suggestion.evidence}`;
+  if (!/\b(page title|document title|<title>)\b/i.test(blob)) return false;
+  const page = siteMap?.pages.find(item => normaliseUrl(item.url) === normaliseUrl(suggestion.pageUrl));
+  const captured = page ? capturedDocumentTitle(page.url, page.title, page.documentTitle) : undefined;
+  let last = '';
+  try {
+    last = new URL(suggestion.pageUrl).pathname.split('/').filter(Boolean).pop() || '';
+  } catch {
+    last = '';
+  }
+  if (last && new RegExp(`(?:title|document title)[^.]{0,40}['"]?${escapeRegExp(last)}['"]?`, 'i').test(blob)) {
+    return !captured || captured.toLowerCase() !== last.toLowerCase();
+  }
+  if (!captured && /\b(missing|empty|blank|no) (?:page |document )?title\b/i.test(blob)) return true;
+  return false;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function emptySite(run: RunResult): SiteMap {
