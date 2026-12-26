@@ -10,6 +10,8 @@ const monkey = new Monkey({
 
 Three surfaces: the `Monkey` constructor, the options on `executeAndTriage`, and environment variables. `monkeytest init` writes `.monkeytest/config.json`. The CLI does not load that file. Delete it, or keep it as notes. Its `$schema` URL is not a published JSON Schema.
 
+`persona` is `senior-qa` (default), `ux-skeptic`, `accessibility`, or `security-hygiene`. `domain` is `auto` (default) or one of `saas-app`, `ecommerce`, `forms-onboarding`, `content-directory`. Advisory QA suggestions are on unless `suggestions` is `false`. They never change `bugs`, `stats`, or the exit code.
+
 ## Quality
 
 | `quality` | Explorer | Planner | Runner |

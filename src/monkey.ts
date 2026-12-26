@@ -39,6 +39,8 @@ import type {
   MonkeyEvent,
   InboxProvider,
 } from './types.js';
+import { attachPersonaAndSuggestions } from './persona/attach.js';
+import type { DomainOverride, PersonaId } from './persona/types.js';
 
 export { plannerBudgetMs, executionReserveMs, CHECK_EXECUTION_RESERVE_MS } from './budget.js';
 
@@ -79,6 +81,19 @@ export interface MonkeyConfig {
    * exploratory phase. Additive.
    */
   depth?: string;
+  /**
+   * Exploratory-tester persona. Default `senior-qa`. Additive.
+   */
+  persona?: PersonaId | string;
+  /**
+   * Domain pack. Default `auto`. Additive.
+   */
+  domain?: DomainOverride | string;
+  /**
+   * Advisory QA suggestions. Default on. Pass `false` to omit them.
+   * Suggestions never affect bugs, stats, or the exit code. Additive.
+   */
+  suggestions?: boolean;
 }
 
 /**
@@ -110,6 +125,12 @@ export interface ExploreAndPlanOptions {
   plannerTimeoutMs?: number;
   /** Depth preset id. Additive. */
   depth?: string;
+  /** Exploratory-tester persona. Additive. */
+  persona?: PersonaId | string;
+  /** Domain pack override. Additive. */
+  domain?: DomainOverride | string;
+  /** Advisory QA suggestions. Default on. Additive. */
+  suggestions?: boolean;
   /** True when test or demo credentials are available. Additive. */
   credentialsAvailable?: boolean;
   /**
@@ -161,6 +182,9 @@ export class Monkey {
   private readonly failOn5xx: boolean;
   private readonly inbox?: InboxProvider;
   private readonly depth?: string;
+  private readonly persona?: string;
+  private readonly domain?: string;
+  private readonly suggestionsEnabled: boolean;
 
   constructor(config: MonkeyConfig){
 
@@ -182,6 +206,9 @@ export class Monkey {
     this.failOn5xx = oracles.failOn5xx;
     this.inbox = config.inbox;
     this.depth = config.depth;
+    this.persona = config.persona;
+    this.domain = config.domain;
+    this.suggestionsEnabled = config.suggestions !== false;
 
   }
 
@@ -221,6 +248,8 @@ export class Monkey {
       signedIn: Boolean(gate.browser.storageState),
       depth: opts.depth ?? opts.plan?.depth ?? this.depth,
       credentialsAvailable: Boolean(opts.credentialsAvailable || opts.testAuth || opts.plan?.credentialsAvailable),
+      persona: opts.persona ?? opts.plan?.persona ?? this.persona,
+      domain: opts.domain ?? opts.plan?.domain ?? this.domain,
       events,
     });
     return { siteMap, plan: gate.metadata ? { ...testPlan, auth: gate.metadata } : testPlan };
@@ -356,6 +385,8 @@ export class Monkey {
         failOn5xx: opts.run.failOn5xx ?? this.failOn5xx,
         depth: opts.run.depth ?? opts.depth ?? this.depth,
         siteMap: opts.run.siteMap ?? siteMap,
+        persona: opts.run.persona ?? opts.persona ?? this.persona,
+        domain: opts.run.domain ?? opts.domain ?? this.domain,
         ...(probeAuth ? { testAuth: probeAuth } : {}),
         ...gate.browser,
       });
@@ -417,7 +448,14 @@ export class Monkey {
 
     const stampedPlan = gate.metadata ? { ...testPlan, auth: gate.metadata } : testPlan;
     const stampedRun = preferRunAuth(withRunWarnings(run, siteMap, stampedPlan), gate.metadata);
-    return { siteMap, plan: stampedPlan, run: stampedRun };
+    const advised = await attachPersonaAndSuggestions(stampedRun, {
+      siteMap,
+      persona: opts.persona ?? opts.plan?.persona ?? this.persona,
+      domain: opts.domain ?? opts.plan?.domain ?? this.domain,
+      suggestions: opts.suggestions ?? this.suggestionsEnabled,
+      llm: this.suggestionsEnabled && opts.suggestions !== false ? this.plannerLLM : undefined,
+    });
+    return { siteMap, plan: stampedPlan, run: advised };
 
   }
 
@@ -525,9 +563,15 @@ export class Monkey {
     }
 
     run = await applyPlannerVerdict(run, this.plannerLLM, { notes: testPlan.notes });
+    const advised = await attachPersonaAndSuggestions(preferRunAuth(run, gate.metadata), {
+      persona: this.persona,
+      domain: this.domain,
+      suggestions: this.suggestionsEnabled,
+      llm: this.suggestionsEnabled ? this.plannerLLM : undefined,
+    });
     return {
       plan: gate.metadata ? { ...testPlan, auth: gate.metadata } : testPlan,
-      run: preferRunAuth(run, gate.metadata),
+      run: advised,
     };
 
   }

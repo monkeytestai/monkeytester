@@ -140,6 +140,36 @@ export { judgeStateDelta, deterministicStateFindings, filterJudgeFindings } from
 export { exploratoryEnabled, exploratoryBudget, isDeniedExploratoryAction, runExploratoryPhase } from './runner/exploratory.js';
 export { extractDemoCredentials, resolveCliAuthSecrets, demoLoginAllowed } from './auth/demoCredentials.js';
 
+export {
+  PERSONAS,
+  DOMAIN_PACKS,
+  detectDomains,
+  resolvePersona,
+  resolvePersonaSelection,
+  personaPlannerGuidance,
+  personaSummary,
+  deterministicSuggestions,
+  synthesiseSuggestions,
+  parseLlmSuggestions,
+  synthesiseSuggestionsDetailed,
+  attachPersonaAndSuggestions,
+  blockingBugExitCode,
+  renderAdvisoryCli,
+  renderAdvisoryMarkdown,
+  renderAdvisoryHtml,
+  renderRunMarkdown,
+  renderRunHtml,
+} from './persona/index.js';
+export type {
+  PersonaId,
+  PersonaDefinition,
+  DomainPackId,
+  DomainPack,
+  DomainOverride,
+  QaSuggestionCategory,
+  QaSuggestionPriority,
+} from './persona/index.js';
+
 export { valueForInput, numericText } from './runner/actions.js';
 
 export { bugFingerprint, bugMatchesFingerprint } from './diff/index.js';
@@ -205,6 +235,9 @@ export type {
   RunResult,
   Suggestion,
   SuggestionKind,
+  PersonaSummary,
+  QaSuggestion,
+  QaSuggestionSource,
   BugReport,
   SeenInFlow,
   AxeRuleFinding,

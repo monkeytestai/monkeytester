@@ -8,6 +8,9 @@
  */
 
 import type { AuthPublicMetadata } from './auth/contract.js';
+import type { PersonaSummary, QaSuggestion, QaSuggestionSource } from './persona/types.js';
+
+export type { PersonaSummary, QaSuggestion, QaSuggestionSource } from './persona/types.js';
 
 /* ── LLM configuration ────────────────────────────────────────────────── */
 
@@ -109,6 +112,10 @@ export interface SiteMapFormInput {
   preceding?: string;
   /** Nearest heading before the control. */
   heading?: string;
+  /** True when the control has the required attribute. Additive. */
+  required?: boolean;
+  /** `autocomplete` attribute, when the crawl read one. Additive. */
+  autocomplete?: string;
   /**
    * Snapshot ref (`e1`, `e2`, …) in DOM order. The runner can target it
    * when role, label, and type selectors are not enough.
@@ -179,6 +186,16 @@ export interface SiteMapPage {
    * inside a `<form>`. Omitted when the page has none. Additive.
    */
   inputs?: SiteMapFormInput[];
+  /**
+   * Playwright `document.title` when the crawl captured a real title.
+   * Omitted when the only available label is a URL path segment.
+   * Additive.
+   */
+  documentTitle?: string;
+  /** Visible h1–h3 text captured from the DOM. Additive. */
+  headings?: string[];
+  /** Landmark roles or tags observed on the page. Additive. */
+  landmarks?: string[];
   /** Whether the page seems to require authentication. */
   authGated: boolean;
   /** Absolute path to the screenshot taken of this page, if requested. */
@@ -770,6 +787,24 @@ export interface RunResult {
    * 0.7.0-beta.4.
    */
   suggestions?: Suggestion[];
+  /**
+   * Active exploratory-tester persona and the domain packs detected from
+   * the crawl. Additive. Does not affect bugs, stats, or the verdict.
+   */
+  persona?: PersonaSummary;
+  /**
+   * Advisory QA suggestions from the exploratory-tester persona. At most 5.
+   * Never mixed into `bugs`, never counted in `stats`, and never a reason
+   * for a non-zero exit code. Distinct from style-note `suggestions`.
+   * Additive.
+   */
+  qaSuggestions?: QaSuggestion[];
+  /**
+   * Whether advisory suggestions came from the LLM synthesis pass plus
+   * deterministic heuristics, or from the deterministic list alone.
+   * Additive. Never a secret.
+   */
+  qaSuggestionSource?: QaSuggestionSource;
   /**
    * Model errors and other engine warnings that are not site bugs.
    * Includes explorer summary failures. Additive in 0.7.0-beta.4.

@@ -389,6 +389,9 @@ async function exploreScoped(
         }) : {
           url,
           title: skeleton.title,
+          ...(capturedExplorerTitle(url, skeleton.title) ? { documentTitle: capturedExplorerTitle(url, skeleton.title) } : {}),
+          ...(skeleton.headings.length ? { headings: skeleton.headings.slice(0, 8) } : {}),
+          ...(skeleton.landmarks.length ? { landmarks: skeleton.landmarks.slice(0, 8) } : {}),
           summary: summary.summary,
           interactive: withScrapedForm(summary.interactive, forms),
           outboundLinks: outbound.map(link => link.url),
@@ -633,6 +636,7 @@ interface PageSkeleton {
   url: string;
   title: string;
   headings: string[];
+  landmarks: string[];
   visibleText: string;     // first ~1500 chars of body text
   links: DiscoveredLink[];
   forms: SiteMapForm[];
@@ -659,6 +663,11 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
       .map(txt)
       .filter(Boolean)
       .slice(0, 20);
+
+    const landmarks = Array.from(document.querySelectorAll('main, nav, header, footer, [role="main"], [role="navigation"], [role="banner"], [role="contentinfo"], [role="search"]'))
+      .map(el => (el.getAttribute('role') || el.tagName.toLowerCase()).toLowerCase())
+      .filter((value, index, all) => value && all.indexOf(value) === index)
+      .slice(0, 8);
 
     const pathRe = new RegExp(pathSource, 'i');
     const textRe = new RegExp(textSource, 'i');
@@ -776,6 +785,8 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
       type?: string;
       preceding?: string;
       heading?: string;
+      required?: boolean;
+      autocomplete?: string;
       ref: string;
     }>();
     let refCount = 0;
@@ -791,6 +802,8 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
       const id = control.id || '';
       const ctx = nearestContext(el);
       const token = name || placeholder || type;
+      const required = control.required === true || control.getAttribute('aria-required') === 'true';
+      const autocomplete = (control.getAttribute('autocomplete') || '').trim();
       refCount += 1;
       const record = {
         token,
@@ -801,6 +814,8 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
         ...(type ? { type } : {}),
         ...(ctx.preceding ? { preceding: ctx.preceding } : {}),
         ...(ctx.heading ? { heading: ctx.heading } : {}),
+        ...(required ? { required: true } : {}),
+        ...(autocomplete ? { autocomplete } : {}),
         ref: `e${refCount}`,
       };
       described.set(el, record);
@@ -825,6 +840,8 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
         ...(describedControl.type ? { type: describedControl.type } : {}),
         ...(describedControl.preceding ? { preceding: describedControl.preceding } : {}),
         ...(describedControl.heading ? { heading: describedControl.heading } : {}),
+        ...(describedControl.required ? { required: true } : {}),
+        ...(describedControl.autocomplete ? { autocomplete: describedControl.autocomplete } : {}),
         ref: describedControl.ref,
       }];
     }).slice(0, 25);
@@ -852,6 +869,8 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
             ...(control.type ? { type: control.type } : {}),
             ...(control.preceding ? { preceding: control.preceding } : {}),
             ...(control.heading ? { heading: control.heading } : {}),
+            ...(control.required ? { required: true } : {}),
+            ...(control.autocomplete ? { autocomplete: control.autocomplete } : {}),
             ref: control.ref,
           })),
         } : {}),
@@ -904,7 +923,7 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
 
     const visibleText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 2200);
 
-    return { headings, links, forms, inputs: pageInputs, buttons: buttons.map(control => control.label), controls: [...buttons, ...linkControls], visibleText };
+    return { headings, landmarks, links, forms, inputs: pageInputs, buttons: buttons.map(control => control.label), controls: [...buttons, ...linkControls], visibleText };
 
   }, {
     pathSource: FORM_SURFACE_PATH_SOURCE,
@@ -915,6 +934,7 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
     url,
     title,
     headings: collected.headings,
+    landmarks: collected.landmarks ?? [],
     visibleText: collected.visibleText,
     links: collected.links,
     forms: collected.forms,
@@ -1227,6 +1247,18 @@ function inferSiteType(startUrl: string, pages: SiteMapPage[]): string {
 function hostOf(startUrl: string): string {
   try { return new URL(startUrl).hostname.replace(/^www\./, ''); }
   catch { return startUrl; }
+}
+
+function capturedExplorerTitle(url: string, title: string): string | undefined {
+  const value = title.trim();
+  if (!value) return undefined;
+  try {
+    const last = new URL(url).pathname.split('/').filter(Boolean).pop() || '';
+    if (last && value.toLowerCase() === last.toLowerCase()) return undefined;
+  } catch {
+    // Keep a non-empty title when the URL cannot be parsed.
+  }
+  return value;
 }
 
 function pathLabel(value: string): string {

@@ -25,6 +25,7 @@ import { installDialogPolicy, installSubmissionGuards } from './sensitive.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
 import { serializeTrace, serializeTraceStep } from '../trace/serialize.js';
 import type { TraceStep } from '../types.js';
+import { personaPlannerGuidance } from '../persona/prompt.js';
 
 export const EXPLORATORY_PREFIX = 'explore-';
 
@@ -52,6 +53,9 @@ export interface ExploratoryOptions {
   deadlineAt?: number;
   signal?: AbortSignal;
   llm?: LLM;
+  persona?: string;
+  domain?: string;
+  siteMap?: SiteMap;
 }
 
 const ActionSchema = z.object({
@@ -169,6 +173,7 @@ export async function decideExploratoryAction(
   state: CompactPageState,
   history: string[],
   used: Set<string>,
+  guidance?: string,
 ): Promise<ExploratoryAction> {
   const fallback = nextDeterministicAction(state, used) ?? { tool: 'stop' as const, rationale: 'no remaining safe action' };
   if (!llm) return fallback;
@@ -177,7 +182,7 @@ export async function decideExploratoryAction(
       label: 'runner.exploratoryDecide',
       system: `You are an exploratory QA agent. Choose ONE next high-value action on the current page.
 ${playbookPromptRules()}
-Never choose logout, password or credential changes, payment, checkout, or account deletion.
+${guidance ? `${guidance}\n` : ''}Never choose logout, password or credential changes, payment, checkout, or account deletion.
 If nothing useful remains, return {"tool":"stop"}.`,
       prompt: `Current state:\n${compactStateForPrompt(state)}\n\nActions already taken:\n${history.join('\n') || '(none)'}\n\nReply with JSON: {"tool":"click|fill|press|goto|back|reload|stop","target":"visible label","value":"optional","rationale":"why"}`,
       schema: ActionSchema,
@@ -268,7 +273,13 @@ async function explorePage(
 
     for (let turn = 1; turn <= budget.turnsPerPage; turn++) {
       if (opts.signal?.aborted || Date.now() >= deadline) break;
-      const action = await decideExploratoryAction(opts.llm, before, history, used);
+      const action = await decideExploratoryAction(
+        opts.llm,
+        before,
+        history,
+        used,
+        personaPlannerGuidance(opts.siteMap, { persona: opts.persona, domain: opts.domain }),
+      );
       if (action.tool === 'stop') break;
       if (isDeniedExploratoryAction(action)) {
         steps.push(stepResult(turn, describeAction(action), 'skipped', 'Refused a deny-list action.'));

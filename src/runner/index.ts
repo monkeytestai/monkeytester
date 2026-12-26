@@ -215,6 +215,10 @@ export interface RunnerOptions {
    * Additive.
    */
   testAuth?: { email: string; password: string };
+  /** Exploratory-tester persona. Additive guidance for the closed-loop pass. */
+  persona?: string;
+  /** Domain pack override. Additive. */
+  domain?: string;
 }
 
 export type RunnerEvent =
@@ -488,6 +492,9 @@ async function runPlanScoped(
         deadlineAt: opts.deadlineAt,
         signal: opts.signal,
         llm,
+        persona: opts.persona,
+        domain: opts.domain,
+        siteMap: opts.siteMap,
       });
       flows.push(...explored);
     }
