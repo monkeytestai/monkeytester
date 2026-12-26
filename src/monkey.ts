@@ -41,6 +41,11 @@ import type {
 } from './types.js';
 import { attachPersonaAndSuggestions } from './persona/attach.js';
 import type { DomainOverride, PersonaId } from './persona/types.js';
+import {
+  applicationContextReport,
+  resolveApplicationContext,
+  type ResolvedApplicationContext,
+} from './context.js';
 
 export { plannerBudgetMs, executionReserveMs, CHECK_EXECUTION_RESERVE_MS } from './budget.js';
 
@@ -94,6 +99,16 @@ export interface MonkeyConfig {
    * Suggestions never affect bugs, stats, or the exit code. Additive.
    */
   suggestions?: boolean;
+  /**
+   * Optional inline application charter. Additive. When omitted with
+   * `contextFile`, prompts and reports stay unchanged.
+   */
+  context?: string;
+  /**
+   * Optional UTF-8 `.md` or `.txt` charter path. Combined with `context`
+   * when both are set. Additive.
+   */
+  contextFile?: string;
 }
 
 /**
@@ -143,6 +158,10 @@ export interface ExploreAndPlanOptions {
    * Additive.
    */
   testAuth?: { email: string; password: string };
+  /** Optional inline application charter. Additive. */
+  context?: string;
+  /** Optional UTF-8 `.md` or `.txt` charter path. Additive. */
+  contextFile?: string;
 }
 
 export interface ExecuteOptions extends ExploreAndPlanOptions {
@@ -167,6 +186,10 @@ export interface ExecuteFromPlanOptions {
   auth?: AuthBindInput;
   /** Abort closes the browser and stops the rerun. The run is `cancelled`. */
   signal?: AbortSignal;
+  /** Optional inline application charter. Additive. */
+  context?: string;
+  /** Optional UTF-8 `.md` or `.txt` charter path. Additive. */
+  contextFile?: string;
 }
 
 export class Monkey {
@@ -185,6 +208,8 @@ export class Monkey {
   private readonly persona?: string;
   private readonly domain?: string;
   private readonly suggestionsEnabled: boolean;
+  private readonly context?: string;
+  private readonly contextFile?: string;
 
   constructor(config: MonkeyConfig){
 
@@ -209,7 +234,18 @@ export class Monkey {
     this.persona = config.persona;
     this.domain = config.domain;
     this.suggestionsEnabled = config.suggestions !== false;
+    this.context = config.context;
+    this.contextFile = config.contextFile;
 
+  }
+
+  private resolveCharter(opts: { context?: string; contextFile?: string } = {}): ResolvedApplicationContext | undefined {
+    const resolved = resolveApplicationContext({
+      context: opts.context ?? this.context,
+      contextFile: opts.contextFile ?? this.contextFile,
+    });
+    if (resolved?.warning) console.warn(`[monkeytester] ${resolved.warning}`);
+    return resolved;
   }
 
   /**
@@ -221,6 +257,7 @@ export class Monkey {
   ): Promise<{ siteMap: SiteMap; plan: TestPlan }> {
 
     const events = opts.events ?? noopBus();
+    const charter = this.resolveCharter(opts);
     if (opts.signal?.aborted) {
       return { siteMap: cancelledSiteMap(startUrl), plan: cancelledPlan(startUrl) };
     }
@@ -236,6 +273,7 @@ export class Monkey {
       ...opts.explore,
       events,
       signal: opts.signal ?? opts.explore?.signal,
+      context: opts.explore?.context ?? charter?.text,
       ...gate.browser,
     });
     if (opts.signal?.aborted || siteMap.cancelled) {
@@ -250,6 +288,7 @@ export class Monkey {
       credentialsAvailable: Boolean(opts.credentialsAvailable || opts.testAuth || opts.plan?.credentialsAvailable),
       persona: opts.persona ?? opts.plan?.persona ?? this.persona,
       domain: opts.domain ?? opts.plan?.domain ?? this.domain,
+      context: opts.plan?.context ?? charter?.text,
       events,
     });
     return { siteMap, plan: gate.metadata ? { ...testPlan, auth: gate.metadata } : testPlan };
@@ -276,6 +315,7 @@ export class Monkey {
   ): Promise<{ siteMap: SiteMap; plan: TestPlan; run: RunResult }> {
 
     const events = opts.events ?? noopBus();
+    const charter = this.resolveCharter(opts);
     const budgetMs = opts.run.totalBudgetMs;
     const deadlineAt = opts.run.deadlineAt ?? (budgetMs ? Date.now() + budgetMs : undefined);
     if (opts.signal?.aborted) {
@@ -302,6 +342,7 @@ export class Monkey {
       events,
       signal: opts.signal ?? opts.explore?.signal,
       pageTimeoutMs: opts.explore?.pageTimeoutMs ?? (budgetMs ? BASIC_PRESET.pageTimeoutMs : undefined),
+      context: opts.explore?.context ?? charter?.text,
       ...gate.browser,
     });
     if (opts.signal?.aborted || siteMap.cancelled) {
@@ -325,6 +366,9 @@ export class Monkey {
         signedIn: Boolean(gate.browser.storageState),
         depth: opts.depth ?? opts.plan?.depth ?? this.depth,
         credentialsAvailable: Boolean(opts.credentialsAvailable || opts.testAuth),
+        persona: opts.persona ?? opts.plan?.persona ?? this.persona,
+        domain: opts.domain ?? opts.plan?.domain ?? this.domain,
+        context: opts.plan?.context ?? charter?.text,
         events,
       }));
     } catch (err) {
@@ -387,6 +431,7 @@ export class Monkey {
         siteMap: opts.run.siteMap ?? siteMap,
         persona: opts.run.persona ?? opts.persona ?? this.persona,
         domain: opts.run.domain ?? opts.domain ?? this.domain,
+        context: opts.run.context ?? charter?.text,
         ...(probeAuth ? { testAuth: probeAuth } : {}),
         ...gate.browser,
       });
@@ -444,6 +489,7 @@ export class Monkey {
     run = await applyPlannerVerdict(run, this.plannerLLM, {
       pagesVisited: siteMap.pages.length,
       notes: testPlan.notes,
+      context: charter?.text,
     });
 
     const stampedPlan = gate.metadata ? { ...testPlan, auth: gate.metadata } : testPlan;
@@ -454,8 +500,9 @@ export class Monkey {
       domain: opts.domain ?? opts.plan?.domain ?? this.domain,
       suggestions: opts.suggestions ?? this.suggestionsEnabled,
       llm: this.suggestionsEnabled && opts.suggestions !== false ? this.plannerLLM : undefined,
+      context: charter?.text,
     });
-    return { siteMap, plan: stampedPlan, run: advised };
+    return { siteMap, plan: stampedPlan, run: stampApplicationContext(advised, charter) };
 
   }
 
@@ -487,6 +534,7 @@ export class Monkey {
   ): Promise<{ plan: TestPlan; run: RunResult }> {
 
     const events = opts.events ?? noopBus();
+    const charter = this.resolveCharter(opts);
     const denied = rerunWithoutAuth(testPlan.auth, Boolean(opts.auth || opts.run.storageState), testPlan.startUrl);
     if (denied) return { plan: testPlan, run: denied };
     const gate = await gateCustomerAuth(opts.auth);
@@ -518,6 +566,7 @@ export class Monkey {
         inbox: opts.run.inbox ?? this.inbox,
         strictOracles: opts.run.strictOracles ?? this.strictOracles,
         failOn5xx: opts.run.failOn5xx ?? this.failOn5xx,
+        context: opts.run.context ?? charter?.text,
         ...gate.browser,
       });
       events.emit({
@@ -562,16 +611,17 @@ export class Monkey {
       });
     }
 
-    run = await applyPlannerVerdict(run, this.plannerLLM, { notes: testPlan.notes });
+    run = await applyPlannerVerdict(run, this.plannerLLM, { notes: testPlan.notes, context: charter?.text });
     const advised = await attachPersonaAndSuggestions(preferRunAuth(run, gate.metadata), {
       persona: this.persona,
       domain: this.domain,
       suggestions: this.suggestionsEnabled,
       llm: this.suggestionsEnabled ? this.plannerLLM : undefined,
+      context: charter?.text,
     });
     return {
       plan: gate.metadata ? { ...testPlan, auth: gate.metadata } : testPlan,
-      run: advised,
+      run: stampApplicationContext(advised, charter),
     };
 
   }
@@ -856,6 +906,11 @@ function preferRunAuth(run: RunResult, fallback?: AuthPublicMetadata): RunResult
   const auth = run.auth && run.auth.outcome !== 'authenticated' ? run.auth : fallback;
   if (!auth) return run;
   return { ...run, auth, ...(outcomeFromAuth(auth) ?? {}) };
+}
+
+function stampApplicationContext(run: RunResult, charter?: ResolvedApplicationContext): RunResult {
+  if (!charter) return run;
+  return { ...run, applicationContext: applicationContextReport(charter) };
 }
 
 function blockedVerify(run: RunResult): VerifyReport {

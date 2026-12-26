@@ -42,6 +42,8 @@ export interface OutcomeContext {
   publicScreens?: number;
   /** Planner or explorer note when the run stopped early. */
   notes?: string;
+  /** Optional application charter. Additive. */
+  context?: string;
 }
 
 export function countPublicScreens(pages: Array<{ authGated?: boolean; url?: string }>): number {

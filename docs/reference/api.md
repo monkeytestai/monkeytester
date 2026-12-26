@@ -24,7 +24,7 @@ Import from `@monkeytestai/monkeytester` only. There are no public subpath expor
 | `runFromPlan(plan, opts)` | `{ run }` | Execute a stored plan with the LLM |
 | `replayRecorded(run, opts)` | `{ run }` | Replay traces. No LLM unless `opts.heal`. |
 
-`new Monkey()` defaults `strictOracles` and `failOn5xx` to on. Pass `false` to opt out. `plannerModel` sets the planner model only. `inbox` is an `InboxProvider`. `persona` defaults to `senior-qa`. `domain` defaults to `auto`. `suggestions: false` omits advisory QA suggestions. See [Config](/reference/config).
+`new Monkey()` defaults `strictOracles` and `failOn5xx` to on. Pass `false` to opt out. `plannerModel` sets the planner model only. `inbox` is an `InboxProvider`. `persona` defaults to `senior-qa`. `domain` defaults to `auto`. `suggestions: false` omits advisory QA suggestions. `context` and `contextFile` are optional application-charter inputs. See [Config](/reference/config).
 
 ## Plans, runs, diff
 

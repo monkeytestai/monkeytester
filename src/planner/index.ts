@@ -34,6 +34,7 @@ import { BASIC_PRESET, type PlanFocus } from '../depth.js';
 import { buildPlaybookFlows, isPlaybookFlowId, playbookPromptRules } from './playbooks.js';
 import { personaPlannerGuidance } from '../persona/prompt.js';
 import type { DomainOverride, PersonaId } from '../persona/types.js';
+import { applicationContextPromptSuffix } from '../context.js';
 
 export interface PlannerOptions {
   /** Soft cap on flows per plan. Default 6. */
@@ -84,6 +85,11 @@ export interface PlannerOptions {
    * Domain pack override. `auto` detects packs from the crawl. Additive.
    */
   domain?: DomainOverride | string;
+  /**
+   * Optional application charter. When omitted, the planner prompt is unchanged.
+   * Additive.
+   */
+  context?: string;
 }
 
 /**
@@ -235,7 +241,7 @@ Per-call constraints:
       : 'No inbox is configured. Do not plan a completed sign-up or account creation. The engine adds validation checks only (empty, invalid email, password mismatch) and will not create an account.'}
   - If a crawled page lists a public form under "forms:", the engine reserves one flow that starts on that page and submits that form when the flow budget is at least 1, even if every other flow is a shopping journey. Prefer a POST contact, help, support, or feedback form over a search box. Use only the scraped fields and submit label. Do not invent a form URL or a field the crawl did not list. A flow that merely says "submit" on that page does not replace the reserved one.
   - Scraped "controls:" are real buttons and links. The engine also keeps grounded flows for an enabled button, a link whose target was not crawled, and a disabled button when the budget allows. Do not invent a control that is not listed.
-${opts.focus === 'forms-search-cta' ? `  - This is a Quick pass. Bias the journeys to ${opts.signedIn ? 'forms, search, and primary calls to action a signed-in customer can use. Do not spend a slot on logout, a password change, or a disabled control' : 'public forms, search, and primary calls to action. Do not spend a slot on a disabled control'}.\n` : ''}${opts.signedIn ? `  - ${signedInPlanRules(true)}\n` : ''}  - ${personaPlannerGuidance(siteMap, { persona: opts.persona, domain: opts.domain })}
+${opts.focus === 'forms-search-cta' ? `  - This is a Quick pass. Bias the journeys to ${opts.signedIn ? 'forms, search, and primary calls to action a signed-in customer can use. Do not spend a slot on logout, a password change, or a disabled control' : 'public forms, search, and primary calls to action. Do not spend a slot on a disabled control'}.\n` : ''}${opts.signedIn ? `  - ${signedInPlanRules(true)}\n` : ''}  - ${personaPlannerGuidance(siteMap, { persona: opts.persona, domain: opts.domain })}${applicationContextPromptSuffix(opts.context)}
 Reply with JSON:
 {
   "flows": [ ... ],

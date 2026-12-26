@@ -65,12 +65,12 @@ function scorePack(id: DomainPackId, text: string, siteMap: SiteMap): number {
  * Detect domain packs from observed crawl signals.
  * A manual override other than `auto` returns that pack only.
  */
-export function detectDomains(siteMap: SiteMap, override: DomainOverride = 'auto'): DomainPackId[] {
+export function detectDomains(siteMap: SiteMap, override: DomainOverride = 'auto', context?: string): DomainPackId[] {
   if (override !== 'auto') {
     if (!isDomainPackId(override)) return [];
     return [override];
   }
-  const text = siteSignalText(siteMap);
+  const text = [siteSignalText(siteMap), context?.trim() || ''].filter(Boolean).join('\n');
   const scored = DOMAIN_PACK_IDS
     .map(id => ({ id, score: scorePack(id, text, siteMap) }))
     .filter(row => row.score >= 2)

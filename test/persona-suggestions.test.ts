@@ -27,6 +27,8 @@ import {
   synthesiseSuggestions,
   synthesiseSuggestionsDetailed,
   unwrapLlmPayload,
+  isEngineInternalMissSuggestion,
+  isExpectedAuthNoiseSuggestion,
 } from '../src/persona/suggestions.js';
 import { attachPersonaAndSuggestions, blockingBugExitCode } from '../src/persona/attach.js';
 import {
@@ -893,5 +895,191 @@ describe('production accuracy regressions', () => {
     expect(prompt).toContain('NEVER claim a link, section, or control is missing from the page');
     expect(prompt).toContain('Only comment on what WAS explicitly observed');
     expect(prompt.match(/button "Search"/g)?.length ?? 0).toBe(1);
+  });
+});
+
+describe('advisory suggestion noise filters', () => {
+  const signin = `${ORIGIN}/signin`;
+
+  function authNegRun(): RunResult {
+    return emptyRun({
+      startUrl: signin,
+      flows: [{
+        flowId: 'auth-neg-wrong-password',
+        name: 'Wrong password is rejected',
+        description: 'Negative sign-in probe.',
+        kind: 'edge_case',
+        startUrl: signin,
+        status: 'passed',
+        steps: [{
+          index: 1,
+          action: 'Submit the sign-in form with an invalid password',
+          status: 'passed',
+          observation: 'Please enter the correct login details',
+          consoleErrors: [{ level: 'error', message: 'Failed to load resource: the server responded with a status of 401 (Unauthorized)' }],
+          networkFailures: [{ url: `${ORIGIN}/api/auth`, method: 'POST', status: 401 }],
+        }],
+        bugIds: [],
+        durationMs: 800,
+      }],
+    });
+  }
+
+  it('suppresses expected 401/403 noise from a passed negative login probe', () => {
+    const run = authNegRun();
+    const map = site([
+      page({
+        url: signin,
+        title: 'Sign in',
+        summary: 'Login form.',
+        inputs: [{ type: 'email', name: 'email', label: 'Email' }, { type: 'password', name: 'password', label: 'Password' }],
+      }),
+    ]);
+    const items = deterministicSuggestions({ run, siteMap: map });
+    expect(items.some(item => /401|403|same-run network request failed|console error/i.test(`${item.title} ${item.evidence}`))).toBe(false);
+
+    const llmNoise = filterSuggestions([
+      suggestion({
+        title: 'Clarify the sign-in failure response',
+        pageUrl: signin,
+        evidence: 'POST /api/auth returned HTTP 401 during the invalid-password probe.',
+        category: 'error-handling',
+      }),
+      suggestion({
+        title: 'A same-run network request failed',
+        pageUrl: signin,
+        evidence: 'POST /api/auth 401',
+        category: 'state-resilience',
+      }),
+      suggestion({
+        title: 'Page logged a console error during the run',
+        pageUrl: signin,
+        evidence: 'Console error on /signin: Failed to load resource: the server responded with a status of 401',
+        category: 'testability',
+      }),
+    ], run, map);
+    expect(llmNoise).toHaveLength(0);
+    expect(isExpectedAuthNoiseSuggestion({
+      title: 'Clarify the sign-in failure response',
+      pageUrl: signin,
+      evidence: 'POST /api/auth returned HTTP 401',
+      recommendation: 'Show a clearer error.',
+      whyItMatters: 'Users need to know why sign-in failed.',
+    }, run)).toBe(true);
+  });
+
+  it('still reports a 401 when the negative login UI did not surface an error', () => {
+    const run = emptyRun({
+      startUrl: signin,
+      flows: [{
+        flowId: 'auth-neg-wrong-password',
+        name: 'Wrong password is rejected',
+        description: 'Negative sign-in probe.',
+        kind: 'edge_case',
+        startUrl: signin,
+        status: 'passed',
+        steps: [{
+          index: 1,
+          action: 'Submit the sign-in form with an invalid password',
+          status: 'passed',
+          observation: 'The form submitted and the page stayed on /signin.',
+          networkFailures: [{ url: `${ORIGIN}/api/auth`, method: 'POST', status: 401 }],
+        }],
+        bugIds: [],
+        durationMs: 800,
+      }],
+    });
+    const items = deterministicSuggestions({ run, siteMap: site([page({ url: signin, title: 'Sign in', summary: 'Login form.' })]) });
+    expect(items.some(item => item.ruleId === 'network-request-failed')).toBe(true);
+  });
+
+  it('never turns an inconclusive skeleton-miss flow into site-blaming advice', () => {
+    const about = 'https://bananabeings.com/about';
+    const run = emptyRun({
+      startUrl: about,
+      flows: [{
+        flowId: 'track-order',
+        name: 'Open Track order',
+        description: 'Follow the Track order link.',
+        kind: 'happy_path',
+        startUrl: about,
+        status: 'inconclusive',
+        steps: [{
+          index: 1,
+          action: 'Click Track order',
+          status: 'skipped',
+          observation: "No 'Track order' link appears in the visible skeleton",
+          error: 'locator-unresolved',
+        }],
+        bugIds: [],
+        durationMs: 400,
+      }],
+    });
+    const map = site([
+      page({
+        url: about,
+        title: 'About',
+        summary: 'About the shop.',
+        controls: [{ kind: 'link', label: 'Track order', href: 'https://bananabeings.com/track/missing' }],
+      }),
+    ]);
+    const telemetry = JSON.stringify(buildSuggestionTelemetry(run, map, ['ecommerce']));
+    expect(telemetry).not.toContain("No 'Track order' link appears in the visible skeleton");
+    const kept = filterSuggestions([
+      suggestion({
+        title: 'Track order lacks a stable data-testid hook',
+        pageUrl: about,
+        evidence: "No 'Track order' link appears in the visible skeleton, so the control has no labelled data-testid.",
+        recommendation: 'Add a stable data-testid to Track order.',
+        category: 'testability',
+      }),
+    ], run, map);
+    expect(kept).toHaveLength(0);
+    expect(isEngineInternalMissSuggestion({
+      title: 'Track order lacks a stable data-testid hook',
+      pageUrl: about,
+      evidence: "No 'Track order' link appears in the visible skeleton",
+      recommendation: 'Add a data-testid.',
+      whyItMatters: 'Tests cannot find the control.',
+    }, run, map)).toBe(true);
+  });
+
+  it('passes the charter into suggestion synthesis and drops advice that contradicts a stated non-goal', async () => {
+    const prompts: string[] = [];
+    const llm: LLM = {
+      providerLabel: 'stub',
+      async generateJSON(opts) {
+        prompts.push(`${opts.system || ''}\n${opts.prompt}`);
+        return {
+          suggestions: [{
+            title: 'Checkout button needs a clearer label',
+            category: 'conversion-friction',
+            priority: 'medium',
+            pageUrl: `${ORIGIN}/cart`,
+            evidence: 'Crawl of /cart recorded a Checkout button.',
+            recommendation: 'Rename Checkout and test the payment step.',
+            whyItMatters: 'Shoppers stall at checkout.',
+          }],
+        };
+      },
+    };
+    const map = site([
+      page({
+        url: `${ORIGIN}/cart`,
+        title: 'Cart',
+        summary: 'Cart with checkout.',
+        controls: [{ kind: 'button', label: 'Checkout' }],
+      }),
+    ]);
+    const result = await synthesiseSuggestionsDetailed({
+      run: emptyRun({ startUrl: `${ORIGIN}/cart` }),
+      siteMap: map,
+      llm,
+      context: 'Focus on cart quantity. Checkout is out of scope.',
+    });
+    const prompt = prompts.join('\n');
+    expect(prompt).toContain('<application_context>');
+    expect(prompt).toContain('Checkout is out of scope');
+    expect(result.suggestions.some(item => /checkout/i.test(`${item.title} ${item.recommendation}`))).toBe(false);
   });
 });

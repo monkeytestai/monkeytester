@@ -26,6 +26,7 @@ The file under `.monkeytest/runs/` is a stored run: `{ schema, id, createdAt, en
 | `persona` | `{ id, name, detectedDomains }`. Active exploratory-tester persona. Additive. |
 | `qaSuggestions` | `QaSuggestion[]`. At most 5 advisory notes. Not bugs, not in `stats`, and not a reason to exit 1. Distinct from style-note `suggestions`. |
 | `qaSuggestionSource` | `{ source, reason? }`. `llm+deterministic`, `deterministic`, or `deterministic-fallback`. `reason` is a short machine code, never a secret. |
+| `applicationContext` | Compact charter metadata when `--context` or `--context-file` was supplied: `source`, `bytes`, optional `truncated`, and a short `excerpt`. Omitted on zero-config runs. |
 | `warnings` | Model errors and a planner-fallback line. Not bugs. |
 | `flows` | `FlowResult[]` |
 | `bugs` | `BugReport[]`. Confirmed site bugs only. Suggestions are not in this list. |

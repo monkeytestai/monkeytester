@@ -104,14 +104,19 @@ export function renderRunMarkdown(run: {
   bugs: { title: string; severity: string }[];
   qaSuggestions?: QaSuggestion[];
   persona?: PersonaSummary;
+  applicationContext?: { source: string; bytes: number; truncated?: boolean; excerpt: string };
 }): string {
   const bugs = run.bugs.length
     ? run.bugs.map(bug => `- [${bug.severity}] ${bug.title}`).join('\n')
     : '_None._';
+  const charter = run.applicationContext
+    ? `Application context: \`${run.applicationContext.source}\`, ${run.applicationContext.bytes} bytes${run.applicationContext.truncated ? ', truncated' : ''}. ${run.applicationContext.excerpt}`
+    : '';
   return [
     `# Run report`,
     '',
     `Start URL: ${run.startUrl}`,
+    charter,
     '',
     '## Verified Bugs',
     '',
@@ -126,16 +131,21 @@ export function renderRunHtml(run: {
   bugs: { title: string; severity: string }[];
   qaSuggestions?: QaSuggestion[];
   persona?: PersonaSummary;
+  applicationContext?: { source: string; bytes: number; truncated?: boolean; excerpt: string };
 }): string {
   const bugs = run.bugs.length
     ? `<ul>${run.bugs.map(bug => `<li>[${escapeHtml(bug.severity)}] ${escapeHtml(bug.title)}</li>`).join('')}</ul>`
     : '<p>None.</p>';
+  const charter = run.applicationContext
+    ? `<p class="application-context">Application context: ${escapeHtml(run.applicationContext.source)}, ${run.applicationContext.bytes} bytes${run.applicationContext.truncated ? ', truncated' : ''}. ${escapeHtml(run.applicationContext.excerpt)}</p>`
+    : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Run report</title></head>
 <body>
   <h1>Run report</h1>
   <p>Start URL: ${escapeHtml(run.startUrl)}</p>
+  ${charter}
   <section class="verified-bugs">
     <h2>Verified Bugs</h2>
     ${bugs}

@@ -219,6 +219,11 @@ export interface RunnerOptions {
   persona?: string;
   /** Domain pack override. Additive. */
   domain?: string;
+  /**
+   * Optional application charter. When omitted, runner prompts stay unchanged.
+   * Additive. Never weakens the deny-list.
+   */
+  context?: string;
 }
 
 export type RunnerEvent =
@@ -495,6 +500,7 @@ async function runPlanScoped(
         persona: opts.persona,
         domain: opts.domain,
         siteMap: opts.siteMap,
+        context: opts.context,
       });
       flows.push(...explored);
     }
@@ -1166,7 +1172,7 @@ async function runFlow(
         if (authNeg && llmFallbacks.used >= 1) {
           throw new Error('auth-negative LLM fallback already used');
         }
-        drafted = await resolveAction(llm, flow, step, skeleton);
+        drafted = await resolveAction(llm, flow, step, skeleton, opts.context);
         if (authNeg) llmFallbacks.used += 1;
       }
       resolved = groundFillAction(drafted, skeleton);

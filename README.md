@@ -40,6 +40,23 @@ Any URL works, local or deployed: `run https://your-site.com --depth basic`. The
 
 `--depth basic` is **Quick pass**: 6 pages, 5 LLM flows, 5 page checks, and a 120-second budget. In our check on a small local page it finished in about 45 seconds.
 
+The default is zero-config unguided exploration. Optionally pass a short application charter so the crawl, planner, and advisory notes focus on stated journeys without skipping the rest of the site:
+
+```bash
+# Zero-config default
+npx -y @monkeytestai/monkeytester run http://localhost:3000 --depth basic
+
+# Optional inline brief
+npx -y @monkeytestai/monkeytester run http://localhost:3000 --depth basic \
+  --context "Focus on search, cart quantity, and contact. Checkout is out of scope."
+
+# Optional UTF-8 .md or .txt charter. Combined with --context when both are set.
+npx -y @monkeytestai/monkeytester run http://localhost:3000 --depth basic \
+  --context-file ./app-charter.md
+```
+
+The charter is application documentation only. It never weakens the logout, credential, password, payment, or checkout deny-list.
+
 No key? The CLI exits `2` before the browser starts. Keys are auto-detected in this order: `GEMINI_API_KEY` / `GOOGLE_API_KEY` → `OPENAI_API_KEY` → `ANTHROPIC_API_KEY` → `MISTRAL_API_KEY` → `GROQ_API_KEY` → `OPENAI_COMPATIBLE_BASE_URL` (Ollama, vLLM, LM Studio, OpenRouter; add `--base-url`).
 
 ## Read the results

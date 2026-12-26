@@ -12,6 +12,8 @@ Three surfaces: the `Monkey` constructor, the options on `executeAndTriage`, and
 
 `persona` is `senior-qa` (default), `ux-skeptic`, `accessibility`, or `security-hygiene`. `domain` is `auto` (default) or one of `saas-app`, `ecommerce`, `forms-onboarding`, `content-directory`. Advisory QA suggestions are on unless `suggestions` is `false`. They never change `bugs`, `stats`, or the exit code.
 
+`context` is an optional inline application charter. `contextFile` is an optional UTF-8 `.md` or `.txt` path. When both are set, the inline text comes first, then the file body. The combined brief is capped at 12 KB. Omit both and prompts stay unchanged. The charter never weakens the deny-list.
+
 ## Quality
 
 | `quality` | Explorer | Planner | Runner |

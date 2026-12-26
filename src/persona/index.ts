@@ -51,6 +51,10 @@ export {
   synthesiseSuggestions,
   synthesiseSuggestionsDetailed,
   unwrapLlmPayload,
+  isExpectedAuthNoiseSuggestion,
+  isEngineInternalMissSuggestion,
+  isEngineInternalFlow,
+  passedNegativeAuthWithUiError,
 } from './suggestions.js';
 export type { SuggestionSynthesis } from './suggestions.js';
 export {

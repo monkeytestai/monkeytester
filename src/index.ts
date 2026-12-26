@@ -6,6 +6,19 @@
  */
 
 export { Monkey, resolveMonkeyOracles } from './monkey.js';
+export {
+  APPLICATION_CONTEXT_MAX_BYTES,
+  ApplicationContextError,
+  applicationContextBlock,
+  applicationContextReport,
+  resolveApplicationContext,
+} from './context.js';
+export type {
+  ApplicationContextReport,
+  ApplicationContextSource,
+  ResolveApplicationContextInput,
+  ResolvedApplicationContext,
+} from './context.js';
 export type {
   MonkeyConfig,
   ExploreAndPlanOptions,

@@ -17,6 +17,8 @@ export interface AttachPersonaOptions {
   suggestions?: boolean;
   llm?: LLM;
   timeoutMs?: number;
+  /** Optional application charter. Additive. */
+  context?: string;
 }
 
 export async function attachPersonaAndSuggestions(
@@ -31,6 +33,7 @@ export async function attachPersonaAndSuggestions(
   const persona = personaSummary(opts.siteMap ?? siteFromRun(run), {
     persona: selection.persona.id,
     domain: selection.domainOverride,
+    context: opts.context,
   });
   if (!selection.suggestionsEnabled) {
     const { qaSuggestions: _dropped, ...rest } = run;
@@ -43,6 +46,7 @@ export async function attachPersonaAndSuggestions(
     domain: selection.domainOverride,
     llm: opts.llm,
     timeoutMs: opts.timeoutMs,
+    context: opts.context,
   });
   return {
     ...run,

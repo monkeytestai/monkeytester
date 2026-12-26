@@ -12,6 +12,8 @@
  * port is not enqueued.
  */
 
+import { contextMatchScore } from '../context.js';
+
 export interface DiscoveredLink {
   url: string;
   text?: string;
@@ -28,6 +30,8 @@ export interface CrawlQueueItem {
   surface: boolean;
   /** True when the URL is queued only because a sitemap listed it. */
   fromSitemap?: boolean;
+  /** Anchor text, used only when an application charter is supplied. */
+  hint?: string;
 }
 
 const SURFACE_PATH = /(?:^|\/)(contact|contacts|help|support|about|faq|faqs|feedback|quote|enquiries|enquiry|inquiries|inquiry|customer-service|customer-care|get-in-touch|newsletter|subscribe)(?:\/|$|[?#])/i;
@@ -314,13 +318,38 @@ export function selectOutboundLinks(links: DiscoveredLink[], cap = 80): Discover
 /** Index to visit next. Form surfaces jump the queue until the reserve is filled. */
 export function pickNextCrawlUrl(
   queue: CrawlQueueItem[],
-  opts: { pagesVisited: number; maxPages: number; surfaceVisited: number },
+  opts: {
+    pagesVisited: number;
+    maxPages: number;
+    surfaceVisited: number;
+    /** Optional application charter. When omitted, crawl order is unchanged. */
+    context?: string;
+    /** How many charter-matching pages have already been chosen. */
+    contextVisited?: number;
+  },
 ): number {
   if (queue.length === 0) return -1;
   if (opts.pagesVisited >= opts.maxPages) return -1;
   if (opts.surfaceVisited < formReserveCount(opts.maxPages)) {
     const surface = queue.findIndex(item => item.surface);
     if (surface >= 0) return surface;
+  }
+  const charter = opts.context?.trim();
+  if (charter) {
+    const budget = Math.max(1, Math.ceil(opts.maxPages / 2));
+    if ((opts.contextVisited ?? 0) < budget) {
+      let best = -1;
+      let bestScore = 0;
+      for (let i = 0; i < queue.length; i++) {
+        const item = queue[i];
+        const score = contextMatchScore(`${item.url} ${item.hint || ''}`, charter);
+        if (score > bestScore) {
+          bestScore = score;
+          best = i;
+        }
+      }
+      if (best >= 0 && bestScore > 0) return best;
+    }
   }
   const topLevel = queue.findIndex(item => isTopLevelNavUrl(item.url));
   if (topLevel >= 0) return topLevel;
@@ -365,6 +394,7 @@ export function enqueueLinks(
       url,
       surface: isFormSurfaceLink({ url, text: link.text }),
       ...(link.fromSitemap ? { fromSitemap: true } : {}),
+      ...(link.text ? { hint: link.text } : {}),
     });
   }
   return authQueued;
@@ -384,6 +414,8 @@ export function planCrawlOrder(input: {
   signedIn?: boolean;
   postLoginUrl?: string;
   landedPath?: string;
+  /** Optional application charter. Omitted keeps the default crawl order. */
+  context?: string;
 }): string[] {
   const queue: CrawlQueueItem[] = seedCrawlQueue(input.startUrl, {
     signedIn: input.signedIn,
@@ -394,12 +426,15 @@ export function planCrawlOrder(input: {
   const order: string[] = [];
   let surfaceVisited = 0;
   let authUrlsQueued = 0;
+  let contextVisited = 0;
 
   while (order.length < input.maxPages) {
     const index = pickNextCrawlUrl(queue, {
       pagesVisited: order.length,
       maxPages: input.maxPages,
       surfaceVisited,
+      context: input.context,
+      contextVisited,
     });
     if (index < 0) break;
     const next = queue.splice(index, 1)[0];
@@ -407,6 +442,9 @@ export function planCrawlOrder(input: {
     rememberVisited(visited, next.url);
     order.push(next.url);
     if (isFormSurfaceLink({ url: next.url })) surfaceVisited += 1;
+    if (input.context && contextMatchScore(`${next.url} ${next.hint || ''}`, input.context) > 0) {
+      contextVisited += 1;
+    }
     const discovered = linksOnCrawlSite(edgesFor(input.edges, next.url, input.signedIn), input.startUrl);
     authUrlsQueued = enqueueLinks(
       queue,

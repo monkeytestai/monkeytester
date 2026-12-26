@@ -34,6 +34,7 @@ import { MODEL_CREDENTIAL_RULE } from '../auth/contract.js';
 import { redactValue, secretsFor } from '../auth/redact.js';
 import { absorbPageSecrets } from '../auth/secrets.js';
 import { blockSensitiveClick, contactAbortOutcome, isOauthNavigation, refreshFormActions, submissionPolicy } from './sensitive.js';
+import { applicationContextBlock } from '../context.js';
 
 const ACTION_TOOLS = ['click', 'fill', 'goto', 'wait', 'assert_text', 'press', 'noop'] as const;
 const ACTION_LOCATORS = ['css', 'role', 'text', 'placeholder', 'label', 'testid'] as const;
@@ -503,6 +504,7 @@ export async function resolveAction(
   flow: TestFlow,
   step: TestStep,
   skeleton: PageSkeletonForLLM,
+  context?: string,
 ): Promise<ResolvedAction> {
 
   const prompt = `
@@ -549,7 +551,7 @@ Context:
   Expectation:    ${step.expectation || '(none stated)'}
   Current URL:    ${skeleton.url}
   Page title:     ${skeleton.title}
-
+${context?.trim() ? `\n${applicationContextBlock(context)}\n` : ''}
 Visible page skeleton (top of body):
   Headings: ${skeleton.headings.slice(0, 8).join(' | ') || '(none)'}
   Buttons:  ${skeleton.buttons.slice(0, 12).join(' | ') || '(none)'}

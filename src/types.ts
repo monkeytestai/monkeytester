@@ -806,6 +806,18 @@ export interface RunResult {
    */
   qaSuggestionSource?: QaSuggestionSource;
   /**
+   * Compact metadata for an optional application charter. Omitted when
+   * neither `--context` nor `--context-file` was supplied. Additive.
+   * Never a secret store: only source, size, truncation, and a short excerpt.
+   */
+  applicationContext?: {
+    supplied: true;
+    source: 'context' | 'context-file' | 'context+context-file';
+    bytes: number;
+    truncated?: boolean;
+    excerpt: string;
+  };
+  /**
    * Model errors and other engine warnings that are not site bugs.
    * Includes explorer summary failures. Additive in 0.7.0-beta.4.
    */
