@@ -223,7 +223,7 @@ function makeSuggestion(partial: Omit<QaSuggestion, 'id'>): QaSuggestion {
   return {
     ...partial,
     id: suggestionId(partial),
-    evidence: redact(partial.evidence).slice(0, 400),
+    evidence: sanitizeEvidence(redact(partial.evidence)).slice(0, 400),
     recommendation: redact(partial.recommendation).slice(0, 400),
     whyItMatters: redact(partial.whyItMatters).slice(0, 280),
     title: redact(partial.title).slice(0, 120),
@@ -793,7 +793,7 @@ export async function synthesiseSuggestionsDetailed(input: SuggestionRunInput): 
     const telemetry = compactTelemetry(input.run, input.siteMap, domains);
     const raw = await withTimeout(input.llm.generateJSON({
       label: 'persona.suggestions',
-      system: `You are ${persona.name}, a senior exploratory QA engineer. Return 3 to 5 distinct, high-value, non-bug advisory suggestions across different categories: ux-clarity, error-handling, state-resilience, accessibility, security-hygiene, conversion-friction. At most one suggestion per theme. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string that appears in that telemetry. Do not restate a verified issue. Do not invent a route, control, missing label, or missing <title>. A URL path segment such as "1" is not a document title. If documentTitle is omitted, do not claim the title is missing or equal to the path. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets.`,
+      system: `You are ${persona.name}, a senior exploratory QA engineer. Return 3 to 5 distinct, high-value, non-bug advisory suggestions across different categories: ux-clarity, error-handling, state-resilience, accessibility, security-hygiene, conversion-friction. At most one suggestion per theme. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string that appears in that telemetry. evidence must be a concise plain-English sentence a developer can read directly. Never put raw JSON, object literals, or internal field names such as styleNotes, kind, or pageUrl in evidence. Do not restate a verified issue. Do not invent a route, control, missing label, or missing <title>. A URL path segment such as "1" is not a document title. If documentTitle is omitted, do not claim the title is missing or equal to the path. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets.`,
       prompt: `${telemetry}\n\nReply with JSON only: {"suggestions":[{"title":"...","category":"ux-clarity|error-handling|state-resilience|accessibility|security-hygiene|testability|conversion-friction","priority":"high|medium|low","domain":"${domains[0] || 'general'}","pageUrl":"https://...","evidence":"...","recommendation":"...","whyItMatters":"..."}]}`,
       schema: LooseLlmSchema,
     }), timeoutMs);
@@ -894,7 +894,122 @@ export function buildSuggestionTelemetry(run: RunResult, siteMap: SiteMap | unde
 }
 
 function compactTelemetry(run: RunResult, siteMap: SiteMap | undefined, domains: string[]): string {
-  return JSON.stringify(buildSuggestionTelemetry(run, siteMap, domains));
+  return formatSuggestionTelemetry(buildSuggestionTelemetry(run, siteMap, domains));
+}
+
+function pathOf(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.pathname}${parsed.search}` || '/';
+  } catch {
+    return url;
+  }
+}
+
+function fieldLine(input: { type?: string; name?: string; label?: string; required?: boolean; autocomplete?: string }): string {
+  const name = input.label || input.name || input.type || 'field';
+  const bits = [input.type, name].filter(Boolean).join(' ');
+  const flags = [
+    input.required ? 'required' : '',
+    input.autocomplete ? `autocomplete ${input.autocomplete}` : '',
+  ].filter(Boolean);
+  return flags.length ? `${bits} (${flags.join(', ')})` : bits;
+}
+
+export function formatSuggestionTelemetry(telemetry: Record<string, unknown>): string {
+  const lines: string[] = [];
+  lines.push(`Start URL: ${String(telemetry.startUrl || '')}`);
+  const domains = Array.isArray(telemetry.domains) ? telemetry.domains.join(', ') : '';
+  if (domains) lines.push(`Detected domains: ${domains}`);
+  if (telemetry.outcome) lines.push(`Run outcome: ${String(telemetry.outcome)}`);
+
+  const pages = Array.isArray(telemetry.pages) ? telemetry.pages as Array<Record<string, unknown>> : [];
+  lines.push('Visited pages:');
+  for (const page of pages) {
+    const url = String(page.url || '');
+    const title = typeof page.documentTitle === 'string' && page.documentTitle.trim()
+      ? ` Document title: "${page.documentTitle.trim()}".`
+      : '';
+    lines.push(`- ${pathOf(url)}.${title} ${String(page.summary || '').trim()}`.trim());
+    const headings = Array.isArray(page.headings) ? page.headings.filter(Boolean).join('; ') : '';
+    if (headings) lines.push(`  Headings: ${headings}`);
+    const landmarks = Array.isArray(page.landmarks) ? page.landmarks.filter(Boolean).join(', ') : '';
+    if (landmarks) lines.push(`  Landmarks: ${landmarks}`);
+    const forms = Array.isArray(page.forms) ? page.forms as Array<Record<string, unknown>> : [];
+    for (const form of forms) {
+      const fields = Array.isArray(form.fields) ? (form.fields as Array<Record<string, unknown>>).map(field => fieldLine(field as never)).join('; ') : '';
+      lines.push(`  Form ${String(form.method || 'get').toUpperCase()} ${pathOf(String(form.action || ''))}${form.submit ? `, submit "${form.submit}"` : ''}${fields ? `. Fields: ${fields}` : ''}.`);
+    }
+    const controls = Array.isArray(page.controls) ? page.controls as Array<Record<string, unknown>> : [];
+    if (controls.length) {
+      lines.push(`  Controls: ${controls.map(control => `${control.kind || 'control'} "${control.label || '(no label)'}"${control.disabled ? ' (disabled)' : ''}`).join('; ')}`);
+    }
+    const inputs = Array.isArray(page.inputs) ? page.inputs as Array<Record<string, unknown>> : [];
+    if (inputs.length) {
+      lines.push(`  Inputs: ${inputs.map(input => fieldLine(input as never)).join('; ')}`);
+    }
+  }
+
+  const flows = Array.isArray(telemetry.testedFlows) ? telemetry.testedFlows as Array<Record<string, unknown>> : [];
+  lines.push('Tested flows:');
+  if (flows.length === 0) lines.push('- none');
+  for (const flow of flows) {
+    const observations = Array.isArray(flow.observations) ? flow.observations.filter(Boolean).join(' ') : '';
+    lines.push(`- ${flow.name || 'Flow'} on ${pathOf(String(flow.startUrl || ''))}: ${flow.status || 'unknown'}${observations ? `. ${observations}` : ''}`);
+  }
+
+  const issues = Array.isArray(telemetry.verifiedIssues) ? telemetry.verifiedIssues as Array<Record<string, unknown>> : [];
+  lines.push('Verified issues (do not restate these):');
+  if (issues.length === 0) lines.push('- none');
+  for (const issue of issues) {
+    lines.push(`- ${issue.title || 'Issue'}${issue.page ? ` on ${pathOf(String(issue.page))}` : ''}${issue.observed ? `. ${issue.observed}` : ''}`);
+  }
+
+  const notes = Array.isArray(telemetry.styleNotes) ? telemetry.styleNotes as Array<Record<string, unknown>> : [];
+  lines.push('Style notes:');
+  if (notes.length === 0) lines.push('- none');
+  for (const note of notes) {
+    const detail = String(note.detail || note.kind || 'Style note').replace(/\.$/, '');
+    lines.push(`- ${detail} on ${pathOf(String(note.pageUrl || ''))}`);
+  }
+
+  const network = Array.isArray(telemetry.networkAnomalies) ? telemetry.networkAnomalies as Array<Record<string, unknown>> : [];
+  lines.push('Network anomalies:');
+  if (network.length === 0) lines.push('- none');
+  for (const item of network) {
+    lines.push(`- ${item.method || 'GET'} ${pathOf(String(item.url || ''))}${item.status ? ` returned ${item.status}` : ''} on ${pathOf(String(item.pageUrl || ''))}`);
+  }
+  return lines.join('\n');
+}
+
+export function sanitizeEvidence(text: string): string {
+  let out = text.trim();
+  out = out.replace(/\b(?:styleNotes|verifiedIssues|testedFlows|networkAnomalies)\s*:\s*/gi, '');
+  out = out.replace(/\{[^{}]*\}/g, snippet => readableJsonSnippet(snippet) || snippet);
+  out = out.replace(/\b(?:kind|pageUrl|page_url|documentTitle|styleNotes)\b\s*[:=]\s*/gi, '');
+  out = out.replace(/["{}]/g, ' ').replace(/\s+/g, ' ').trim();
+  return out;
+}
+
+function readableJsonSnippet(snippet: string): string | undefined {
+  try {
+    const parsed = JSON.parse(snippet) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const detail = typeof parsed.detail === 'string' ? parsed.detail.trim()
+      : typeof parsed.evidence === 'string' ? parsed.evidence.trim()
+      : typeof parsed.title === 'string' ? parsed.title.trim()
+      : '';
+    const page = typeof parsed.pageUrl === 'string' ? parsed.pageUrl
+      : typeof parsed.page_url === 'string' ? parsed.page_url
+      : typeof parsed.url === 'string' ? parsed.url
+      : '';
+    if (detail && page) return `${detail.replace(/\.$/, '')} on ${pathOf(page)}`;
+    if (detail) return detail;
+    const values = Object.values(parsed).filter(value => typeof value === 'string' && value.trim()) as string[];
+    return values.length ? values.join(' ') : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function inventsUngroundedTitleClaim(suggestion: QaSuggestion, siteMap?: SiteMap): boolean {

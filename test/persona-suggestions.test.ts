@@ -12,6 +12,8 @@ import { resolvePersona, resolvePersonaSelection } from '../src/persona/registry
 import {
   buildSuggestionTelemetry,
   capturedDocumentTitle,
+  formatSuggestionTelemetry,
+  sanitizeEvidence,
   collapseThemes,
   deterministicSuggestions,
   filterSuggestions,
@@ -681,12 +683,50 @@ describe('document title facts and rich telemetry', () => {
       },
     };
     const synthesised = await synthesiseSuggestionsDetailed({ run, siteMap: map, llm });
-    expect(prompts.join('\n')).toContain('Canvas Tote Bag · Bench App');
-    expect(prompts.join('\n')).toContain('Do not invent a route, control, missing label, or missing <title>');
-    expect(prompts.join('\n')).not.toMatch(/"documentTitle":"1"/);
+    const prompt = prompts.join('\n');
+    expect(prompt).toContain('Canvas Tote Bag · Bench App');
+    expect(prompt).toContain('Do not invent a route, control, missing label, or missing <title>');
+    expect(prompt).toContain('plain-English sentence');
+    expect(prompt).toContain('- /product/1.');
+    expect(prompt).not.toMatch(/"documentTitle":"1"/);
+    expect(prompt).not.toContain('"styleNotes"');
     expect(synthesised.source.source).toBe('llm+deterministic');
     expect(synthesised.suggestions.length).toBeGreaterThanOrEqual(3);
     expect(synthesised.suggestions.length).toBeLessThanOrEqual(5);
     expect(new Set(synthesised.suggestions.map(item => item.category)).size).toBeGreaterThanOrEqual(3);
+  });
+
+  it('sanitizes raw styleNotes JSON into plain-English evidence', async () => {
+    const raw = 'styleNotes: {"kind":"description","pageUrl":"http://127.0.0.1:3100/product/1","detail":"No meta description."}';
+    expect(sanitizeEvidence(raw)).toBe('No meta description on /product/1');
+    const formatted = formatSuggestionTelemetry({
+      startUrl: `${ORIGIN}/product/1`,
+      domains: ['ecommerce'],
+      pages: [{ url: `${ORIGIN}/product/1`, summary: 'Product detail.' }],
+      testedFlows: [],
+      verifiedIssues: [],
+      styleNotes: [{ kind: 'description', pageUrl: `${ORIGIN}/product/1`, detail: 'No meta description.' }],
+      networkAnomalies: [],
+    });
+    expect(formatted).toContain('No meta description on /product/1');
+    expect(formatted).not.toContain('styleNotes');
+    expect(formatted).not.toContain('"kind"');
+
+    const map = site([page({ url: `${ORIGIN}/product/1`, title: 'Canvas Tote Bag · Bench App', summary: 'Product detail.' })]);
+    const parsed = parseLlmSuggestions({
+      suggestions: [{
+        title: 'Product page has no meta description',
+        category: 'ux-clarity',
+        priority: 'low',
+        pageUrl: `${ORIGIN}/product/1`,
+        evidence: raw,
+        recommendation: 'Add a concise meta description for the product page.',
+        whyItMatters: 'Search snippets and shared links otherwise show no summary.',
+      }],
+    }, emptyRun({ startUrl: `${ORIGIN}/product/1` }), map, 'ecommerce');
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].evidence).toBe('No meta description on /product/1');
+    expect(parsed[0].evidence).not.toContain('styleNotes');
+    expect(parsed[0].evidence).not.toContain('{');
   });
 });

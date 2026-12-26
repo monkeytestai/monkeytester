@@ -35,6 +35,8 @@ export {
   buildAdvisorySuggestions,
   buildSuggestionTelemetry,
   capturedDocumentTitle,
+  formatSuggestionTelemetry,
+  sanitizeEvidence,
   collapseThemes,
   deterministicSuggestions,
   filterSuggestions,
