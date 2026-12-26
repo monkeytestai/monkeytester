@@ -11,6 +11,7 @@ import { z } from 'zod';
 import type { LLM } from '../llm/index.js';
 import { alignVerdict, type OutcomeContext } from '../outcome.js';
 import type { RunResult } from '../types.js';
+import { applicationContextBlock } from '../context.js';
 
 const VerdictSchema = z.object({
   verdict: z.string().min(12).max(500),
@@ -36,7 +37,7 @@ export async function applyPlannerVerdict(
   outcome: ${run.outcome}
   confirmed bugs: ${run.bugs.length}
   ${run.outcome_reason ? `reason: ${run.outcome_reason}` : 'reason: (none)'}
-
+${_ctx.context?.trim() ? `\n${applicationContextBlock(_ctx.context)}\nA charter invariant may explain an observed failure. Never invent a bug from the charter alone.\n` : ''}
 Rules:
   - If confirmed bugs is greater than 0, describe the bug. Do not say the site worked smoothly, and do not say there were no bugs.
   - If confirmed bugs is 0, do not say there is a major bug, a critical bug, or a confirmed bug, and do not say "check right away".

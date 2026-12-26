@@ -73,6 +73,8 @@ npx monkeytest open
 | `--persona <id>` | `senior-qa` | `senior-qa`, `ux-skeptic`, `accessibility`, `security-hygiene` |
 | `--domain <id>` | `auto` | `auto`, `saas-app`, `ecommerce`, `forms-onboarding`, `content-directory` |
 | `--no-suggestions` | off | Omit advisory QA suggestions. They never fail CI. |
+| `--context <text>` | | Optional application charter: product goals, journeys, invariants, or focus areas |
+| `--context-file <path>` | | UTF-8 `.md` or `.txt` charter. Combined with `--context` when both are set. Capped at 12 KB. |
 
 `--depth basic` is 6 pages, 5 LLM flows, up to 5 page checks and 6 auth-negative flows outside that budget, and a 120 second cap. Page checks run before sign-up and model flows. Suggestions (missing autocomplete, viewport, or description, overflow without a viewport, third-party and unattributed page errors) are not bugs and do not change the exit code. See [Your first run](/getting-started/first-run).
 

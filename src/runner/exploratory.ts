@@ -26,6 +26,7 @@ import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
 import { serializeTrace, serializeTraceStep } from '../trace/serialize.js';
 import type { TraceStep } from '../types.js';
 import { personaPlannerGuidance } from '../persona/prompt.js';
+import { applicationContextBlock, applicationContextPromptSuffix } from '../context.js';
 
 export const EXPLORATORY_PREFIX = 'explore-';
 
@@ -56,6 +57,8 @@ export interface ExploratoryOptions {
   persona?: string;
   domain?: string;
   siteMap?: SiteMap;
+  /** Optional application charter. Additive. */
+  context?: string;
 }
 
 const ActionSchema = z.object({
@@ -278,7 +281,10 @@ async function explorePage(
         before,
         history,
         used,
-        personaPlannerGuidance(opts.siteMap, { persona: opts.persona, domain: opts.domain }),
+        [
+          personaPlannerGuidance(opts.siteMap, { persona: opts.persona, domain: opts.domain, context: opts.context }),
+          applicationContextPromptSuffix(opts.context),
+        ].filter(Boolean).join('\n'),
       );
       if (action.tool === 'stop') break;
       if (isDeniedExploratoryAction(action)) {
@@ -305,6 +311,7 @@ async function explorePage(
           ...consoleErrors,
           ...networkErrors,
         ],
+        context: opts.context,
       });
       const observation = [
         outcome.observation,

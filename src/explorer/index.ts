@@ -83,6 +83,7 @@ import {
 } from './queue.js';
 import { decideAuthGated, screenFingerprint } from './screens.js';
 import { signedInPageRecord } from './signedInPage.js';
+import { applicationContextBlock, contextMatchScore } from '../context.js';
 
 export interface ExploreOptions {
   /** Hard cap on how many pages the explorer visits. Default 8. */
@@ -126,6 +127,11 @@ export interface ExploreOptions {
    * `postLoginUrl` on a signed-in crawl.
    */
   landedPath?: string;
+  /**
+   * Optional application charter. When omitted, crawl order and prompts
+   * stay unchanged. Additive.
+   */
+  context?: string;
 }
 
 export async function explore(
@@ -153,6 +159,8 @@ async function exploreScoped(
 
   const visited = new Set<string>();
   const signedIn = Boolean(opts.storageState);
+  const charter = opts.context?.trim() || undefined;
+  let contextVisited = 0;
   const queue: CrawlQueueItem[] = seedCrawlQueue(startUrl, {
     signedIn,
     postLoginUrl: opts.postLoginUrl,
@@ -258,12 +266,17 @@ async function exploreScoped(
         pagesVisited: pages.length,
         maxPages,
         surfaceVisited,
+        context: charter,
+        contextVisited,
       });
       if (index < 0) break;
       const next = queue.splice(index, 1)[0];
       if (!next || wasVisited(visited, next.url)) continue;
       const requestedUrl = next.url;
       rememberVisited(visited, requestedUrl);
+      if (charter && contextMatchScore(`${next.url} ${next.hint || ''}`, charter) > 0) {
+        contextVisited += 1;
+      }
 
       const page = await context.newPage();
 
@@ -330,7 +343,7 @@ async function exploreScoped(
             interactive: [],
           };
         } else try {
-          summary = await summarisePageWithLLM(llm, url, skeleton);
+          summary = await summarisePageWithLLM(llm, url, skeleton, charter);
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err);
           logModelDetail(`explorer.summarisePage ${url}`, detail);
@@ -462,7 +475,7 @@ async function exploreScoped(
     // body text. That prompt was describing every page as empty.
     const overall = signedIn
       ? fallbackSiteSummary(startUrl, pages)
-      : await summariseSiteBestEffort(llm, startUrl, pages, (message, detail) => {
+      : await summariseSiteBestEffort(llm, startUrl, pages, charter, (message, detail) => {
         warnings.push(message, modelErrorWarning(detail));
         events.emit({
           phase: 'explorer', type: 'explore.warning',
@@ -1018,7 +1031,8 @@ export const PageSummarySchema = z.preprocess(
 async function summarisePageWithLLM(
   llm: LLM,
   url: string,
-  skeleton: PageSkeleton
+  skeleton: PageSkeleton,
+  context?: string,
 ): Promise<{ summary: string; authGated: boolean; interactive: SiteMapInteractive[] }> {
 
   const prompt = `
@@ -1051,7 +1065,7 @@ ${skeleton.inputs.length
 
 Visible text (excerpt):
 ${skeleton.visibleText || '(empty)'}
-
+${applicationContextBlock(context) ? `\n${applicationContextBlock(context)}\n` : ''}
 Reply with JSON only.
 `;
 
@@ -1125,7 +1139,8 @@ interface SiteSummaryFields {
 async function summariseSiteWithLLM(
   llm: LLM,
   startUrl: string,
-  pages: SiteMapPage[]
+  pages: SiteMapPage[],
+  context?: string,
 ): Promise<SiteSummaryFields> {
 
   if (pages.length === 0){
@@ -1151,7 +1166,7 @@ Start URL: ${startUrl}
 
 Pages visited:
 ${pages.map(p => `  - ${p.url}\n      title: ${p.title}\n      auth-gated: ${p.authGated}\n      summary: ${p.summary}\n      interactive: ${p.interactive.map(i => i.label).join(', ') || '(none)'}`).join('\n')}
-
+${applicationContextBlock(context) ? `\n${applicationContextBlock(context)}\n` : ''}
 Reply with JSON only.
 `;
 
@@ -1173,10 +1188,11 @@ async function summariseSiteBestEffort(
   llm: LLM,
   startUrl: string,
   pages: SiteMapPage[],
+  context: string | undefined,
   onFallback: (message: string, detail: string) => void,
 ): Promise<SiteSummaryFields> {
   try {
-    return await summariseSiteWithLLM(llm, startUrl, pages);
+    return await summariseSiteWithLLM(llm, startUrl, pages, context);
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     logModelDetail('explorer.summariseSite', detail);

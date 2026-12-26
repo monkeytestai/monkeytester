@@ -11,12 +11,15 @@ import { z } from 'zod';
 import type { LLM } from '../llm/index.js';
 import type { CompactPageState } from '../explorer/observe.js';
 import { visibleTextDiff } from '../explorer/observe.js';
+import { applicationContextBlock } from '../context.js';
 
 export interface StateJudgeInput {
   before: CompactPageState;
   after: CompactPageState;
   actions: string[];
   deterministicErrors?: string[];
+  /** Optional application charter. Additive. Never a substitute for observed evidence. */
+  context?: string;
 }
 
 export interface StateJudgeFinding {
@@ -253,7 +256,7 @@ export async function judgeStateDelta(llm: LLM | undefined, input: StateJudgeInp
 Never report a working validation error (for example rejecting an invalid promo code with a clear error message).
 Never report speculative missing features.
 Never guess exact item counts unless they contradict observed math or state.
-If nothing is clearly broken, return {"bugs":[]}.`,
+If nothing is clearly broken, return {"bugs":[]}.${input.context?.trim() ? `\n${applicationContextBlock(input.context)}\nA charter-stated business invariant may explain why an observed DOM, network, or UI state is a defect. Never report a bug from the charter alone.` : ''}`,
       prompt: `Actions:\n${input.actions.join('\n') || '(none)'}
 
 Before:

@@ -36,6 +36,8 @@
  *   --persona <id>        senior-qa | ux-skeptic | accessibility | security-hygiene
  *   --domain <id>         auto | saas-app | ecommerce | forms-onboarding | content-directory
  *   --no-suggestions      Omit advisory QA suggestions (enabled by default)
+ *   --context <text>      Optional application charter / testing brief
+ *   --context-file <path> UTF-8 .md or .txt charter file
  *
  * Exit codes:
  *   0  success / no blocking bugs / no bug still firing
@@ -88,6 +90,7 @@ import { blockingBugExitCode } from './persona/attach.js';
 import { resolveDomainOverride, resolvePersona } from './persona/registry.js';
 import { renderAdvisoryCli, renderRunHtml, renderRunMarkdown } from './persona/report.js';
 import type { DomainOverride, PersonaId } from './persona/types.js';
+import { resolveApplicationContext, type ResolvedApplicationContext } from './context.js';
 
 /* ── Tiny ANSI helpers (no chalk dep) ─────────────────────────────────── */
 
@@ -184,6 +187,10 @@ interface CommonOpts {
   suggestions: boolean;
   markdown: boolean;
   html: boolean;
+  /** Inline application charter. */
+  context?: string;
+  /** Path to a UTF-8 .md or .txt charter. */
+  contextFile?: string;
 }
 
 function defaultCommonOpts(): CommonOpts {
@@ -291,6 +298,18 @@ function parseArgs(argv: string[]): Parsed {
         break;
       }
       case '--no-suggestions':             out.opts.suggestions = false; break;
+      case '--context': {
+        const text = next();
+        if (text == null || text === '') die(2, '--context requires a short application brief');
+        out.opts.context = text;
+        break;
+      }
+      case '--context-file': {
+        const path = next();
+        if (!path) die(2, '--context-file requires a path to a UTF-8 .md or .txt file');
+        out.opts.contextFile = path;
+        break;
+      }
       case '--markdown':                   out.opts.markdown = true; break;
       case '--html':                       out.opts.html = true; break;
       case '--inbox': {
@@ -454,6 +473,16 @@ function buildLLMConfig(opts: CommonOpts): MonkeyLLMConfig {
 
 }
 
+function resolveCliContext(opts: CommonOpts): ResolvedApplicationContext | undefined {
+  try {
+    const resolved = resolveApplicationContext({ context: opts.context, contextFile: opts.contextFile });
+    if (resolved?.warning) console.error(resolved.warning);
+    return resolved;
+  } catch (err) {
+    die(2, err instanceof Error ? err.message : String(err));
+  }
+}
+
 function ensureLLMReady(opts: CommonOpts){
   if (opts.provider) return;
   const detected = detectProviderFromEnv();
@@ -516,6 +545,8 @@ Common flags (apply to most commands):
       --persona <id>         senior-qa (default) | ux-skeptic | accessibility | security-hygiene
       --domain <id>          auto (default) | saas-app | ecommerce | forms-onboarding | content-directory
       --no-suggestions       Omit advisory QA suggestions (non-blocking; on by default)
+      --context <text>       Optional application charter (product goals, journeys, invariants)
+      --context-file <path>  UTF-8 .md or .txt charter. Combined with --context when both are set
       --markdown             Print a stored report as Markdown (report)
       --html                 Print a stored report as HTML (report)
       --inbox <module>       Module that exports your InboxProvider (no hosted inbox)
@@ -546,6 +577,8 @@ Environment:
 
 Quick start:
   monkeytest run https://example.com
+  monkeytest run https://example.com --context "Focus on search and cart. Checkout is out of scope."
+  monkeytest run https://example.com --context-file ./app-charter.md
   monkeytest rerun                    # replay the latest trace, no LLM
   monkeytest verify --repeat 3        # is each known bug actually fixed?
   monkeytest diff prev latest         # see what changed
@@ -562,9 +595,10 @@ Scaffold a working directory with config defaults. Idempotent.`,
     explore: `monkeytest explore <url> [--max 8] [--flows 6] [--depth basic] [--no-headless]
 Crawl <url>, summarise pages, generate a TestPlan. Writes plan.json + shots/.
 --depth basic is Quick pass: 6 pages, 5 LLM flows, page checks outside that budget, 120s total.`,
-    run: `monkeytest run <url> [--max 8] [--flows 6] [--depth basic] [--quality balanced]
+    run: `monkeytest run <url> [--max 8] [--flows 6] [--depth basic] [--quality balanced] [--context <text>] [--context-file <path>]
 Run the full pipeline (explore + plan + run + triage). Writes plan.json,
 runs/<id>.json, and screenshots. Exits with code 1 if blocking bugs found.
+Default is zero-config unguided exploration. --context / --context-file add an optional application charter.
 --depth basic is Quick pass (6 pages, 5 LLM flows, page checks, 120s budget).
 Same-origin HTTP ≥500 responses fail the step (--no-fail-on-5xx opts out).
 The crawl reserves room for help/contact/about pages under a small --max.
@@ -804,11 +838,12 @@ async function cmdAuth(positional: string[], opts: CommonOpts) {
 
 async function cmdExplore(url: string | undefined, opts: CommonOpts){
   if (!url) die(2, 'Usage: monkeytest explore <url>');
+  const charter = resolveCliContext(opts);
   const prepared = await prepareAuth(url, opts);
   if (prepared.kind === 'blocked') return finishBlockedAuth(prepared.run, prepared.exitCode, opts);
   ensureLLMReady(opts);
 
-  const monkey = new Monkey({ llm: buildLLMConfig(opts), plannerModel: opts.plannerModel, strictOracles: true, failOn5xx: opts.failOn5xx, persona: opts.persona, domain: opts.domain, suggestions: opts.suggestions });
+  const monkey = new Monkey({ llm: buildLLMConfig(opts), plannerModel: opts.plannerModel, strictOracles: true, failOn5xx: opts.failOn5xx, persona: opts.persona, domain: opts.domain, suggestions: opts.suggestions, context: charter?.text });
   console.log(`\n→ Exploring ${tty(url, 'cyan')} (max ${opts.maxPages} pages, headless=${opts.headless})…\n`);
 
   const t0 = Date.now();
@@ -824,7 +859,8 @@ async function cmdExplore(url: string | undefined, opts: CommonOpts){
       pageTimeoutMs: opts.pageTimeoutMs,
       onPage: (p) => console.log(`  · visited [${p.authGated ? 'auth' : 'open'}] ${p.url} — ${truncate(p.summary, 80)}`),
     },
-    plan: { maxFlows: opts.maxFlows, focus: opts.focus, minFlows: opts.minFlows, maxPages: opts.maxPages, signupInbox: Boolean(opts.inboxModule || opts.inboxHttp), depth: opts.depth, persona: opts.persona, domain: opts.domain },
+    plan: { maxFlows: opts.maxFlows, focus: opts.focus, minFlows: opts.minFlows, maxPages: opts.maxPages, signupInbox: Boolean(opts.inboxModule || opts.inboxHttp), depth: opts.depth, persona: opts.persona, domain: opts.domain, context: charter?.text },
+    context: charter?.text,
   });
 
   const dt = ((Date.now() - t0) / 1000).toFixed(1);
@@ -843,6 +879,7 @@ async function cmdExplore(url: string | undefined, opts: CommonOpts){
 
 async function cmdRun(url: string | undefined, opts: CommonOpts){
   if (!url) die(2, 'Usage: monkeytest run <url>');
+  const charter = resolveCliContext(opts);
   const prepared = await prepareAuth(url, opts);
   if (prepared.kind === 'blocked') return finishBlockedAuth(prepared.run, prepared.exitCode, opts);
   ensureLLMReady(opts);
@@ -851,7 +888,7 @@ async function cmdRun(url: string | undefined, opts: CommonOpts){
   mkdirSync(screenshotsDir, { recursive: true });
 
   const inbox = await inboxFromOpts(opts);
-  const monkey = new Monkey({ llm: buildLLMConfig(opts), plannerModel: opts.plannerModel, strictOracles: true, failOn5xx: opts.failOn5xx, inbox, depth: opts.depth, persona: opts.persona, domain: opts.domain, suggestions: opts.suggestions });
+  const monkey = new Monkey({ llm: buildLLMConfig(opts), plannerModel: opts.plannerModel, strictOracles: true, failOn5xx: opts.failOn5xx, inbox, depth: opts.depth, persona: opts.persona, domain: opts.domain, suggestions: opts.suggestions, context: charter?.text });
   console.log(`\n→ Running ${tty(url, 'cyan')} (max ${opts.maxPages} pages, ${opts.maxFlows} flows, headless=${opts.headless})…\n`);
 
   const t0 = Date.now();
@@ -862,6 +899,7 @@ async function cmdRun(url: string | undefined, opts: CommonOpts){
     persona: opts.persona,
     domain: opts.domain,
     suggestions: opts.suggestions,
+    context: charter?.text,
     credentialsAvailable: prepared.kind === 'ready' || credentialsComplete(cliAuth),
     ...(credentialsComplete(cliAuth) ? { testAuth: { email: cliAuth.email, password: cliAuth.password } } : {}),
     explore: {
@@ -871,7 +909,7 @@ async function cmdRun(url: string | undefined, opts: CommonOpts){
       pageTimeoutMs: opts.pageTimeoutMs,
       onPage: (p) => console.log(`  · visited ${p.url}`),
     },
-    plan: { maxFlows: opts.maxFlows, focus: opts.focus, minFlows: opts.minFlows, maxPages: opts.maxPages, signupInbox: Boolean(opts.inboxModule || opts.inboxHttp), depth: opts.depth, credentialsAvailable: prepared.kind === 'ready' || credentialsComplete(cliAuth), persona: opts.persona, domain: opts.domain },
+    plan: { maxFlows: opts.maxFlows, focus: opts.focus, minFlows: opts.minFlows, maxPages: opts.maxPages, signupInbox: Boolean(opts.inboxModule || opts.inboxHttp), depth: opts.depth, credentialsAvailable: prepared.kind === 'ready' || credentialsComplete(cliAuth), persona: opts.persona, domain: opts.domain, context: charter?.text },
     run:  {
       screenshotsDir,
       headless: opts.headless,
@@ -1240,7 +1278,7 @@ function summarisePlan(plan: { flows: { name: string; kind: string; steps: unkno
   return `\n${tty('Plan', 'bold')}\n${lines.join('\n') || '  (no flows)'}${fallback}${plan.notes ? `\n  notes: ${plan.notes}` : ''}`;
 }
 
-function summariseRun(run: { outcome?: string; outcome_reason?: string; outcome_detail?: string; suggestions?: unknown[]; qaSuggestions?: unknown[]; persona?: { id: string; name: string; detectedDomains: string[] }; warnings?: string[]; stats: { flowsTotal: number; flowsPassed: number; flowsFailed: number; bugsCritical: number; bugsMajor: number; bugsMinor: number } }): string {
+function summariseRun(run: { outcome?: string; outcome_reason?: string; outcome_detail?: string; suggestions?: unknown[]; qaSuggestions?: unknown[]; persona?: { id: string; name: string; detectedDomains: string[] }; applicationContext?: { source: string; bytes: number; truncated?: boolean; excerpt: string }; warnings?: string[]; stats: { flowsTotal: number; flowsPassed: number; flowsFailed: number; bugsCritical: number; bugsMajor: number; bugsMinor: number } }): string {
   const { flowsTotal, flowsPassed, flowsFailed, bugsCritical, bugsMajor, bugsMinor } = run.stats;
   const outcome = run.outcome
     ? `\n  outcome:  ${tty(run.outcome, run.outcome === 'bugs_found' ? 'red' : run.outcome === 'clean' ? 'green' : 'yellow')}${run.outcome_reason ? ` (${run.outcome_reason})` : ''}`
@@ -1255,12 +1293,15 @@ function summariseRun(run: { outcome?: string; outcome_reason?: string; outcome_
   const persona = run.persona
     ? `\n  persona:  ${run.persona.name} (${run.persona.id})${run.persona.detectedDomains.length ? ` · ${run.persona.detectedDomains.join(', ')}` : ''}`
     : '';
+  const charter = run.applicationContext
+    ? `\n  context:  ${run.applicationContext.source} · ${run.applicationContext.bytes} bytes${run.applicationContext.truncated ? ' · truncated' : ''} · ${truncate(run.applicationContext.excerpt, 80)}`
+    : '';
   const warnings = run.warnings?.length
     ? `\n${run.warnings.map(warning => `  ${tty('warning:', 'yellow')} ${truncate(warning, 180)}`).join('\n')}`
     : '';
   return `\n${tty('Run', 'bold')}
   flows:    ${tty(`${flowsPassed}/${flowsTotal}`, flowsFailed === 0 ? 'green' : 'yellow')} passed, ${flowsFailed} failed
-  bugs:     ${tty(String(bugsCritical), bugsCritical ? 'red' : 'dim')} critical, ${tty(String(bugsMajor), bugsMajor ? 'yellow' : 'dim')} major, ${tty(String(bugsMinor), 'dim')} minor${suggestions}${advisory}${persona}${outcome}${detail}${warnings}`;
+  bugs:     ${tty(String(bugsCritical), bugsCritical ? 'red' : 'dim')} critical, ${tty(String(bugsMajor), bugsMajor ? 'yellow' : 'dim')} major, ${tty(String(bugsMinor), 'dim')} minor${suggestions}${advisory}${persona}${charter}${outcome}${detail}${warnings}`;
 }
 
 function printDiffSection(title: string, entries: { fingerprint: string; bug: BugReport }[], colour: keyof typeof c){

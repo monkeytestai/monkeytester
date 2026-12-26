@@ -56,6 +56,10 @@ export interface ExecutePipelineInput {
   signal: AbortSignal;
   /** Depth preset id. Additive. */
   depth?: string;
+  /** Optional inline application charter. Additive. */
+  context?: string;
+  /** Optional UTF-8 `.md` or `.txt` charter path. Additive. */
+  contextFile?: string;
 }
 
 export interface McpServerDeps {
@@ -88,9 +92,13 @@ const defaultDeps: McpServerDeps = {
       llm: input.llm,
       strictOracles: true,
       failOn5xx: true,
+      context: input.context,
+      contextFile: input.contextFile,
     });
     return monkey.executeAndTriage(input.url, {
       depth: input.depth,
+      context: input.context,
+      contextFile: input.contextFile,
       explore: {
         maxPages: input.maxPages,
         headless: true,
@@ -236,6 +244,8 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
           .optional()
           .default(180_000)
           .describe('Hard timeout in milliseconds (default 180000).'),
+        context: z.string().optional().describe('Optional application charter: product goals, journeys, or invariants.'),
+        contextFile: z.string().optional().describe('Optional UTF-8 .md or .txt charter path. Combined with context when both are set.'),
       },
       annotations: {
         readOnlyHint: false,
@@ -304,6 +314,8 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
             flowTimeoutMs: preset.flowTimeoutMs,
             totalBudgetMs: preset.totalBudgetMs,
             depth: preset.id,
+            context: args.context,
+            contextFile: args.contextFile,
             events,
             signal: controller.signal,
           });

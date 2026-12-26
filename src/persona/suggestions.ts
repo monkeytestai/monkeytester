@@ -9,8 +9,11 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { LLM } from '../llm/index.js';
-import type { BugReport, RunResult, SiteMap, SiteMapFormInput, SiteMapPage, Suggestion } from '../types.js';
+import type { BugReport, FlowResult, RunResult, SiteMap, SiteMapFormInput, SiteMapPage, Suggestion } from '../types.js';
 import { detectDomains } from './domains.js';
+import { applicationContextBlock } from '../context.js';
+import { looksLikeAuthUrl } from '../explorer/queue.js';
+import { isPublicAuthScreen } from '../explorer/screens.js';
 import { resolvePersona, resolvePersonaSelection } from './registry.js';
 import type {
   DomainOverride,
@@ -48,6 +51,8 @@ export interface SuggestionRunInput {
   domain?: DomainOverride | string;
   llm?: LLM;
   timeoutMs?: number;
+  /** Optional application charter. Additive. */
+  context?: string;
 }
 
 export interface SuggestionSynthesis {
@@ -318,7 +323,7 @@ function themeKey(item: QaSuggestion): string {
  */
 export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestion[] {
   const { run, siteMap } = input;
-  const domains = detectDomains(siteMap ?? emptySite(run), (input.domain as DomainOverride) || 'auto');
+  const domains = detectDomains(siteMap ?? emptySite(run), (input.domain as DomainOverride) || 'auto', input.context);
   const domain = domains[0] || 'general';
   const pages = observedPages(run, siteMap);
   const notes = styleNotes(run);
@@ -511,8 +516,8 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
   }
 
   const consoleHits = run.flows.flatMap(flow =>
-    flow.steps.flatMap(step => (step.consoleErrors ?? []).map(error => ({ url: flow.startUrl, error }))),
-  );
+    flow.steps.flatMap(step => (step.consoleErrors ?? []).map(error => ({ url: flow.startUrl, error, flow }))),
+  ).filter(hit => !isExpectedAuthConsole(hit.error.message, hit.flow, run, hit.url));
   for (const hit of consoleHits.slice(0, 3)) {
     if (SECRET_VALUE.test(hit.error.message) || BEARER_VALUE.test(hit.error.message) || SK_VALUE.test(hit.error.message)) continue;
     out.push(makeSuggestion({
@@ -529,8 +534,8 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
   }
 
   const slowOrFailed = run.flows.flatMap(flow =>
-    flow.steps.flatMap(step => (step.networkFailures ?? []).map(failure => ({ url: flow.startUrl, failure }))),
-  );
+    flow.steps.flatMap(step => (step.networkFailures ?? []).map(failure => ({ url: flow.startUrl, failure, flow }))),
+  ).filter(hit => !isExpectedAuthNetwork(hit.failure.status, hit.flow, run, hit.failure.url));
   for (const hit of slowOrFailed.slice(0, 2)) {
     out.push(makeSuggestion({
       title: 'A same-run network request failed',
@@ -545,21 +550,19 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
     }));
   }
 
-  if (siteMap?.pages.some(page => page.authGated) || (siteMap?.authSurfaces || []).length > 0) {
-    const authPage = siteMap?.pages.find(page => page.authGated) || siteMap?.pages[0];
-    if (authPage) {
-      out.push(makeSuggestion({
-        title: 'Auth wall was observed; confirm session expiry is explained',
-        category: 'security-hygiene',
-        priority: 'medium',
-        domain: domains.includes('saas-app') ? 'saas-app' : domain,
-        pageUrl: authPage.url,
-        evidence: `Crawl marked ${authPage.url} as auth-gated${(siteMap?.authSurfaces || []).length ? ` and noted surfaces: ${(siteMap?.authSurfaces || []).slice(0, 3).join(', ')}` : ''}.`,
-        recommendation: 'When a session expires, send the visitor to sign-in with a clear reason and return them to the original path. Never log credentials.',
-        whyItMatters: 'A silent bounce to login looks like data loss and hides session bugs.',
-        ruleId: 'auth-session-expiry',
-      }));
-    }
+  const authWall = observedAuthWallPage(siteMap, run);
+  if (authWall) {
+    out.push(makeSuggestion({
+      title: 'Auth wall was observed; confirm session expiry is explained',
+      category: 'security-hygiene',
+      priority: 'medium',
+      domain: domains.includes('saas-app') ? 'saas-app' : domain,
+      pageUrl: authWall.url,
+      evidence: `Crawl observed an auth wall at ${authWall.url}${authWall.detail ? `: ${authWall.detail}` : ''}.`,
+      recommendation: 'When a session expires, send the visitor to sign-in with a clear reason and return them to the original path. Never log credentials.',
+      whyItMatters: 'A silent bounce to login looks like data loss and hides session bugs.',
+      ruleId: 'auth-session-expiry',
+    }));
   }
 
   const persona = resolvePersona(input.persona);
@@ -582,13 +585,14 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
     }
   }
 
-  return selectDiverse(filterSuggestions(out, run, siteMap), persona.preferredCategories);
+  return selectDiverse(filterSuggestions(out, run, siteMap, input.context), persona.preferredCategories);
 }
 
 export function filterSuggestions(
   suggestions: QaSuggestion[],
   run: RunResult,
   siteMap?: SiteMap,
+  context?: string,
 ): QaSuggestion[] {
   const visited = visitedUrls(run, siteMap);
   const seen = new Set<string>();
@@ -601,6 +605,10 @@ export function filterSuggestions(
     }
     if (run.bugs.some(bug => suggestionRestatesBug(resolved, bug))) continue;
     if (inventsUngroundedTitleClaim(resolved, siteMap)) continue;
+    if (isExpectedAuthNoiseSuggestion(resolved, run)) continue;
+    if (isFalseAuthWallSuggestion(resolved, siteMap, run)) continue;
+    if (isEngineInternalMissSuggestion(resolved, run, siteMap)) continue;
+    if (contradictsCharterScope(resolved, context)) continue;
     const key = `${themeKey(resolved)}|${normaliseUrl(resolved.pageUrl)}`;
     if (seen.has(key)) continue;
     if (resolved.category === 'accessibility' && /has no accessible name/i.test(resolved.title)
@@ -827,18 +835,24 @@ export async function synthesiseSuggestionsDetailed(input: SuggestionRunInput): 
     debugSuggestionSource(source);
     return { suggestions: deterministic, source };
   }
-  const domains = detectDomains(input.siteMap ?? emptySite(input.run), (input.domain as DomainOverride) || 'auto');
+  const domains = detectDomains(input.siteMap ?? emptySite(input.run), (input.domain as DomainOverride) || 'auto', input.context);
   const persona = resolvePersona(input.persona);
   const timeoutMs = input.timeoutMs ?? 25_000;
   try {
-    const telemetry = compactTelemetry(input.run, input.siteMap, domains);
+    const telemetry = compactTelemetry(input.run, input.siteMap, domains, input.context);
+    const charter = applicationContextBlock(input.context);
     const raw = await withTimeout(input.llm.generateJSON({
       label: 'persona.suggestions',
-      system: `You are ${persona.name}, a senior exploratory QA engineer. Return 3 to 5 distinct, high-value, non-bug advisory suggestions across different categories: ux-clarity, error-handling, state-resilience, accessibility, security-hygiene, conversion-friction. At most one suggestion per theme. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string that appears in that telemetry. evidence must be a concise plain-English sentence a developer can read directly. Never put raw JSON, object literals, or internal field names such as styleNotes, kind, or pageUrl in evidence. Do not restate a verified issue. Do not invent a route, control, missing label, or missing <title>. NEVER claim a link, section, or control is missing from the page solely because it is absent from this truncated summary. Only comment on what WAS explicitly observed in the telemetry. A URL path segment such as "1" is not a document title. If documentTitle is omitted, do not claim the title is missing or equal to the path. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets.`,
+      system: `You are ${persona.name}, a senior exploratory QA engineer. Return 3 to 5 distinct, high-value, non-bug advisory suggestions across different categories: ux-clarity, error-handling, state-resilience, accessibility, security-hygiene, conversion-friction. At most one suggestion per theme. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string that appears in that telemetry. evidence must be a concise plain-English sentence a developer can read directly. Never put raw JSON, object literals, or internal field names such as styleNotes, kind, or pageUrl in evidence. Do not restate a verified issue. Do not invent a route, control, missing label, or missing <title>. NEVER claim a link, section, or control is missing from the page solely because it is absent from this truncated summary. Only comment on what WAS explicitly observed in the telemetry. A URL path segment such as "1" is not a document title. If documentTitle is omitted, do not claim the title is missing or equal to the path. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets. Do not treat an expected HTTP 401 or 403 from a negative sign-in probe as a defect when the UI already showed an error and the flow passed. Do not turn an inconclusive, skipped, or skeleton-miss engine observation into site-blaming advice.${charter ? ` Align suggestions with the application charter. Do not contradict explicit scope or non-goals.\n${charter}` : ''}`,
       prompt: `${telemetry}\n\nReply with JSON only: {"suggestions":[{"title":"...","category":"ux-clarity|error-handling|state-resilience|accessibility|security-hygiene|testability|conversion-friction","priority":"high|medium|low","domain":"${domains[0] || 'general'}","pageUrl":"https://...","evidence":"...","recommendation":"...","whyItMatters":"..."}]}`,
       schema: LooseLlmSchema,
     }), timeoutMs);
-    const llmSuggestions = parseLlmSuggestions(raw, input.run, input.siteMap, domains[0] || 'general');
+    const llmSuggestions = filterSuggestions(
+      parseLlmSuggestions(raw, input.run, input.siteMap, domains[0] || 'general'),
+      input.run,
+      input.siteMap,
+      input.context,
+    );
     if (llmSuggestions.length === 0) {
       const source = { source: 'deterministic-fallback' as const, reason: 'empty-after-filter' };
       debugSuggestionSource(source);
@@ -848,7 +862,7 @@ export async function synthesiseSuggestionsDetailed(input: SuggestionRunInput): 
     debugSuggestionSource(source);
     return {
       suggestions: selectDiverse(
-        filterSuggestions([...llmSuggestions, ...deterministic], input.run, input.siteMap),
+        filterSuggestions([...llmSuggestions, ...deterministic], input.run, input.siteMap, input.context),
         persona.preferredCategories,
       ),
       source,
@@ -912,19 +926,25 @@ export function buildSuggestionTelemetry(run: RunResult, siteMap: SiteMap | unde
     page: bug.page_url,
     observed: bug.observed.slice(0, 120),
   }));
-  const flows = run.flows.slice(0, 10).map(flow => ({
+  const flows = run.flows.filter(flow => !isEngineInternalFlow(flow)).slice(0, 10).map(flow => ({
     name: flow.name,
     status: flow.status,
     startUrl: flow.startUrl,
-    observations: flow.steps.slice(0, 4).map(step => step.observation.slice(0, 100)),
+    observations: flow.steps
+      .filter(step => !isEngineInternalObservation(step.observation, step.error))
+      .slice(0, 4)
+      .map(step => step.observation.slice(0, 100)),
   }));
   const network = run.flows.flatMap(flow =>
-    flow.steps.flatMap(step => (step.networkFailures ?? []).slice(0, 2).map(failure => ({
-      pageUrl: flow.startUrl,
-      url: failure.url,
-      status: failure.status,
-      method: failure.method,
-    }))),
+    flow.steps.flatMap(step => (step.networkFailures ?? [])
+      .filter(failure => !isExpectedAuthNetwork(failure.status, flow, run, failure.url))
+      .slice(0, 2)
+      .map(failure => ({
+        pageUrl: flow.startUrl,
+        url: failure.url,
+        status: failure.status,
+        method: failure.method,
+      }))),
   ).slice(0, 8);
   const notes = styleNotes(run).slice(0, 12).map(note => ({ kind: note.kind, pageUrl: note.pageUrl, detail: note.detail.slice(0, 120) }));
   return {
@@ -939,8 +959,11 @@ export function buildSuggestionTelemetry(run: RunResult, siteMap: SiteMap | unde
   };
 }
 
-function compactTelemetry(run: RunResult, siteMap: SiteMap | undefined, domains: string[]): string {
-  return formatSuggestionTelemetry(buildSuggestionTelemetry(run, siteMap, domains));
+function compactTelemetry(run: RunResult, siteMap: SiteMap | undefined, domains: string[], context?: string): string {
+  const telemetry = buildSuggestionTelemetry(run, siteMap, domains);
+  const formatted = formatSuggestionTelemetry(telemetry);
+  const block = applicationContextBlock(context);
+  return block ? `${formatted}\n${block}` : formatted;
 }
 
 function pathOf(url: string): string {
@@ -1103,4 +1126,219 @@ export async function buildAdvisorySuggestions(input: SuggestionRunInput): Promi
     suggestions: true,
   });
   return synthesiseSuggestionsDetailed({ ...input, persona: selection.persona.id, domain: selection.domainOverride });
+}
+
+const AUTH_REJECT_STATUS = new Set([401, 403]);
+const CONSOLE_AUTH_STATUS = /(?:status of |HTTP[/ ]|status[=: ]+)(401|403)\b|\b(401|403)\b.*(?:unauthorized|forbidden)|failed to load resource.*\b(401|403)\b/i;
+const UI_AUTH_ERROR = /\b(please enter the correct login details|incorrect|invalid|wrong password|login details|sign[- ]?in failed|authentication failed|unauthori[sz]ed|could not sign|couldn't sign|in-page error(?: was shown)?|auth request was rejected|rejected with HTTP\s*(?:401|403)|validation was shown)\b/i;
+const AUTH_ENDPOINT = /\/(?:api\/)?(?:auth|login|signin|sign-in|session|oauth)(?:\/|$|\?)|\/(?:login|signin|sign-in)(?:\/|$|\?)/i;
+const AUTH_PAGE = /\/(?:login|signin|sign-in|auth)(?:\/|$|\?)/i;
+const ENGINE_MISS = /visible skeleton|locator-unresolved|No element matched|Could not interpret this step automatically|appears in the visible skeleton|No ['"][^'"]+['"] (?:link|button|control) appears/i;
+const MISSING_HOOK = /\b(data-testid|test id|testid|stable (?:hook|selector|locator)|labelled hook|labeled hook)\b/i;
+
+export function isNegativeAuthFlow(flow: Pick<FlowResult, 'flowId' | 'name' | 'description' | 'steps' | 'startUrl'>): boolean {
+  if ((flow.flowId || '').startsWith('auth-neg-')) return true;
+  const blob = `${flow.name || ''} ${flow.description || ''} ${(flow.steps || []).map(step => `${step.action} ${step.observation || ''}`).join(' ')}`;
+  if (/\b(wrong password|invalid password|invalid login|incorrect password|negative (?:login|sign[- ]?in)|auth[- ]neg|wrong sign-in password)\b/i.test(blob)) {
+    return true;
+  }
+  return AUTH_PAGE.test(flow.startUrl || '') && /\b(sign[- ]?in|log[- ]?in|password)\b/i.test(blob) && /\b(wrong|invalid|incorrect|synthetic)\b/i.test(blob);
+}
+
+export function flowUiSurfacedAuthError(flow: Pick<FlowResult, 'steps'>): boolean {
+  const text = (flow.steps || []).map(step => step.observation || '').join(' ');
+  return UI_AUTH_ERROR.test(text);
+}
+
+export function passedNegativeAuthWithUiError(run: RunResult): boolean {
+  return run.flows.some(flow => flow.status === 'passed' && isNegativeAuthFlow(flow) && flowUiSurfacedAuthError(flow));
+}
+
+function looksLikeAuthTarget(url?: string): boolean {
+  return Boolean(url && (AUTH_ENDPOINT.test(url) || AUTH_PAGE.test(url)));
+}
+
+export function isExpectedAuthNetwork(
+  status: number | undefined,
+  flow: FlowResult,
+  run: RunResult,
+  failureUrl?: string,
+): boolean {
+  if (!status || !AUTH_REJECT_STATUS.has(status)) return false;
+  if (!passedNegativeAuthWithUiError(run)) return false;
+  if (flow.status === 'passed' && isNegativeAuthFlow(flow) && flowUiSurfacedAuthError(flow)) return true;
+  return looksLikeAuthTarget(failureUrl) || looksLikeAuthTarget(flow.startUrl);
+}
+
+export function isExpectedAuthConsole(message: string, flow: FlowResult, run: RunResult, pageUrl?: string): boolean {
+  if (!CONSOLE_AUTH_STATUS.test(message) && !(/\b(401|403)\b/.test(message) && /failed to load resource|unauthorized|forbidden/i.test(message))) {
+    return false;
+  }
+  if (!passedNegativeAuthWithUiError(run)) return false;
+  if (flow.status === 'passed' && isNegativeAuthFlow(flow) && flowUiSurfacedAuthError(flow)) return true;
+  return looksLikeAuthTarget(pageUrl) || looksLikeAuthTarget(flow.startUrl) || /failed to load resource/i.test(message);
+}
+
+const AUTH_NAV_LABEL = /\b(log[\s-]*in|sign[\s-]*in|sign[\s-]*up|register|create(?:\s+an?)?\s+account)\b/i;
+const LOGIN_GATE_COPY = /\b(sign[\s-]*in|log[\s-]*in|login|password|otp|one[- ]time)\b/i;
+const PUBLIC_CONTENT_PATH = /\/(?:about|shop|products?|collections?|cart|blog|docs|help|pricing|catalog)(?:\/|$|\?)/i;
+
+function pagePasswordFields(page: SiteMapPage): boolean {
+  const inputs = [...(page.inputs ?? []), ...(page.forms ?? []).flatMap(form => form.inputs ?? [])];
+  if (inputs.some(input => (input.type || '').toLowerCase() === 'password')) return true;
+  return (page.forms ?? []).some(form => (form.fields ?? []).some(field => /password/i.test(field)));
+}
+
+function pageLabels(page: SiteMapPage): string[] {
+  return [
+    ...(page.controls ?? []).map(control => control.label || ''),
+    ...page.interactive.map(item => item.label || ''),
+    ...(page.forms ?? []).map(form => form.submitLabel || ''),
+  ].map(label => label.trim()).filter(Boolean);
+}
+
+function isLoginSignInGate(page: SiteMapPage): boolean {
+  if (!looksLikeAuthUrl(page.url) && !isPublicAuthScreen(page.url)) return false;
+  if (pagePasswordFields(page)) return true;
+  return LOGIN_GATE_COPY.test(`${page.title} ${page.summary} ${(page.headings ?? []).join(' ')}`);
+}
+
+function looksLikePublicContentPage(page: SiteMapPage): boolean {
+  if (looksLikeAuthUrl(page.url) || isPublicAuthScreen(page.url)) return false;
+  if (pagePasswordFields(page)) return false;
+  let path = page.url;
+  try { path = new URL(page.url).pathname || '/'; } catch { /* keep raw */ }
+  if (path === '/' || path === '') return true;
+  if (PUBLIC_CONTENT_PATH.test(path) || PUBLIC_CONTENT_PATH.test(page.url)) return true;
+  const labels = pageLabels(page);
+  const publicLabels = labels.filter(label => !AUTH_NAV_LABEL.test(label));
+  return publicLabels.length > 0;
+}
+
+/**
+ * A public page with ordinary Log in / Sign up nav is not an auth wall.
+ * A wall is a login/sign-in gate, or a page whose primary content is gated.
+ */
+export function isGenuineAuthWallPage(page: SiteMapPage): boolean {
+  if (isLoginSignInGate(page)) return true;
+  if (!page.authGated) return false;
+  if (looksLikePublicContentPage(page)) return false;
+  return true;
+}
+
+export function observedAuthWallPage(
+  siteMap: SiteMap | undefined,
+  run?: RunResult,
+): { url: string; detail: string } | undefined {
+  const wall = siteMap?.pages.find(isGenuineAuthWallPage);
+  if (wall) {
+    return {
+      url: wall.url,
+      detail: isLoginSignInGate(wall)
+        ? 'the page is a sign-in gate'
+        : 'primary content is gated behind authentication',
+    };
+  }
+  const gated = run?.flows.find(flow =>
+    flow.steps.some(step =>
+      /redirect(?:ed)? to (?:the )?(?:sign[- ]?in|log[- ]?in|login)/i.test(step.observation || '')
+      || (step.networkFailures ?? []).some(failure =>
+        (failure.status === 401 || failure.status === 403)
+        && /document/i.test(failure.resourceType || 'document')
+        && !/\/api\//i.test(failure.url),
+      ),
+    ),
+  );
+  if (gated) {
+    return { url: gated.startUrl, detail: 'the run was redirected to sign-in or the view returned HTTP 401/403' };
+  }
+  return undefined;
+}
+
+export function isFalseAuthWallSuggestion(
+  suggestion: Pick<QaSuggestion, 'title' | 'evidence' | 'recommendation' | 'ruleId'>,
+  siteMap: SiteMap | undefined,
+  run: RunResult,
+): boolean {
+  const blob = `${suggestion.ruleId || ''} ${suggestion.title} ${suggestion.evidence} ${suggestion.recommendation}`;
+  if (!/auth-session-expiry|auth wall was observed|session expiry/i.test(blob)) return false;
+  return !observedAuthWallPage(siteMap, run);
+}
+
+export function isEngineInternalObservation(observation?: string, error?: string): boolean {
+  if (error === 'locator-unresolved') return true;
+  return ENGINE_MISS.test(observation || '');
+}
+
+export function isEngineInternalFlow(flow: FlowResult): boolean {
+  if (flow.status === 'inconclusive') return true;
+  const planned = flow.steps.filter(step => step.index > 0);
+  const body = planned.length > 0 ? planned : flow.steps;
+  if (body.length > 0 && body.every(step => step.status === 'skipped')) return true;
+  return flow.steps.some(step => step.status === 'skipped' && isEngineInternalObservation(step.observation, step.error));
+}
+
+function suggestionBlob(suggestion: Pick<QaSuggestion, 'title' | 'evidence' | 'recommendation' | 'whyItMatters'>): string {
+  return `${suggestion.title} ${suggestion.evidence} ${suggestion.recommendation} ${suggestion.whyItMatters}`;
+}
+
+export function isExpectedAuthNoiseSuggestion(
+  suggestion: Pick<QaSuggestion, 'title' | 'evidence' | 'recommendation' | 'whyItMatters' | 'pageUrl'>,
+  run: RunResult,
+): boolean {
+  if (!passedNegativeAuthWithUiError(run)) return false;
+  const blob = suggestionBlob(suggestion);
+  const mentionsAuthStatus = /\b(401|403)\b/.test(blob) || /failed to load resource/i.test(blob);
+  const mentionsSignInFailure = /\b(sign[- ]?in|login|auth)\b/i.test(blob)
+    && /\b(fail|failure|failed|401|403|unauthori[sz]ed|forbidden|non-revealing|error message)\b/i.test(blob);
+  if (!mentionsAuthStatus && !mentionsSignInFailure) return false;
+  return true;
+}
+
+export function isEngineInternalMissSuggestion(
+  suggestion: Pick<QaSuggestion, 'title' | 'evidence' | 'recommendation' | 'whyItMatters' | 'pageUrl'>,
+  run: RunResult,
+  siteMap?: SiteMap,
+): boolean {
+  const blob = suggestionBlob(suggestion);
+  if (ENGINE_MISS.test(blob)) return true;
+  const engineFlows = run.flows.filter(isEngineInternalFlow);
+  for (const flow of engineFlows) {
+    for (const step of flow.steps) {
+      const snippet = (step.observation || '').trim();
+      if (snippet.length >= 16 && blob.toLowerCase().includes(snippet.slice(0, 40).toLowerCase())) return true;
+    }
+  }
+  if (!MISSING_HOOK.test(blob)) return false;
+  if (engineFlows.length === 0) return false;
+  const labels = (siteMap?.pages ?? []).flatMap(page => [
+    ...(page.controls ?? []).map(control => control.label),
+    ...page.interactive.map(item => item.label),
+  ]).map(label => (label || '').trim()).filter(label => label.length >= 3);
+  if (labels.some(label => blob.toLowerCase().includes(label.toLowerCase()))) return true;
+  return engineFlows.some(flow => normaliseUrl(flow.startUrl) === normaliseUrl(suggestion.pageUrl) || blob.toLowerCase().includes((flow.name || '').toLowerCase()));
+}
+
+export function contradictsCharterScope(
+  suggestion: Pick<QaSuggestion, 'title' | 'evidence' | 'recommendation' | 'whyItMatters'>,
+  context?: string,
+): boolean {
+  const charter = context?.trim();
+  if (!charter) return false;
+  const scopeLines = charter.split(/\n+/).filter(line => /\b(out of scope|non-goal|non goal|do not test|don't test|not in scope)\b/i.test(line));
+  if (scopeLines.length === 0) return false;
+  const blocked = charterTokensFromScope(scopeLines.join(' '));
+  if (blocked.size === 0) return false;
+  const blob = suggestionBlob(suggestion).toLowerCase();
+  let hits = 0;
+  for (const token of blocked) if (blob.includes(token)) hits += 1;
+  return hits >= 1;
+}
+
+function charterTokensFromScope(text: string): Set<string> {
+  return new Set(
+    text.toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(token => token.length >= 4 && !/^(scope|goal|goals|test|tests|testing|this|that|with|from|have)$/.test(token)),
+  );
 }
