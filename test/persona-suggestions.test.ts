@@ -968,6 +968,84 @@ describe('advisory suggestion noise filters', () => {
     }, run)).toBe(true);
   });
 
+  it('suppresses expected 401 noise when the passed probe records an in-page error', () => {
+    const signinUrl = 'https://app.monkeytest.ai/signin';
+    const run = emptyRun({
+      startUrl: signinUrl,
+      flows: [
+        {
+          flowId: 'auth-neg-wrong-password',
+          name: 'Reject a wrong sign-in password',
+          description: 'One wrong-password attempt at https://app.monkeytest.ai/signin using a synthetic address.',
+          kind: 'edge_case',
+          startUrl: signinUrl,
+          status: 'passed',
+          steps: [{
+            index: 1,
+            action: 'Fill the email field, fill the password with a synthetic value, and click Sign in',
+            status: 'passed',
+            observation: 'An in-page error was shown and the auth request was rejected, the URL stayed on the auth page, and there was no HTTP 5xx or uncaught page error.',
+            networkFailures: [{ url: 'https://api.monkeytest.ai/api/auth', method: 'POST', status: 401 }],
+          }],
+          bugIds: [],
+          durationMs: 900,
+        },
+        {
+          flowId: 'check-console',
+          name: 'Page checks',
+          description: 'Console and network checks.',
+          kind: 'visual',
+          startUrl: signinUrl,
+          status: 'passed',
+          steps: [{
+            index: 0,
+            action: 'Open the sign-in page',
+            status: 'passed',
+            observation: 'The sign-in page loaded.',
+            consoleErrors: [{ level: 'error', message: 'Failed to load resource: the server responded with a status of 401' }],
+          }],
+          bugIds: [],
+          durationMs: 400,
+        },
+      ],
+    });
+    const map = site([
+      page({
+        url: signinUrl,
+        title: 'Sign in',
+        summary: 'Login form.',
+        inputs: [{ type: 'email', name: 'email', label: 'Email' }, { type: 'password', name: 'password', label: 'Password' }],
+      }),
+    ]);
+    const items = deterministicSuggestions({ run, siteMap: map });
+    expect(items.some(item => /401|403|same-run network request failed|console error/i.test(`${item.title} ${item.evidence}`))).toBe(false);
+    const telemetry = JSON.stringify(buildSuggestionTelemetry(run, map, ['saas-app']));
+    expect(telemetry).not.toMatch(/"status":401/);
+
+    const leaked = filterSuggestions([
+      suggestion({
+        title: 'Show a clear, non-revealing message after a failed sign-in attempt',
+        pageUrl: signinUrl,
+        evidence: 'POST https://api.monkeytest.ai/api/auth returned 401 after the wrong-password probe.',
+        recommendation: 'Show a clear, non-revealing message after a failed sign-in attempt.',
+        category: 'error-handling',
+      }),
+      suggestion({
+        title: 'A same-run network request failed',
+        pageUrl: signinUrl,
+        evidence: 'POST https://api.monkeytest.ai/api/auth 401',
+        category: 'state-resilience',
+      }),
+      suggestion({
+        title: 'Page logged a console error during the run',
+        pageUrl: signinUrl,
+        evidence: 'Console error on /signin: Failed to load resource: the server responded with a status of 401',
+        category: 'testability',
+      }),
+    ], run, map);
+    expect(leaked).toHaveLength(0);
+  });
+
   it('still reports a 401 when the negative login UI did not surface an error', () => {
     const run = emptyRun({
       startUrl: signin,

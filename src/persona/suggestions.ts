@@ -515,10 +515,9 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
 
   const consoleHits = run.flows.flatMap(flow =>
     flow.steps.flatMap(step => (step.consoleErrors ?? []).map(error => ({ url: flow.startUrl, error, flow }))),
-  );
+  ).filter(hit => !isExpectedAuthConsole(hit.error.message, hit.flow, run, hit.url));
   for (const hit of consoleHits.slice(0, 3)) {
     if (SECRET_VALUE.test(hit.error.message) || BEARER_VALUE.test(hit.error.message) || SK_VALUE.test(hit.error.message)) continue;
-    if (isExpectedAuthConsole(hit.error.message, hit.flow, run)) continue;
     out.push(makeSuggestion({
       title: 'Page logged a console error during the run',
       category: 'testability',
@@ -534,7 +533,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
 
   const slowOrFailed = run.flows.flatMap(flow =>
     flow.steps.flatMap(step => (step.networkFailures ?? []).map(failure => ({ url: flow.startUrl, failure, flow }))),
-  ).filter(hit => !isExpectedAuthNetwork(hit.failure.status, hit.flow, run));
+  ).filter(hit => !isExpectedAuthNetwork(hit.failure.status, hit.flow, run, hit.failure.url));
   for (const hit of slowOrFailed.slice(0, 2)) {
     out.push(makeSuggestion({
       title: 'A same-run network request failed',
@@ -937,7 +936,7 @@ export function buildSuggestionTelemetry(run: RunResult, siteMap: SiteMap | unde
   }));
   const network = run.flows.flatMap(flow =>
     flow.steps.flatMap(step => (step.networkFailures ?? [])
-      .filter(failure => !isExpectedAuthNetwork(failure.status, flow, run))
+      .filter(failure => !isExpectedAuthNetwork(failure.status, flow, run, failure.url))
       .slice(0, 2)
       .map(failure => ({
         pageUrl: flow.startUrl,
@@ -1130,14 +1129,19 @@ export async function buildAdvisorySuggestions(input: SuggestionRunInput): Promi
 
 const AUTH_REJECT_STATUS = new Set([401, 403]);
 const CONSOLE_AUTH_STATUS = /(?:status of |HTTP[/ ]|status[=: ]+)(401|403)\b|\b(401|403)\b.*(?:unauthorized|forbidden)|failed to load resource.*\b(401|403)\b/i;
-const UI_AUTH_ERROR = /\b(please enter the correct login details|incorrect|invalid|wrong password|login details|sign[- ]?in failed|authentication failed|unauthori[sz]ed|could not sign|couldn't sign)\b/i;
+const UI_AUTH_ERROR = /\b(please enter the correct login details|incorrect|invalid|wrong password|login details|sign[- ]?in failed|authentication failed|unauthori[sz]ed|could not sign|couldn't sign|in-page error(?: was shown)?|auth request was rejected|rejected with HTTP\s*(?:401|403)|validation was shown)\b/i;
+const AUTH_ENDPOINT = /\/(?:api\/)?(?:auth|login|signin|sign-in|session|oauth)(?:\/|$|\?)|\/(?:login|signin|sign-in)(?:\/|$|\?)/i;
+const AUTH_PAGE = /\/(?:login|signin|sign-in|auth)(?:\/|$|\?)/i;
 const ENGINE_MISS = /visible skeleton|locator-unresolved|No element matched|Could not interpret this step automatically|appears in the visible skeleton|No ['"][^'"]+['"] (?:link|button|control) appears/i;
 const MISSING_HOOK = /\b(data-testid|test id|testid|stable (?:hook|selector|locator)|labelled hook|labeled hook)\b/i;
 
-export function isNegativeAuthFlow(flow: Pick<FlowResult, 'flowId' | 'name' | 'description' | 'steps'>): boolean {
+export function isNegativeAuthFlow(flow: Pick<FlowResult, 'flowId' | 'name' | 'description' | 'steps' | 'startUrl'>): boolean {
   if ((flow.flowId || '').startsWith('auth-neg-')) return true;
-  const blob = `${flow.name || ''} ${flow.description || ''} ${(flow.steps || []).map(step => step.action).join(' ')}`;
-  return /\b(wrong password|invalid password|invalid login|incorrect password|negative (?:login|sign[- ]?in)|auth[- ]neg)\b/i.test(blob);
+  const blob = `${flow.name || ''} ${flow.description || ''} ${(flow.steps || []).map(step => `${step.action} ${step.observation || ''}`).join(' ')}`;
+  if (/\b(wrong password|invalid password|invalid login|incorrect password|negative (?:login|sign[- ]?in)|auth[- ]neg|wrong sign-in password)\b/i.test(blob)) {
+    return true;
+  }
+  return AUTH_PAGE.test(flow.startUrl || '') && /\b(sign[- ]?in|log[- ]?in|password)\b/i.test(blob) && /\b(wrong|invalid|incorrect|synthetic)\b/i.test(blob);
 }
 
 export function flowUiSurfacedAuthError(flow: Pick<FlowResult, 'steps'>): boolean {
@@ -1149,23 +1153,29 @@ export function passedNegativeAuthWithUiError(run: RunResult): boolean {
   return run.flows.some(flow => flow.status === 'passed' && isNegativeAuthFlow(flow) && flowUiSurfacedAuthError(flow));
 }
 
+function looksLikeAuthTarget(url?: string): boolean {
+  return Boolean(url && (AUTH_ENDPOINT.test(url) || AUTH_PAGE.test(url)));
+}
+
 export function isExpectedAuthNetwork(
   status: number | undefined,
   flow: FlowResult,
   run: RunResult,
+  failureUrl?: string,
 ): boolean {
   if (!status || !AUTH_REJECT_STATUS.has(status)) return false;
-  if (flow.status !== 'passed') return false;
-  if (!isNegativeAuthFlow(flow) || !flowUiSurfacedAuthError(flow)) return false;
-  return passedNegativeAuthWithUiError(run);
+  if (!passedNegativeAuthWithUiError(run)) return false;
+  if (flow.status === 'passed' && isNegativeAuthFlow(flow) && flowUiSurfacedAuthError(flow)) return true;
+  return looksLikeAuthTarget(failureUrl) || looksLikeAuthTarget(flow.startUrl);
 }
 
-export function isExpectedAuthConsole(message: string, flow: FlowResult, run: RunResult): boolean {
+export function isExpectedAuthConsole(message: string, flow: FlowResult, run: RunResult, pageUrl?: string): boolean {
   if (!CONSOLE_AUTH_STATUS.test(message) && !(/\b(401|403)\b/.test(message) && /failed to load resource|unauthorized|forbidden/i.test(message))) {
     return false;
   }
-  return isExpectedAuthNetwork(401, flow, run) || isExpectedAuthNetwork(403, flow, run)
-    || (flow.status === 'passed' && isNegativeAuthFlow(flow) && flowUiSurfacedAuthError(flow) && passedNegativeAuthWithUiError(run));
+  if (!passedNegativeAuthWithUiError(run)) return false;
+  if (flow.status === 'passed' && isNegativeAuthFlow(flow) && flowUiSurfacedAuthError(flow)) return true;
+  return looksLikeAuthTarget(pageUrl) || looksLikeAuthTarget(flow.startUrl) || /failed to load resource/i.test(message);
 }
 
 export function isEngineInternalObservation(observation?: string, error?: string): boolean {
@@ -1192,13 +1202,10 @@ export function isExpectedAuthNoiseSuggestion(
   if (!passedNegativeAuthWithUiError(run)) return false;
   const blob = suggestionBlob(suggestion);
   const mentionsAuthStatus = /\b(401|403)\b/.test(blob) || /failed to load resource/i.test(blob);
-  const mentionsSignInFailure = /\b(sign[- ]?in|login|auth)\b/i.test(blob) && /\b(fail|failure|401|403|unauthori[sz]ed|forbidden)\b/i.test(blob);
+  const mentionsSignInFailure = /\b(sign[- ]?in|login|auth)\b/i.test(blob)
+    && /\b(fail|failure|failed|401|403|unauthori[sz]ed|forbidden|non-revealing|error message)\b/i.test(blob);
   if (!mentionsAuthStatus && !mentionsSignInFailure) return false;
-  return run.flows.some(flow =>
-    flow.status === 'passed'
-    && isNegativeAuthFlow(flow)
-    && flowUiSurfacedAuthError(flow),
-  );
+  return true;
 }
 
 export function isEngineInternalMissSuggestion(
