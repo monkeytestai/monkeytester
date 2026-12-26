@@ -39,6 +39,16 @@ export interface QaSuggestion {
   evidence: string;
   recommendation: string;
   whyItMatters: string;
+  /** Stable heuristic id used to collapse the same theme across pages. Additive. */
+  ruleId?: string;
+}
+
+export type QaSuggestionSourceKind = 'llm+deterministic' | 'deterministic' | 'deterministic-fallback';
+
+export interface QaSuggestionSource {
+  source: QaSuggestionSourceKind;
+  /** Short machine reason when the LLM pass was skipped or fell back. Never a secret. */
+  reason?: string;
 }
 
 export interface PersonaDefinition {

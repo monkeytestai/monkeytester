@@ -25,6 +25,7 @@ The file under `.monkeytest/runs/` is a stored run: `{ schema, id, createdAt, en
 | `suggestions` | `Suggestion[]`. Style notes and page errors that are not site bugs. Omitted when empty. Not in `stats` or the verdict. |
 | `persona` | `{ id, name, detectedDomains }`. Active exploratory-tester persona. Additive. |
 | `qaSuggestions` | `QaSuggestion[]`. At most 5 advisory notes. Not bugs, not in `stats`, and not a reason to exit 1. Distinct from style-note `suggestions`. |
+| `qaSuggestionSource` | `{ source, reason? }`. `llm+deterministic`, `deterministic`, or `deterministic-fallback`. `reason` is a short machine code, never a secret. |
 | `warnings` | Model errors and a planner-fallback line. Not bugs. |
 | `flows` | `FlowResult[]` |
 | `bugs` | `BugReport[]`. Confirmed site bugs only. Suggestions are not in this list. |

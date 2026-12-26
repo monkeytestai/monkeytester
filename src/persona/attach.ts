@@ -36,7 +36,7 @@ export async function attachPersonaAndSuggestions(
     const { qaSuggestions: _dropped, ...rest } = run;
     return { ...rest, persona };
   }
-  const qaSuggestions = await buildAdvisorySuggestions({
+  const synthesised = await buildAdvisorySuggestions({
     run,
     siteMap: opts.siteMap,
     persona: selection.persona.id,
@@ -47,7 +47,8 @@ export async function attachPersonaAndSuggestions(
   return {
     ...run,
     persona,
-    ...(qaSuggestions.length ? { qaSuggestions } : {}),
+    qaSuggestionSource: synthesised.source,
+    ...(synthesised.suggestions.length ? { qaSuggestions: synthesised.suggestions } : {}),
   };
 }
 

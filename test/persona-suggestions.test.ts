@@ -10,13 +10,17 @@ import { detectDomains } from '../src/persona/domains.js';
 import { personaPlannerGuidance } from '../src/persona/prompt.js';
 import { resolvePersona, resolvePersonaSelection } from '../src/persona/registry.js';
 import {
+  collapseThemes,
   deterministicSuggestions,
   filterSuggestions,
   hasConcreteEvidence,
+  hasQuantityControl,
   parseLlmSuggestions,
   rankAndCap,
   suggestionRestatesBug,
   synthesiseSuggestions,
+  synthesiseSuggestionsDetailed,
+  unwrapLlmPayload,
 } from '../src/persona/suggestions.js';
 import { attachPersonaAndSuggestions, blockingBugExitCode } from '../src/persona/attach.js';
 import {
@@ -237,7 +241,7 @@ describe('deterministic advisory suggestions', () => {
     const bug: BugReport = {
       id: 'b1',
       fingerprint: 'abc',
-      title: 'Form fields on Sign in lack accessible names',
+      title: 'Form fields lack accessible names',
       severity: 'major',
       affectedFlow: 'login',
       reproSteps: [],
@@ -248,7 +252,7 @@ describe('deterministic advisory suggestions', () => {
       page_url: `${ORIGIN}/login`,
     };
     const item = suggestion({
-      title: 'Form fields on Sign in lack accessible names',
+      title: 'Form fields lack accessible names',
       pageUrl: `${ORIGIN}/login`,
       evidence: 'Crawl of the login form recorded unlabeled fields: email.',
       category: 'accessibility',
@@ -312,6 +316,131 @@ describe('LLM suggestion parser and fallback', () => {
     const afterJunk = await synthesiseSuggestions({ run, siteMap: unlabeled, llm: junk });
     expect(afterThrow.map(item => item.title)).toEqual(baseline.map(item => item.title));
     expect(afterJunk.map(item => item.title)).toEqual(baseline.map(item => item.title));
+    const fallback = await synthesiseSuggestionsDetailed({ run, siteMap: unlabeled, llm: throwing });
+    expect(fallback.source.source).toBe('deterministic-fallback');
+    expect(fallback.source.reason).toBe('llm-error');
+  });
+
+  it('parses fenced JSON and an OpenRouter choices envelope into distinct suggestions', async () => {
+    const payload = {
+      suggestions: [
+        {
+          title: 'Search has no empty-result recovery',
+          category: 'error-handling',
+          priority: 'medium',
+          pageUrl: `${ORIGIN}/`,
+          evidence: 'Home page listed a Search control and no Clear or empty-result hint.',
+          recommendation: 'Show a no-results message and a Clear action.',
+          why_it_matters: 'A blank search looks broken.',
+        },
+        {
+          title: 'Home landmark is missing a skip link',
+          category: 'accessibility',
+          priority: 'high',
+          page_url: `${ORIGIN}/`,
+          evidence: 'Home page crawl listed Search and no skip-to-content control.',
+          recommendation: 'Add a skip link to the main landmark.',
+          whyItMatters: 'Keyboard users otherwise tab through repeated chrome.',
+        },
+      ],
+    };
+    const fenced = '```json\n' + JSON.stringify(payload) + '\n```';
+    const openRouter = { choices: [{ message: { content: fenced } }] };
+    expect(unwrapLlmPayload(fenced)).toEqual(payload);
+    const parsed = parseLlmSuggestions(openRouter, run, map, 'content-directory');
+    expect(parsed.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(parsed.map(item => item.category)).size).toBeGreaterThanOrEqual(2);
+
+    const llm: LLM = {
+      providerLabel: 'openrouter:anthropic/claude-haiku-5.5',
+      async generateJSON() { return openRouter; },
+    };
+    const synthesised = await synthesiseSuggestionsDetailed({ run, siteMap: map, llm });
+    expect(synthesised.source.source).toBe('llm+deterministic');
+    expect(synthesised.suggestions.length).toBeGreaterThan(0);
+    expect(synthesised.suggestions.length).toBeLessThanOrEqual(5);
+    expect(new Set(synthesised.suggestions.map(item => item.title)).size).toBe(synthesised.suggestions.length);
+  });
+});
+
+describe('quantity guardrail and thematic diversity', () => {
+  it('does not treat hyphenated directory or product copy as a quantity control', () => {
+    const map = site([
+      page({
+        url: `${ORIGIN}/directory`,
+        title: 'Team directory',
+        summary: 'Browse full-time staff and part-time contractors. Sign-in is optional.',
+        controls: [{ kind: 'link', label: 'View profile', href: `${ORIGIN}/directory/add` }],
+      }),
+      page({
+        url: `${ORIGIN}/directory/add`,
+        title: 'Add listing',
+        summary: 'Add a well-known listing to the directory.',
+      }),
+      page({
+        url: `${ORIGIN}/product/1`,
+        title: 'Blue-widget',
+        summary: 'A mid-range product with a 30-day return window.',
+        controls: [{ kind: 'button', label: 'Add to cart' }],
+      }),
+    ], { siteType: 'ecommerce' });
+    expect(hasQuantityControl({
+      inputs: [],
+      forms: [],
+      controls: [{ kind: 'link', label: 'View profile' }],
+    })).toBe(false);
+    const items = deterministicSuggestions({ run: emptyRun({ startUrl: `${ORIGIN}/directory` }), siteMap: map });
+    expect(items.some(item => /quantity control/i.test(item.title))).toBe(false);
+  });
+
+  it('emits a quantity suggestion only when a qty field or paired stepper is present', () => {
+    const map = site([
+      page({
+        url: `${ORIGIN}/cart`,
+        title: 'Cart',
+        summary: 'Review items before checkout.',
+        inputs: [{ type: 'number', name: 'qty', label: 'Quantity' }],
+        controls: [
+          { kind: 'button', label: '+' },
+          { kind: 'button', label: '−' },
+        ],
+      }),
+    ], { siteType: 'ecommerce' });
+    const items = deterministicSuggestions({ run: emptyRun({ startUrl: `${ORIGIN}/cart` }), siteMap: map });
+    expect(items.some(item => item.ruleId === 'quantity-guardrail' || /quantity control/i.test(item.title))).toBe(true);
+  });
+
+  it('collapses the same heuristic across five pages and leaves room for other categories', () => {
+    const pages = [1, 2, 3, 4, 5].map(n => page({
+      url: `${ORIGIN}/product/${n}`,
+      title: `Product ${n}`,
+      summary: 'Catalog item.',
+      controls: [{ kind: 'button', label: '' }],
+      inputs: [{ type: 'text', name: `note-${n}` }],
+    }));
+    const map = site([
+      ...pages,
+      page({
+        url: `${ORIGIN}/search`,
+        title: 'Search',
+        summary: 'Search the catalog. No results.',
+        controls: [{ kind: 'button', label: 'Search' }],
+      }),
+    ], { siteType: 'ecommerce' });
+    const items = deterministicSuggestions({
+      run: emptyRun({ startUrl: `${ORIGIN}/product/1` }),
+      siteMap: map,
+    });
+    const iconNotes = items.filter(item => /icon-only control/i.test(item.title));
+    expect(iconNotes).toHaveLength(1);
+    expect(iconNotes[0].evidence).toMatch(/also seen on \d+ other pages/);
+    expect(new Set(items.map(item => item.ruleId || item.title)).size).toBe(items.length);
+    expect(new Set(items.map(item => item.category)).size).toBeGreaterThan(1);
+    const collapsed = collapseThemes([
+      suggestion({ title: 'Icon-only control has no accessible name', pageUrl: `${ORIGIN}/product/1`, evidence: 'Observed empty icon button on product 1.', ruleId: 'icon-only-control' }),
+      suggestion({ title: 'Icon-only control has no accessible name', pageUrl: `${ORIGIN}/product/2`, evidence: 'Observed empty icon button on product 2.', ruleId: 'icon-only-control' }),
+    ]);
+    expect(collapsed).toHaveLength(1);
   });
 });
 
@@ -345,6 +474,7 @@ describe('non-blocking CI guarantee', () => {
     ]);
     const attached = await attachPersonaAndSuggestions(emptyRun(), { siteMap: map, suggestions: true });
     expect(attached.persona?.id).toBe('senior-qa');
+    expect(attached.qaSuggestionSource?.source).toBe('deterministic');
     expect(attached.bugs).toEqual([]);
     expect(attached.suggestions).toBeUndefined();
     expect((attached.qaSuggestions ?? []).every(item => item.pageUrl && item.evidence)).toBe(true);

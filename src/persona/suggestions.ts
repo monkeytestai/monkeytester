@@ -18,6 +18,7 @@ import type {
   QaSuggestion,
   QaSuggestionCategory,
   QaSuggestionPriority,
+  QaSuggestionSource,
 } from './types.js';
 import {
   MAX_QA_SUGGESTIONS,
@@ -30,7 +31,9 @@ const ICON_ONLY = /^(?:[☰⋮⋯×✕✖+＋\-−–<>‹›«»★☆♥♡⚙
 const DESTRUCTIVE = /\b(delete|remove|destroy|discard|reset|clear all|unsubscribe)\b/i;
 const EMPTY_STATE = /\b(no (?:results|items|records|data|matches)|nothing (?:here|found)|empty|0 items|no products)\b/i;
 const SEARCHY = /\b(search|filter|query)\b/i;
-const QTY = /\b(qty|quantity|increment|decrement|\+|−|-)\b/i;
+const QTY_FIELD = /\b(qty|quantity)\b/i;
+const PLUS_CONTROL = /^(?:\+|＋|plus|increment|increase)$/i;
+const MINUS_CONTROL = /^(?:-|−|–|minus|decrement|decrease)$/i;
 
 export interface SuggestionRunInput {
   run: RunResult;
@@ -39,6 +42,11 @@ export interface SuggestionRunInput {
   domain?: DomainOverride | string;
   llm?: LLM;
   timeoutMs?: number;
+}
+
+export interface SuggestionSynthesis {
+  suggestions: QaSuggestion[];
+  source: QaSuggestionSource;
 }
 
 interface ObservedPage {
@@ -51,18 +59,7 @@ interface ObservedPage {
   controls: NonNullable<SiteMapPage['controls']>;
 }
 
-const LlmSuggestionSchema = z.object({
-  suggestions: z.array(z.object({
-    title: z.string(),
-    category: z.string(),
-    priority: z.string(),
-    domain: z.string().optional(),
-    pageUrl: z.string(),
-    evidence: z.string(),
-    recommendation: z.string(),
-    whyItMatters: z.string(),
-  }).passthrough()).optional(),
-}).passthrough();
+const LooseLlmSchema = z.unknown();
 
 export function suggestionId(parts: { pageUrl: string; title: string; category: string }): string {
   return createHash('sha1')
@@ -199,6 +196,7 @@ function makeSuggestion(partial: Omit<QaSuggestion, 'id'>): QaSuggestion {
     recommendation: redact(partial.recommendation).slice(0, 400),
     whyItMatters: redact(partial.whyItMatters).slice(0, 280),
     title: redact(partial.title).slice(0, 120),
+    ...(partial.ruleId ? { ruleId: partial.ruleId } : {}),
   };
 }
 
@@ -208,6 +206,39 @@ function inputLabel(input: SiteMapFormInput): string {
 
 function inputHasAccessibleName(input: SiteMapFormInput): boolean {
   return Boolean((input.label || '').trim() || (input.preceding || '').trim());
+}
+
+function inputLooksLikeQuantity(input: SiteMapFormInput): boolean {
+  const type = (input.type || '').toLowerCase();
+  const blob = `${input.name || ''} ${input.label || ''} ${input.id || ''} ${input.placeholder || ''}`;
+  return type === 'number' || QTY_FIELD.test(blob);
+}
+
+/**
+ * True only when the crawl recorded a real quantity or stepper control.
+ * Bare hyphens in body copy, product slugs, or "sign-in" do not count.
+ */
+export function hasQuantityControl(page: Pick<ObservedPage, 'inputs' | 'controls' | 'forms'>): boolean {
+  if (page.inputs.some(inputLooksLikeQuantity)) return true;
+  for (const form of page.forms ?? []) {
+    if ((form.inputs ?? []).some(inputLooksLikeQuantity)) return true;
+    if ((form.fields ?? []).some(field => QTY_FIELD.test(field))) return true;
+  }
+  const labels = page.controls.map(control => (control.label || '').trim());
+  const hasPlus = labels.some(label => PLUS_CONTROL.test(label));
+  const hasMinus = labels.some(label => MINUS_CONTROL.test(label));
+  return hasPlus && hasMinus;
+}
+
+function themeKey(item: QaSuggestion): string {
+  if (item.ruleId) return item.ruleId;
+  return item.title
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/"[^"]*"/g, ' ')
+    .replace(/\bon\s+[a-z0-9/_-]+/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
 }
 
 /**
@@ -229,7 +260,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
       if (unlabeled.length > 0) {
         const names = unlabeled.slice(0, 3).map(inputLabel).join(', ');
         out.push(makeSuggestion({
-          title: `Form fields on ${page.title || 'this page'} lack accessible names`,
+          title: 'Form fields lack accessible names',
           category: 'accessibility',
           priority: 'high',
           domain,
@@ -237,6 +268,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
           evidence: `Crawl of ${page.url} recorded form ${form.action || '(no action)'} with unlabeled fields: ${names}.`,
           recommendation: 'Give each field a visible label or aria-label that matches the control a keyboard user tabs to.',
           whyItMatters: 'Unlabelled fields block screen-reader users and make validation errors hard to attach to the right input.',
+          ruleId: 'form-unlabeled-fields',
         }));
       }
       const emailish = inputs.filter(item => /email|username|user/i.test(`${item.type || ''} ${item.name || ''} ${item.label || ''}`));
@@ -251,6 +283,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
           evidence: note.detail,
           recommendation: 'Set autocomplete="username" or autocomplete="email" on the identity field the crawl recorded.',
           whyItMatters: 'Password managers and mobile keyboards skip fields without autocomplete, which raises drop-off on sign-in.',
+          ruleId: 'missing-autocomplete',
         }));
       }
       if ((form.method || 'get').toLowerCase() === 'post' && inputs.length > 0) {
@@ -259,7 +292,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
         );
         if (observedSubmit || inputs.some(item => /required/i.test(`${item.label || ''} ${item.name || ''}`))) {
           out.push(makeSuggestion({
-            title: `POST form on ${page.title || 'this page'} needs an inline error path`,
+            title: 'POST form needs an inline error path',
             category: 'error-handling',
             priority: 'medium',
             domain,
@@ -267,6 +300,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
             evidence: `Crawl of ${page.url} recorded POST ${form.action || form.submitLabel || 'form'} with fields [${(form.fields || []).slice(0, 6).join(', ')}].`,
             recommendation: 'Show an inline error next to the invalid field after empty or malformed submit, and keep the typed values.',
             whyItMatters: 'A silent or page-level-only failure leaves the visitor guessing which field to fix.',
+            ruleId: 'post-form-inline-error',
           }));
         }
       }
@@ -275,7 +309,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
     for (const input of page.inputs) {
       if (!inputHasAccessibleName(input) && !(input.placeholder || '').trim() && input.type !== 'hidden') {
         out.push(makeSuggestion({
-          title: `Input "${inputLabel(input)}" has no accessible name`,
+          title: 'Input has no accessible name',
           category: 'accessibility',
           priority: 'high',
           domain,
@@ -283,6 +317,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
           evidence: `Crawl of ${page.url} listed input type=${input.type || 'text'} name=${input.name || '(none)'} with no label, aria-label, or preceding text.`,
           recommendation: 'Associate a label with this input, or set aria-label to the visible purpose of the field.',
           whyItMatters: 'Placeholder-only or nameless inputs disappear for assistive tech and fail WCAG name requirements.',
+          ruleId: 'input-unlabeled',
         }));
       }
     }
@@ -299,11 +334,12 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
           evidence: `Crawl of ${page.url} recorded a ${control.kind} whose visible label is "${label || '(empty)'}".`,
           recommendation: 'Give the icon button an aria-label or visible text that names the action.',
           whyItMatters: 'Icon-only controls are invisible to screen readers and ambiguous on mobile.',
+          ruleId: 'icon-only-control',
         }));
       }
       if (DESTRUCTIVE.test(label) && !/confirm|cancel|are you sure/i.test(page.text)) {
         out.push(makeSuggestion({
-          title: `Destructive control "${label}" has no observed confirm step`,
+          title: 'Destructive control has no observed confirm step',
           category: 'state-resilience',
           priority: 'high',
           domain,
@@ -311,6 +347,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
           evidence: `Crawl of ${page.url} listed "${label}" and the page text did not show a confirm, cancel, or "are you sure" guard.`,
           recommendation: 'Require an explicit confirm step, and keep the destructive action reversible when the product allows it.',
           whyItMatters: 'A single click that deletes or clears state is a common source of irreversible user error.',
+          ruleId: 'destructive-no-confirm',
         }));
       }
     }
@@ -325,6 +362,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
         evidence: `Observed empty-state copy on ${page.url}: "${truncateMatch(page.text, EMPTY_STATE)}".`,
         recommendation: 'Pair the empty state with one primary action or a sentence that tells the visitor how to populate the view.',
         whyItMatters: 'An empty list with no next step looks like a failed load and stalls conversion.',
+        ruleId: 'empty-state-guidance',
       }));
     }
 
@@ -338,19 +376,21 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
         evidence: `Page ${page.url} showed search/filter language together with empty-result copy and no Clear, Reset, or retry hint.`,
         recommendation: 'When a query returns nothing, say so and offer Clear or a suggested alternative.',
         whyItMatters: 'A blank result with no recovery path looks like a broken search.',
+        ruleId: 'search-empty-recovery',
       }));
     }
 
-    if (QTY.test(page.text) && domains.includes('ecommerce') && !/\b(min|max|only \d+ left|out of stock)\b/i.test(page.text)) {
+    if (hasQuantityControl(page) && !/\b(min|max|only \d+ left|out of stock)\b/i.test(page.text)) {
       out.push(makeSuggestion({
         title: 'Quantity control has no observed min/max guardrail',
         category: 'state-resilience',
         priority: 'medium',
-        domain: 'ecommerce',
+        domain: domains.includes('ecommerce') ? 'ecommerce' : domain,
         pageUrl: page.url,
-        evidence: `Crawl of ${page.url} showed quantity or increment/decrement language and no min, max, or stock guard in the observed text.`,
+        evidence: `Crawl of ${page.url} recorded a quantity field or paired increment/decrement controls and no min, max, or stock guard in the observed text.`,
         recommendation: 'Clamp quantity at 0 or 1, disable decrement at the floor, and say when stock is exhausted. Do not submit checkout.',
         whyItMatters: 'Unbounded quantity is a classic cart bug and a pricing surprise.',
+        ruleId: 'quantity-guardrail',
       }));
     }
 
@@ -364,6 +404,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
         evidence: `Crawl of ${page.url} showed step/continue language and no Back or Previous control in the observed labels.`,
         recommendation: 'Expose Back on each step after the first, and keep entered values when the visitor returns.',
         whyItMatters: 'A wizard that cannot go back forces a full restart after a typo.',
+        ruleId: 'wizard-missing-back',
       }));
     }
   }
@@ -379,6 +420,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
         evidence: note.detail,
         recommendation: 'Add a viewport meta tag so phones do not render a desktop layout.',
         whyItMatters: 'Without a viewport, tap targets shrink and horizontal overflow hides primary actions.',
+        ruleId: 'missing-viewport',
       }));
     }
     if (note.kind === 'overflow') {
@@ -391,6 +433,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
         evidence: note.detail,
         recommendation: 'Fix the overflowing container so the page fits a 375px viewport without sideways scroll.',
         whyItMatters: 'Horizontal overflow hides controls and fails mobile ergonomics.',
+        ruleId: 'mobile-overflow',
       }));
     }
   }
@@ -409,6 +452,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
       evidence: `Console ${hit.error.level} on ${hit.url}: ${hit.error.message.slice(0, 180)}`,
       recommendation: 'Reproduce the console error on this route and decide whether it is a first-party defect or third-party noise.',
       whyItMatters: 'Console errors often precede a silent UI failure that a happy-path script never asserts.',
+      ruleId: 'console-error',
     }));
   }
 
@@ -425,6 +469,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
       evidence: `${hit.failure.method} ${hit.failure.url} ${hit.failure.status ?? ''} ${hit.failure.failureText ?? ''}`.trim(),
       recommendation: 'Handle the failed request in the UI with a retry or an error state instead of a silent stall.',
       whyItMatters: 'A failed XHR with no feedback looks like a frozen page.',
+      ruleId: 'network-request-failed',
     }));
   }
 
@@ -440,6 +485,7 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
         evidence: `Crawl marked ${authPage.url} as auth-gated${(siteMap?.authSurfaces || []).length ? ` and noted surfaces: ${(siteMap?.authSurfaces || []).slice(0, 3).join(', ')}` : ''}.`,
         recommendation: 'When a session expires, send the visitor to sign-in with a clear reason and return them to the original path. Never log credentials.',
         whyItMatters: 'A silent bounce to login looks like data loss and hides session bugs.',
+        ruleId: 'auth-session-expiry',
       }));
     }
   }
@@ -458,12 +504,13 @@ export function deterministicSuggestions(input: SuggestionRunInput): QaSuggestio
           evidence: `Crawl of ${page.url} listed a password-type field named ${passwordInput.name || passwordInput.label || 'password'}. Values were not recorded.`,
           recommendation: 'Confirm the password field uses type=password, autocomplete=current-password or new-password, and is never echoed in the URL or page text.',
           whyItMatters: 'Password fields that leak into query strings or logs are a common client-side exposure.',
+          ruleId: 'password-field-hygiene',
         }));
       }
     }
   }
 
-  return rankAndCap(filterSuggestions(out, run, siteMap), persona.preferredCategories);
+  return selectDiverse(filterSuggestions(out, run, siteMap), persona.preferredCategories);
 }
 
 export function filterSuggestions(
@@ -475,21 +522,42 @@ export function filterSuggestions(
   const seen = new Set<string>();
   const kept: QaSuggestion[] = [];
   for (const item of suggestions) {
-    if (!hasConcreteEvidence(item)) continue;
-    if (!visited.has(normaliseUrl(item.pageUrl)) && ![...visited].some(url => normaliseUrl(item.pageUrl).startsWith(url) || url.startsWith(normaliseUrl(item.pageUrl)))) {
+    const resolved = { ...item, pageUrl: resolvePageUrl(item.pageUrl, run.startUrl) };
+    if (!hasConcreteEvidence(resolved)) continue;
+    if (!visited.has(normaliseUrl(resolved.pageUrl)) && ![...visited].some(url => normaliseUrl(resolved.pageUrl).startsWith(url) || url.startsWith(normaliseUrl(resolved.pageUrl)))) {
       continue;
     }
-    if (run.bugs.some(bug => suggestionRestatesBug(item, bug))) continue;
-    const key = `${normaliseUrl(item.pageUrl)}|${item.category}|${item.title.toLowerCase()}`;
+    if (run.bugs.some(bug => suggestionRestatesBug(resolved, bug))) continue;
+    const key = `${themeKey(resolved)}|${normaliseUrl(resolved.pageUrl)}`;
     if (seen.has(key)) continue;
-    if (item.category === 'accessibility' && /has no accessible name/i.test(item.title)
-      && kept.some(prev => normaliseUrl(prev.pageUrl) === normaliseUrl(item.pageUrl) && /lack accessible names/i.test(prev.title))) {
+    if (resolved.category === 'accessibility' && /has no accessible name/i.test(resolved.title)
+      && kept.some(prev => normaliseUrl(prev.pageUrl) === normaliseUrl(resolved.pageUrl) && /lack accessible names/i.test(prev.title))) {
       continue;
     }
     seen.add(key);
-    kept.push(item);
+    kept.push(resolved);
   }
-  return kept;
+  return collapseThemes(kept);
+}
+
+export function collapseThemes(suggestions: QaSuggestion[]): QaSuggestion[] {
+  const groups = new Map<string, QaSuggestion[]>();
+  for (const item of suggestions) {
+    const key = themeKey(item);
+    const list = groups.get(key) ?? [];
+    list.push(item);
+    groups.set(key, list);
+  }
+  const collapsed: QaSuggestion[] = [];
+  for (const group of groups.values()) {
+    const ranked = [...group].sort((a, b) => b.evidence.length - a.evidence.length);
+    const best = ranked[0];
+    const extra = ranked.length - 1;
+    collapsed.push(extra > 0
+      ? { ...best, evidence: `${best.evidence} (also seen on ${extra} other page${extra === 1 ? '' : 's'})`.slice(0, 400) }
+      : best);
+  }
+  return collapsed;
 }
 
 const PRIORITY_RANK: Record<QaSuggestionPriority, number> = { high: 0, medium: 1, low: 2 };
@@ -498,16 +566,109 @@ export function rankAndCap(
   suggestions: QaSuggestion[],
   preferred: readonly QaSuggestionCategory[] = [],
 ): QaSuggestion[] {
+  return selectDiverse(suggestions, preferred);
+}
+
+export function selectDiverse(
+  suggestions: QaSuggestion[],
+  preferred: readonly QaSuggestionCategory[] = [],
+): QaSuggestion[] {
   const pref = new Map(preferred.map((category, index) => [category, index]));
-  return [...suggestions]
-    .sort((a, b) => {
-      const priority = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
-      if (priority !== 0) return priority;
-      const category = (pref.get(a.category) ?? 99) - (pref.get(b.category) ?? 99);
-      if (category !== 0) return category;
-      return b.evidence.length - a.evidence.length;
-    })
-    .slice(0, MAX_QA_SUGGESTIONS);
+  const ranked = [...suggestions].sort((a, b) => {
+    const priority = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+    if (priority !== 0) return priority;
+    const category = (pref.get(a.category) ?? 99) - (pref.get(b.category) ?? 99);
+    if (category !== 0) return category;
+    return b.evidence.length - a.evidence.length;
+  });
+  const picked: QaSuggestion[] = [];
+  const usedCategories = new Set<string>();
+  for (const item of ranked) {
+    if (picked.length >= MAX_QA_SUGGESTIONS) break;
+    if (usedCategories.has(item.category)) continue;
+    picked.push(item);
+    usedCategories.add(item.category);
+  }
+  for (const item of ranked) {
+    if (picked.length >= MAX_QA_SUGGESTIONS) break;
+    if (picked.includes(item)) continue;
+    picked.push(item);
+  }
+  return picked;
+}
+
+export function unwrapLlmPayload(raw: unknown): unknown {
+  if (typeof raw === 'string') return parseJsonish(raw);
+  if (!raw || typeof raw !== 'object') return raw;
+  const record = raw as Record<string, unknown>;
+  if (Array.isArray(record.suggestions) || Array.isArray(record.qaSuggestions)) return record;
+  const choice = Array.isArray(record.choices) ? record.choices[0] : undefined;
+  if (choice && typeof choice === 'object') {
+    const message = (choice as { message?: { content?: unknown }; text?: unknown }).message;
+    const content = message?.content ?? (choice as { text?: unknown }).text;
+    if (typeof content === 'string') return parseJsonish(content);
+    if (content && typeof content === 'object') return unwrapLlmPayload(content);
+  }
+  for (const key of ['data', 'result', 'output', 'json', 'response', 'payload']) {
+    if (record[key] != null) return unwrapLlmPayload(record[key]);
+  }
+  return raw;
+}
+
+function parseJsonish(raw: string): unknown {
+  const trimmed = raw.trim();
+  const fence = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const body = fence ? fence[1] : trimmed;
+  try {
+    return JSON.parse(body);
+  } catch {
+    const match = body.match(/[\{\[][\s\S]*[\}\]]/);
+    if (!match) return raw;
+    try {
+      return JSON.parse(match[0]);
+    } catch {
+      return raw;
+    }
+  }
+}
+
+function readField(record: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+function normaliseCategory(value: string): QaSuggestionCategory | undefined {
+  const key = value.trim().toLowerCase().replace(/[_\s]+/g, '-');
+  if (isCategory(key)) return key;
+  if (key === 'a11y' || key === 'a11y-keyboard') return 'accessibility';
+  if (key === 'ux' || key === 'clarity') return 'ux-clarity';
+  if (key === 'security' || key === 'hygiene') return 'security-hygiene';
+  if (key === 'errors' || key === 'error') return 'error-handling';
+  if (key === 'state' || key === 'resilience') return 'state-resilience';
+  if (key === 'conversion' || key === 'friction') return 'conversion-friction';
+  return undefined;
+}
+
+function normalisePriority(value: string): QaSuggestionPriority | undefined {
+  const key = value.trim().toLowerCase();
+  if (isPriority(key)) return key;
+  if (key === 'p0' || key === 'critical') return 'high';
+  if (key === 'p1') return 'medium';
+  if (key === 'p2') return 'low';
+  return undefined;
+}
+
+function resolvePageUrl(pageUrl: string, startUrl: string): string {
+  const trimmed = pageUrl.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  try {
+    return new URL(trimmed, startUrl).toString();
+  } catch {
+    return trimmed;
+  }
 }
 
 export function parseLlmSuggestions(
@@ -516,21 +677,37 @@ export function parseLlmSuggestions(
   siteMap: SiteMap | undefined,
   domain: string,
 ): QaSuggestion[] {
-  const parsed = LlmSuggestionSchema.safeParse(raw);
-  if (!parsed.success) return [];
-  const rows = parsed.data.suggestions ?? [];
+  const unwrapped = unwrapLlmPayload(raw);
+  const rows = Array.isArray(unwrapped)
+    ? unwrapped
+    : unwrapped && typeof unwrapped === 'object'
+      ? ((unwrapped as { suggestions?: unknown; qaSuggestions?: unknown }).suggestions
+        ?? (unwrapped as { qaSuggestions?: unknown }).qaSuggestions
+        ?? [])
+      : [];
+  if (!Array.isArray(rows)) return [];
   const mapped: QaSuggestion[] = [];
   for (const row of rows) {
-    if (!isCategory(row.category) || !isPriority(row.priority)) continue;
+    if (!row || typeof row !== 'object') continue;
+    const record = row as Record<string, unknown>;
+    const category = normaliseCategory(readField(record, ['category', 'kind', 'type']));
+    const priority = normalisePriority(readField(record, ['priority', 'severity', 'rank'])) ?? 'medium';
+    const title = readField(record, ['title', 'name', 'headline']);
+    const pageUrl = resolvePageUrl(readField(record, ['pageUrl', 'page_url', 'url', 'page']), run.startUrl);
+    const evidence = readField(record, ['evidence', 'observed', 'detail', 'details']);
+    const recommendation = readField(record, ['recommendation', 'advice', 'fix', 'suggestion']);
+    const whyItMatters = readField(record, ['whyItMatters', 'why_it_matters', 'why', 'impact', 'rationale']);
+    if (!category || !title || !pageUrl || !evidence || !recommendation || !whyItMatters) continue;
     mapped.push(makeSuggestion({
-      title: row.title,
-      category: row.category,
-      priority: row.priority,
-      domain: row.domain || domain,
-      pageUrl: row.pageUrl,
-      evidence: row.evidence,
-      recommendation: row.recommendation,
-      whyItMatters: row.whyItMatters,
+      title,
+      category,
+      priority,
+      domain: readField(record, ['domain']) || domain,
+      pageUrl,
+      evidence,
+      recommendation,
+      whyItMatters,
+      ruleId: readField(record, ['ruleId', 'rule_id', 'id']) || undefined,
     }));
   }
   return filterSuggestions(mapped, run, siteMap);
@@ -556,29 +733,62 @@ async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
   }
 }
 
-export async function synthesiseSuggestions(input: SuggestionRunInput): Promise<QaSuggestion[]> {
+function fallbackReason(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/timed out/i.test(message)) return 'timeout';
+  if (/not valid JSON|did not match schema/i.test(message)) return 'invalid-json';
+  if (/API key|not configured/i.test(message)) return 'no-llm';
+  return 'llm-error';
+}
+
+function debugSuggestionSource(source: QaSuggestionSource): void {
+  if (!process.env.MONKEYTEST_DEBUG) return;
+  const reason = source.reason ? ` (${source.reason})` : '';
+  console.error(`[monkeytester] qa suggestions: ${source.source}${reason}`);
+}
+
+export async function synthesiseSuggestionsDetailed(input: SuggestionRunInput): Promise<SuggestionSynthesis> {
   const deterministic = deterministicSuggestions(input);
-  if (!input.llm) return deterministic;
+  if (!input.llm) {
+    const source = { source: 'deterministic' as const, reason: 'no-llm' };
+    debugSuggestionSource(source);
+    return { suggestions: deterministic, source };
+  }
   const domains = detectDomains(input.siteMap ?? emptySite(input.run), (input.domain as DomainOverride) || 'auto');
   const persona = resolvePersona(input.persona);
-  const timeoutMs = input.timeoutMs ?? 12_000;
+  const timeoutMs = input.timeoutMs ?? 25_000;
   try {
     const telemetry = compactTelemetry(input.run, input.siteMap, domains);
     const raw = await withTimeout(input.llm.generateJSON({
       label: 'persona.suggestions',
-      system: `You are ${persona.name}, a senior exploratory QA engineer. Distill at most 5 advisory suggestions from the observed run. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string observed on that page. Do not restate a verified bug. Do not invent a route or control. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets.`,
-      prompt: `${telemetry}\n\nReply with JSON: {"suggestions":[{"title":"...","category":"ux-clarity|error-handling|state-resilience|accessibility|security-hygiene|testability|conversion-friction","priority":"high|medium|low","domain":"${domains[0] || 'general'}","pageUrl":"https://...","evidence":"...","recommendation":"...","whyItMatters":"..."}]}`,
-      schema: LlmSuggestionSchema,
+      system: `You are ${persona.name}, a senior exploratory QA engineer. Distill 3 to 5 advisory suggestions from the observed run. Use distinct categories. At most one suggestion per theme. Every suggestion MUST cite a pageUrl from the telemetry and a concrete evidence string observed on that page. Do not restate a verified bug. Do not invent a route or control. Suggestions are non-blocking advice, not bugs. Never include passwords or secrets.`,
+      prompt: `${telemetry}\n\nReply with JSON only: {"suggestions":[{"title":"...","category":"ux-clarity|error-handling|state-resilience|accessibility|security-hygiene|testability|conversion-friction","priority":"high|medium|low","domain":"${domains[0] || 'general'}","pageUrl":"https://...","evidence":"...","recommendation":"...","whyItMatters":"..."}]}`,
+      schema: LooseLlmSchema,
     }), timeoutMs);
     const llmSuggestions = parseLlmSuggestions(raw, input.run, input.siteMap, domains[0] || 'general');
-    if (llmSuggestions.length === 0) return deterministic;
-    return rankAndCap(
-      filterSuggestions([...llmSuggestions, ...deterministic], input.run, input.siteMap),
-      persona.preferredCategories,
-    );
-  } catch {
-    return deterministic;
+    if (llmSuggestions.length === 0) {
+      const source = { source: 'deterministic-fallback' as const, reason: 'empty-after-filter' };
+      debugSuggestionSource(source);
+      return { suggestions: deterministic, source };
+    }
+    const source = { source: 'llm+deterministic' as const };
+    debugSuggestionSource(source);
+    return {
+      suggestions: selectDiverse(
+        filterSuggestions([...llmSuggestions, ...deterministic], input.run, input.siteMap),
+        persona.preferredCategories,
+      ),
+      source,
+    };
+  } catch (err) {
+    const source = { source: 'deterministic-fallback' as const, reason: fallbackReason(err) };
+    debugSuggestionSource(source);
+    return { suggestions: deterministic, source };
   }
+}
+
+export async function synthesiseSuggestions(input: SuggestionRunInput): Promise<QaSuggestion[]> {
+  return (await synthesiseSuggestionsDetailed(input)).suggestions;
 }
 
 function compactTelemetry(run: RunResult, siteMap: SiteMap | undefined, domains: string[]): string {
@@ -618,11 +828,11 @@ function truncateMatch(text: string, pattern: RegExp): string {
   return (match?.[0] || text).slice(0, 80);
 }
 
-export async function buildAdvisorySuggestions(input: SuggestionRunInput): Promise<QaSuggestion[]> {
+export async function buildAdvisorySuggestions(input: SuggestionRunInput): Promise<SuggestionSynthesis> {
   const selection = resolvePersonaSelection({
     persona: input.persona,
     domain: input.domain,
     suggestions: true,
   });
-  return synthesiseSuggestions({ ...input, persona: selection.persona.id, domain: selection.domainOverride });
+  return synthesiseSuggestionsDetailed({ ...input, persona: selection.persona.id, domain: selection.domainOverride });
 }

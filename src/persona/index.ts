@@ -33,14 +33,20 @@ export { detectDomains, domainPlannerGuidance, pageSignalText, siteSignalText } 
 export { personaPlannerGuidance, personaSummary } from './prompt.js';
 export {
   buildAdvisorySuggestions,
+  collapseThemes,
   deterministicSuggestions,
   filterSuggestions,
   hasConcreteEvidence,
+  hasQuantityControl,
   parseLlmSuggestions,
   rankAndCap,
+  selectDiverse,
   suggestionRestatesBug,
   synthesiseSuggestions,
+  synthesiseSuggestionsDetailed,
+  unwrapLlmPayload,
 } from './suggestions.js';
+export type { SuggestionSynthesis } from './suggestions.js';
 export {
   ADVISORY_HEADING,
   renderAdvisoryCli,

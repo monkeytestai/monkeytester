@@ -8,9 +8,9 @@
  */
 
 import type { AuthPublicMetadata } from './auth/contract.js';
-import type { PersonaSummary, QaSuggestion } from './persona/types.js';
+import type { PersonaSummary, QaSuggestion, QaSuggestionSource } from './persona/types.js';
 
-export type { PersonaSummary, QaSuggestion } from './persona/types.js';
+export type { PersonaSummary, QaSuggestion, QaSuggestionSource } from './persona/types.js';
 
 /* ── LLM configuration ────────────────────────────────────────────────── */
 
@@ -785,6 +785,12 @@ export interface RunResult {
    * Additive.
    */
   qaSuggestions?: QaSuggestion[];
+  /**
+   * Whether advisory suggestions came from the LLM synthesis pass plus
+   * deterministic heuristics, or from the deterministic list alone.
+   * Additive. Never a secret.
+   */
+  qaSuggestionSource?: QaSuggestionSource;
   /**
    * Model errors and other engine warnings that are not site bugs.
    * Includes explorer summary failures. Additive in 0.7.0-beta.4.
