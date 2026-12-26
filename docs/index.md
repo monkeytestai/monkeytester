@@ -15,6 +15,9 @@ hero:
       text: Quick start
       link: /getting-started/quick-start
     - theme: alt
+      text: Benchmarks
+      link: /benchmarks
+    - theme: alt
       text: How is this different?
       link: /guides/how-is-this-different
 
@@ -74,3 +77,5 @@ bunx monkeytest report
 :::
 
 The full path, including a no-key `npx` of `--help`, is the [quick start](/getting-started/quick-start). Hosted runs of the same engine are at [monkeytest.ai](https://monkeytest.ai).
+
+Verified scores, including the unseen 3-app holdout, live on [Benchmarks](/benchmarks).

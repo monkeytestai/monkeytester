@@ -89,6 +89,7 @@ export default defineConfig({
       { text: 'Get started', link: '/getting-started/quick-start' },
       { text: 'Guides', link: '/guides/how-is-this-different', activeMatch: '/guides/' },
       { text: 'Reference', link: '/reference/cli', activeMatch: '/reference/' },
+      { text: 'Benchmarks', link: '/benchmarks' },
       { text: 'Home', link: 'https://monkeytest.ai' },
       { text: 'Cloud', link: 'https://app.monkeytest.ai' },
       { text: 'GitHub', link: 'https://github.com/monkeytestai/monkeytester' },
@@ -103,6 +104,12 @@ export default defineConfig({
           { text: 'Installation', link: '/getting-started/installation' },
           { text: 'Your first run', link: '/getting-started/first-run' },
           { text: 'Reading the report', link: '/getting-started/reading-the-report' },
+        ],
+      },
+      {
+        text: 'Results',
+        items: [
+          { text: 'Benchmarks', link: '/benchmarks' },
         ],
       },
       {
