@@ -76,6 +76,11 @@ import {
   resolveAuthInvocation,
 } from './auth/index.js';
 import type { AuthOriginPolicy, AuthPublicMetadata, AuthStorageState } from './auth/contract.js';
+import {
+  credentialsComplete,
+  resolveCliAuthSecrets,
+} from './auth/demoCredentials.js';
+import { discoverDemoLogin, signInWithDemoCredentials, signInWithMemoryCredentials } from './auth/cliSignIn.js';
 
 /* ── Tiny ANSI helpers (no chalk dep) ─────────────────────────────────── */
 
@@ -156,6 +161,12 @@ interface CommonOpts {
   idpOrigins: string[];
   postLoginUrl?: string;
   postLoginSelector?: string;
+  /** Test account email. Prefer MONKEYTEST_AUTH_EMAIL. Never logged. */
+  authEmail?: string;
+  /** Test account password. Prefer MONKEYTEST_AUTH_PASSWORD. Never logged. */
+  authPassword?: string;
+  /** Opt in to demo credentials printed on a login page. */
+  useDemoCredentials: boolean;
   /** Default repo root for the `mcp` subcommand. */
   projectDir?: string;
 }
@@ -180,6 +191,7 @@ function defaultCommonOpts(): CommonOpts {
     deleteSession: false,
     passwordStdin: false,
     idpOrigins: [],
+    useDemoCredentials: false,
   };
 }
 
@@ -290,6 +302,19 @@ function parseArgs(argv: string[]): Parsed {
         break;
       }
       case '--password-stdin':         out.opts.passwordStdin = true; break;
+      case '--auth-email': {
+        const value = next();
+        if (!value) die(2, '--auth-email requires a test account email');
+        out.opts.authEmail = value;
+        break;
+      }
+      case '--auth-password': {
+        const value = next();
+        if (!value) die(2, '--auth-password requires a test account password. Prefer MONKEYTEST_AUTH_PASSWORD.');
+        out.opts.authPassword = value;
+        break;
+      }
+      case '--use-demo-credentials':    out.opts.useDemoCredentials = true; break;
       case '--idp-origin': {
         const origin = next();
         if (!origin) die(2, '--idp-origin requires an absolute origin');
@@ -464,6 +489,9 @@ Common flags (apply to most commands):
       --post-login-selector <css>  Selector that exists only after sign-in
       --password-stdin       Hidden prompt, or one stdin line when there is no TTY.
       --idp-origin <origin>  Extra origin allowed during sign-in. Repeatable.
+      --auth-email <email>   Test account email. Prefer MONKEYTEST_AUTH_EMAIL.
+      --auth-password <pw>   Test account password. Prefer MONKEYTEST_AUTH_PASSWORD. Never logged.
+      --use-demo-credentials Sign in with demo credentials printed on a local/test login page.
 
 Env vars named above are visible to the shell, CI logs, and process listings.
 Do not pass the password as an argument. The hosted product does not take these credentials.
@@ -614,8 +642,55 @@ async function prepareAuth(
 ): Promise<PreparedAuth> {
   const persist = Boolean(extra.persist || opts.saveSession);
   const fresh = Boolean(opts.passwordEnv || opts.passwordStdin);
-  const wants = opts.authManual || opts.useSession || fresh || persist || extra.prior?.outcome === 'authenticated';
+  const cliAuth = resolveCliAuthSecrets({ authEmail: opts.authEmail, authPassword: opts.authPassword });
+  const wantsCli = credentialsComplete(cliAuth);
+  const wantsDemo = opts.useDemoCredentials && !wantsCli && !fresh;
+  const wants = opts.authManual || opts.useSession || fresh || persist || extra.prior?.outcome === 'authenticated' || wantsCli || wantsDemo;
   if (!wants) return { kind: 'anonymous' };
+  if (wantsCli && !fresh && !opts.authManual && !opts.useSession) {
+    const signed = await signInWithMemoryCredentials({
+      targetUrl: url,
+      email: cliAuth.email,
+      password: cliAuth.password,
+      headless: opts.headless,
+      postLoginUrl: opts.postLoginUrl,
+      postLoginSelector: opts.postLoginSelector,
+    });
+    if (!signed.ok) {
+      const run = triage(authBlockedRun(url, signed.metadata));
+      return { kind: 'blocked', run, exitCode: authProcessExit(signed.metadata.outcome, signed.setup) };
+    }
+    return {
+      kind: 'ready',
+      storageState: signed.storageState,
+      authOrigin: signed.authOrigin,
+      metadata: signed.metadata,
+    };
+  }
+  if (wantsDemo) {
+    const found = await discoverDemoLogin(url, opts.headless);
+    if (found) {
+      opts.authEmail = found.credentials.email;
+      opts.authPassword = found.credentials.password;
+    }
+    const signed = await signInWithDemoCredentials({
+      targetUrl: url,
+      optedIn: true,
+      headless: opts.headless,
+      loginUrl: found?.loginUrl,
+    });
+    if (signed?.ok) {
+      return {
+        kind: 'ready',
+        storageState: signed.storageState,
+        authOrigin: signed.authOrigin,
+        metadata: signed.metadata,
+      };
+    }
+    if (!opts.authManual && !opts.useSession && !fresh && !persist && extra.prior?.outcome !== 'authenticated') {
+      return { kind: 'anonymous' };
+    }
+  }
   if (opts.sessionTtl && !persist) die(2, '--session-ttl applies when saving a session (--save-session or auth login).');
   let sessionTtlMs: number | undefined;
   try { sessionTtlMs = parseTtl(opts.sessionTtl); }
@@ -707,7 +782,7 @@ async function cmdExplore(url: string | undefined, opts: CommonOpts){
       pageTimeoutMs: opts.pageTimeoutMs,
       onPage: (p) => console.log(`  · visited [${p.authGated ? 'auth' : 'open'}] ${p.url} — ${truncate(p.summary, 80)}`),
     },
-    plan: { maxFlows: opts.maxFlows, focus: opts.focus, minFlows: opts.minFlows, maxPages: opts.maxPages, signupInbox: Boolean(opts.inboxModule || opts.inboxHttp) },
+    plan: { maxFlows: opts.maxFlows, focus: opts.focus, minFlows: opts.minFlows, maxPages: opts.maxPages, signupInbox: Boolean(opts.inboxModule || opts.inboxHttp), depth: opts.depth },
   });
 
   const dt = ((Date.now() - t0) / 1000).toFixed(1);
@@ -734,12 +809,16 @@ async function cmdRun(url: string | undefined, opts: CommonOpts){
   mkdirSync(screenshotsDir, { recursive: true });
 
   const inbox = await inboxFromOpts(opts);
-  const monkey = new Monkey({ llm: buildLLMConfig(opts), plannerModel: opts.plannerModel, strictOracles: true, failOn5xx: opts.failOn5xx, inbox });
+  const monkey = new Monkey({ llm: buildLLMConfig(opts), plannerModel: opts.plannerModel, strictOracles: true, failOn5xx: opts.failOn5xx, inbox, depth: opts.depth });
   console.log(`\n→ Running ${tty(url, 'cyan')} (max ${opts.maxPages} pages, ${opts.maxFlows} flows, headless=${opts.headless})…\n`);
 
   const t0 = Date.now();
+  const cliAuth = resolveCliAuthSecrets({ authEmail: opts.authEmail, authPassword: opts.authPassword });
   const { siteMap, plan, run } = await monkey.executeAndTriage(url, {
     ...(authBind(prepared, opts) ? { auth: authBind(prepared, opts) } : {}),
+    depth: opts.depth,
+    credentialsAvailable: prepared.kind === 'ready' || credentialsComplete(cliAuth),
+    ...(credentialsComplete(cliAuth) ? { testAuth: { email: cliAuth.email, password: cliAuth.password } } : {}),
     explore: {
       maxPages: opts.maxPages,
       headless: opts.headless,
@@ -747,13 +826,14 @@ async function cmdRun(url: string | undefined, opts: CommonOpts){
       pageTimeoutMs: opts.pageTimeoutMs,
       onPage: (p) => console.log(`  · visited ${p.url}`),
     },
-    plan: { maxFlows: opts.maxFlows, focus: opts.focus, minFlows: opts.minFlows, maxPages: opts.maxPages, signupInbox: Boolean(opts.inboxModule || opts.inboxHttp) },
+    plan: { maxFlows: opts.maxFlows, focus: opts.focus, minFlows: opts.minFlows, maxPages: opts.maxPages, signupInbox: Boolean(opts.inboxModule || opts.inboxHttp), depth: opts.depth, credentialsAvailable: prepared.kind === 'ready' || credentialsComplete(cliAuth) },
     run:  {
       screenshotsDir,
       headless: opts.headless,
       stepTimeoutMs: opts.stepTimeoutMs,
       flowTimeoutMs: opts.flowTimeoutMs,
       totalBudgetMs: opts.totalBudgetMs,
+      depth: opts.depth,
       onEvent: (evt) => {
         if (evt.type === 'flow.start') console.log(`  ▶ ${tty(evt.flow.name, 'magenta')}`);
         if (evt.type === 'step.complete'){

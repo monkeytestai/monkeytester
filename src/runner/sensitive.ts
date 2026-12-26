@@ -37,12 +37,20 @@ export interface SubmissionPolicy {
    * values. Hidden fields do not count. Cleared after the action.
    */
   contactEmpty?: boolean;
+  /**
+   * Empty-state playbook on a page with no card fields. Payment wording
+   * may run so an unhandled 4xx/5xx on the empty submit is observed.
+   * Real card forms stay blocked.
+   */
+  emptyStateProbe?: boolean;
 }
 
 const policies = new WeakMap<Page, SubmissionPolicy>();
 const formActions = new WeakMap<Page, string[]>();
 /** Action URLs of forms classified as contact, enquiry, feedback, or quote. */
 const contactActions = new WeakMap<Page, string[]>();
+const cardFieldPages = new WeakMap<Page, boolean>();
+const chatComposerPages = new WeakMap<Page, boolean>();
 
 /**
  * Machine code for a flow that would have sent a contact, enquiry, feedback,
@@ -206,10 +214,18 @@ function isNewsletterOnly(signals: ContactSignals): boolean {
  * Search boxes, password forms, and newsletter-only forms are not contact forms.
  * A link that only opens the page is not a submit.
  */
+export function isChatComposer(signals: ContactSignals): boolean {
+  const blob = `${signals.fields || ''}\n${signals.button || ''}\n${signals.intent || ''}\n${signals.pageUrl || ''}\n${signals.actionUrl || ''}`;
+  if (/\brole\s*=\s*["']?log\b/i.test(blob)) return true;
+  if (/\b(chat|assistant|composer|message log|quick[- ]?prompt)\b/i.test(blob)) return true;
+  return false;
+}
+
 export function isContactSubmit(signals: ContactSignals): boolean {
   if (hasPasswordField(signals.fields)) return false;
   if (isSearchSignals(signals)) return false;
   if (isNewsletterOnly(signals)) return false;
+  if (isChatComposer(signals)) return false;
   if (signals.inForm === false) return false;
   const fields = signals.fields || '';
   const button = signals.button || '';
@@ -251,9 +267,11 @@ export function isContactRequest(input: {
   url: string;
   body?: string | null;
   contactActionUrls?: string[];
+  chatComposer?: boolean;
 }): boolean {
   if (isAnalyticsBeaconUrl(input.url)) return false;
   if (/\/search(?:\/|$)/i.test(input.url)) return false;
+  if (input.chatComposer) return false;
   if (contactActionPath(input.url)) return true;
   const names = fieldNamesFromBody(input.body).split('\n').map(name => name.trim()).filter(Boolean);
   const contactName = names.some(name => CONTACT_FIELD.test(name) && !/^(q|query|search)$/i.test(name));
@@ -403,6 +421,19 @@ export async function refreshFormActions(page: Page): Promise<void> {
     });
   }).catch(() => [] as Array<{ action: string; method: string; fields: string; button: string; pageUrl: string }>);
   formActions.set(page, forms.map(form => form.action).filter(action => /^https?:/i.test(action)));
+  const pageSignals = await page.evaluate(() => {
+    const fields = Array.from(document.querySelectorAll('input, textarea, select')).map(el => {
+      const input = el as HTMLInputElement;
+      return `${input.name || ''} ${input.id || ''} ${input.getAttribute('aria-label') || ''} ${input.placeholder || ''}`;
+    }).join(' ');
+    const chat = Boolean(
+      document.querySelector('[role="log"], [aria-label*="chat" i], [aria-label*="assistant" i], [class*="chat" i], [class*="message-log" i]'),
+    );
+    const cards = /\b(card|cvv|cvc|expiry|payment)\b/i.test(fields);
+    return { chat, cards };
+  }).catch(() => ({ chat: false, cards: true }));
+  chatComposerPages.set(page, pageSignals.chat);
+  cardFieldPages.set(page, pageSignals.cards);
   contactActions.set(page, forms.filter(form => isContactSubmit({
     actionUrl: form.action,
     pageUrl: form.pageUrl,
@@ -478,6 +509,7 @@ export async function blockSensitiveRequest(route: Route, page: Page): Promise<b
     url,
     body,
     contactActionUrls: contactActions.get(page),
+    chatComposer: chatComposerPages.get(page) === true,
   })) {
     const empty = policy.contactEmpty === true || !submissionHasPayload(body);
     policy.blocked = empty ? `contact-empty ${url}` : `contact ${url}`;
@@ -487,6 +519,9 @@ export async function blockSensitiveRequest(route: Route, page: Page): Promise<b
   const kind = sensitiveKindFromText(`${url}\n${body || ''}`);
   const validation = kind ? isValidationPayload(body || '', kind) : false;
   const payload = kind === 'payment' || kind === 'deletion' || (Boolean(kind) && submissionHasPayload(body) && !validation);
+  if (kind === 'payment' && policy.emptyStateProbe && cardFieldPages.get(page) === false) {
+    return false;
+  }
   if (kind && payload && !allowsSensitiveSubmit(kind, policy)) {
     policy.blocked = `${kind} ${url}`;
     await route.abort('blockedbyclient').catch(() => {});
@@ -529,6 +564,14 @@ export async function blockSensitiveClick(
   if (allowsSensitiveSubmit(kind, policy)) return undefined;
   // A link to the checkout page is not the payment submit.
   if ((kind === 'payment' || kind === 'deletion') && control?.tag === 'a' && !control.inForm) return undefined;
+  // Empty-state probes may click a primary action when the page has no card fields.
+  if (kind === 'payment') {
+    const cardFields = await page.evaluate(() => {
+      const fields = Array.from(document.querySelectorAll('input, textarea, select')) as HTMLInputElement[];
+      return fields.some(el => /\b(card|cvv|cvc|expiry|payment)\b/i.test(`${el.name || ''} ${el.id || ''} ${el.getAttribute('aria-label') || ''} ${el.placeholder || ''}`));
+    }).catch(() => true);
+    if (!cardFields) return undefined;
+  }
   if (kind !== 'payment' && kind !== 'deletion') {
     const filled = await page.evaluate(() => {
       const fields = Array.from(document.querySelectorAll('input, textarea')) as HTMLInputElement[];
@@ -553,6 +596,7 @@ async function contactClickRefusal(
   control?: { tag?: string; inForm?: boolean; text?: string; locator?: Locator },
 ): Promise<string | undefined> {
   const signals = await contactSignalsFor(page, actionText, control);
+  if (chatComposerPages.get(page) || isChatComposer(signals)) return undefined;
   if (!isContactSubmit(signals)) return undefined;
   const filled = await controlFormFilled(page, control?.locator);
   if (!filled) {

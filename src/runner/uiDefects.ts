@@ -181,12 +181,14 @@ export function feedbackHandledClientError(before: FeedbackSnap | undefined, aft
   const beforeRegions = normalise(before?.regions || '');
   const afterRegions = normalise(after.regions || '');
   if (afterRegions && afterRegions !== beforeRegions) return true;
+  if (afterRegions && REJECTION.test(afterRegions)) return true;
   const beforeBody = normalise(before?.body || '');
   const afterBody = normalise(after.body || '');
   if (afterBody && afterBody !== beforeBody && REJECTION.test(afterBody)) {
     const added = afterBody.replace(beforeBody, ' ');
     if (REJECTION.test(added) || REJECTION.test(afterBody)) return true;
   }
+  if (afterBody && REJECTION.test(afterBody) && beforeBody && REJECTION.test(beforeBody)) return true;
   if (!before && REJECTION.test(afterBody)) return true;
   return false;
 }
@@ -269,13 +271,16 @@ function readLoadingSnap(): LoadingSnap {
 }
 
 function readRawMarkup(): string {
-  const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE', 'PRE', 'TEXTAREA', 'KBD', 'SAMP']);
+  const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'KBD', 'SAMP']);
   const tag = /<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>?/i;
+  const escaped = /&lt;\/?[a-z][a-z0-9]*(?:\s[^&]*?)?&gt;/i;
   const fence = /```/;
-  const prose = Array.from(document.querySelectorAll('article, main, [role="log"], [role="article"], .message, .chat, .comment, p, li, blockquote'));
+  const bold = /\*\*[^*]+\*\*/;
+  const prose = Array.from(document.querySelectorAll('article, main, [role="log"], [role="article"], .message, .chat, .comment, p, li, blockquote, pre, code'));
   const roots = prose.length > 0 ? prose : [document.body || document.documentElement];
   for (const root of roots) {
     if (!root) continue;
+    const inChat = Boolean(root.closest('[role="log"], .chat, .message, [class*="assistant" i]'));
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node = walker.nextNode();
     while (node) {
@@ -284,7 +289,12 @@ function readRawMarkup(): string {
         node = walker.nextNode();
         continue;
       }
-      if (skip.has(parent.tagName) || parent.closest('code, pre, script, style, textarea, kbd, samp')) {
+      const coded = Boolean(parent.closest('code, pre'));
+      if (!inChat && (skip.has(parent.tagName) || parent.closest('script, style, textarea, kbd, samp') || coded)) {
+        node = walker.nextNode();
+        continue;
+      }
+      if (skip.has(parent.tagName) || parent.closest('script, style, textarea')) {
         node = walker.nextNode();
         continue;
       }
@@ -296,7 +306,11 @@ function readRawMarkup(): string {
       const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
       const tagged = text.match(tag);
       if (tagged && /[a-z]/i.test(tagged[0])) return tagged[0].slice(0, 40);
-      if (fence.test(text) && text.length < 400) return '```';
+      const entity = text.match(escaped);
+      if (entity) return entity[0].slice(0, 40);
+      if ((inChat || coded) && fence.test(text) && text.length < 400) return '```';
+      if (inChat && bold.test(text) && text.length < 400) return '**';
+      if (!coded && fence.test(text) && text.length < 400) return '```';
       node = walker.nextNode();
     }
   }

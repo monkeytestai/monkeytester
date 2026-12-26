@@ -25,6 +25,7 @@ import { estimateCostUsd, MODEL_PRICES, type TokenCostStep } from '../src/llm/pr
 import { isOwnAutomationBug } from '../src/automation/signatures.js';
 import { findUncrawledReferences } from '../src/planner/inventory.js';
 import type { BugReport, LLMUsageEvent, RunResult, TestPlan } from '../src/types.js';
+import { credentialsComplete, resolveCliAuthSecrets } from '../src/auth/demoCredentials.js';
 import {
   parseRoutingFlag,
   resolveBakeoffRoute,
@@ -140,10 +141,41 @@ function isFalsePositiveCandidate(bug: BugReport): boolean {
   return /autocomplete|tap target|viewport|meta description|h1/i.test(text);
 }
 
+export function resolveBakeoffAuth(
+  argv: string[],
+  manifest?: GroundTruthManifest,
+  env: NodeJS.ProcessEnv = process.env,
+): { email: string; password: string } | undefined {
+  const fromFlags = resolveCliAuthSecrets({
+    authEmail: arg('--auth-email', argv),
+    authPassword: arg('--auth-password', argv),
+    env,
+  });
+  if (credentialsComplete(fromFlags)) return { email: fromFlags.email, password: fromFlags.password };
+  const extra = manifest as GroundTruthManifest & {
+    auth?: { email?: string; password?: string };
+    credentials?: { email?: string; password?: string };
+    testAuth?: { email?: string; password?: string };
+  } | undefined;
+  const supplied = extra?.auth || extra?.credentials || extra?.testAuth;
+  if (supplied?.email && supplied?.password) return { email: supplied.email, password: supplied.password };
+  return undefined;
+}
+
 function loadManifest(path: string | undefined): GroundTruthManifest | undefined {
   if (!path) return undefined;
   try {
-    return parseManifest(JSON.parse(readFileSync(resolve(path), 'utf8')));
+    const raw = JSON.parse(readFileSync(resolve(path), 'utf8')) as GroundTruthManifest & {
+      auth?: { email?: string; password?: string };
+      credentials?: { email?: string; password?: string };
+      testAuth?: { email?: string; password?: string };
+    };
+    const parsed = parseManifest(raw);
+    return Object.assign(parsed, {
+      ...(raw.auth ? { auth: raw.auth } : {}),
+      ...(raw.credentials ? { credentials: raw.credentials } : {}),
+      ...(raw.testAuth ? { testAuth: raw.testAuth } : {}),
+    });
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(2);
@@ -206,7 +238,7 @@ function runOptionsFor(preset: DepthPreset): {
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.includes('-h') || argv.includes('--help')) {
-    console.log('npx tsx scripts/bakeoff.ts --urls <url>[,<url>...] --models <id>[,<id>...] [--runs N] [--depths basic,standard,deep] [--routing auto|direct|openrouter] [--planner-timeout-ms 120000] [--allow-invalid] [--reset-url <url>] [--manifest manifest.json] [--out bakeoff.json]');
+    console.log('npx tsx scripts/bakeoff.ts --urls <url>[,<url>...] --models <id>[,<id>...] [--runs N] [--depths basic,standard,deep] [--routing auto|direct|openrouter] [--planner-timeout-ms 120000] [--allow-invalid] [--reset-url <url>] [--manifest manifest.json] [--out bakeoff.json] [--auth-email <email>] [--auth-password <pw>] [--no-demo-credentials]');
     console.log('Direct keys: OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY / GOOGLE_API_KEY, XAI_API_KEY, GROQ_API_KEY, MISTRAL_API_KEY.');
     console.log('OpenRouter: OPENROUTER_API_KEY. --models may use openai/gpt-5, anthropic:claude-sonnet-4-5, or openrouter:openai/gpt-5.');
     return;
@@ -234,6 +266,8 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const allowInvalid = argv.includes('--allow-invalid');
+  const useDemoCredentials = !argv.includes('--no-demo-credentials');
+  const bakeoffAuth = resolveBakeoffAuth(argv, manifest);
   if (urls.length === 0 || models.length === 0) {
     console.error('Pass --urls and --models, comma-separated.');
     process.exit(2);
@@ -267,6 +301,7 @@ async function main(): Promise<void> {
           const sink = <T extends { onUsage?: typeof onUsage }>(config: T): T => ({ ...config, onUsage });
           const monkey = new Monkey({
             plannerModel,
+            depth: preset.id,
             llm: {
               explorer: sink(base.explorer),
               planner: sink(base.planner),
@@ -285,6 +320,10 @@ async function main(): Promise<void> {
           try {
             ({ siteMap, plan, run } = await monkey.executeAndTriage(url, {
               plannerTimeoutMs,
+              depth: preset.id,
+              credentialsAvailable: Boolean(bakeoffAuth),
+              useDemoCredentials,
+              ...(bakeoffAuth ? { testAuth: bakeoffAuth } : {}),
               explore: {
                 maxPages: limits.maxPages,
                 pageTimeoutMs: limits.pageTimeoutMs,
@@ -295,6 +334,8 @@ async function main(): Promise<void> {
                 maxFlows: limits.maxFlows,
                 minFlows: limits.minFlows,
                 maxPages: limits.maxPages,
+                depth: preset.id,
+                credentialsAvailable: Boolean(bakeoffAuth) || useDemoCredentials,
                 ...(limits.focus ? { focus: limits.focus } : {}),
               },
               run: {
@@ -304,6 +345,7 @@ async function main(): Promise<void> {
                 stepTimeoutMs: limits.stepTimeoutMs,
                 flowTimeoutMs: limits.flowTimeoutMs,
                 totalBudgetMs: limits.totalBudgetMs,
+                depth: preset.id,
               },
             }));
           } catch (err) {

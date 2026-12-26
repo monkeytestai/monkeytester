@@ -134,6 +134,12 @@ export type { ModelPrice, TokenCostStep } from './llm/prices.js';
 
 export { plannerBudgetMs, executionReserveMs, CHECK_EXECUTION_RESERVE_MS } from './budget.js';
 
+export { extractOnPageHints, buildPlaybookFlows, isHighInteractionPage, isPlaybookFlowId } from './planner/playbooks.js';
+export { observePage, compactStateForPrompt } from './explorer/observe.js';
+export { judgeStateDelta, deterministicStateFindings, filterJudgeFindings } from './outcome/stateJudge.js';
+export { exploratoryEnabled, exploratoryBudget, isDeniedExploratoryAction, runExploratoryPhase } from './runner/exploratory.js';
+export { extractDemoCredentials, resolveCliAuthSecrets, demoLoginAllowed } from './auth/demoCredentials.js';
+
 export { valueForInput, numericText } from './runner/actions.js';
 
 export { bugFingerprint, bugMatchesFingerprint } from './diff/index.js';

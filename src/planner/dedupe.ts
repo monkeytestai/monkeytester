@@ -13,6 +13,7 @@ import { canonicalPageUrl, crawlPathKey, isSameCrawlSite, sameCrawlPage } from '
 import { isAuthNegativeFlowId } from './authNegative.js';
 import { isPageCheckFlowId } from '../checks/plan.js';
 import { isSignupFlowId } from '../signup/plan.js';
+import { isPlaybookFlowId } from './playbooks.js';
 
 const OAUTH_LABEL = /\b(continue with|sign in with|log in with|login with|sign up with|signup with)\b|\boauth\b|\bsso\b|\baccounts\.google\b|\bgoogle\b|\bfacebook\b|\bgithub\b|\bapple\b|\bmicrosoft\b/i;
 
@@ -32,7 +33,7 @@ export interface DedupeResult {
 export function dedupePlannedFlows(flows: TestFlow[], siteMap: SiteMap): DedupeResult {
   const seen = new Set<string>();
   for (const flow of flows) {
-    if (!isEngineFlow(flow.id)) continue;
+    if (!isEngineFlow(flow.id) || isPlaybookFlowId(flow.id)) continue;
     const key = clickKey(flow);
     if (key) seen.add(key);
   }
@@ -40,7 +41,7 @@ export function dedupePlannedFlows(flows: TestFlow[], siteMap: SiteMap): DedupeR
   const kept: TestFlow[] = [];
   const dropped: string[] = [];
   for (const flow of flows) {
-    if (isEngineFlow(flow.id)) {
+    if (isEngineFlow(flow.id) || isPlaybookFlowId(flow.id)) {
       kept.push(flow);
       continue;
     }

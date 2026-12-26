@@ -1,0 +1,488 @@
+/**
+ * Lightweight before/after state judge.
+ *
+ * Deterministic rules run first. An optional LLM pass may add only
+ * high-confidence, user-visible bugs with concrete evidence. Working
+ * validation errors, speculative missing features, and guessed item counts
+ * are dropped. Findings that duplicate a deterministic oracle are dropped.
+ */
+
+import { z } from 'zod';
+import type { LLM } from '../llm/index.js';
+import type { CompactPageState } from '../explorer/observe.js';
+import { visibleTextDiff } from '../explorer/observe.js';
+
+export interface StateJudgeInput {
+  before: CompactPageState;
+  after: CompactPageState;
+  actions: string[];
+  deterministicErrors?: string[];
+}
+
+export interface StateJudgeFinding {
+  title: string;
+  observed: string;
+  expected: string;
+  severity: 'critical' | 'major' | 'minor';
+  evidence: string;
+  category: string;
+}
+
+const VALIDATION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|must be|please enter|try again|unable to|rejected|denied|malformed|valid email|enter a valid)\b/i;
+const EMPTY_LIST = /\b(no results|no items|nothing found|0 results|empty|your cart is empty)\b/i;
+const SUCCESS = /\b(thank you|thanks|success|submitted|confirmed|order placed|booking confirmed|message sent)\b/i;
+const PERSIST_TOKEN = /monkeytester persistence probe/i;
+const ZERO_STAY = /\b(0\s*nights?|\$0(?:\.00)?|total\s*\$?0(?:\.00)?)\b/i;
+
+const JudgeSchema = z.object({
+  bugs: z.array(z.object({
+    title: z.string(),
+    observed: z.string(),
+    expected: z.string(),
+    severity: z.enum(['critical', 'major', 'minor']).optional(),
+    evidence: z.string(),
+    category: z.string().optional(),
+    confidence: z.enum(['high', 'medium', 'low']).optional(),
+  })).optional(),
+}).passthrough();
+
+export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFinding[] {
+  const findings: StateJudgeFinding[] = [];
+  const actions = input.actions.join('\n').toLowerCase();
+  const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
+  const beforeText = `${input.before.visibleText}\n${input.before.alerts.join('\n')}`;
+
+  const nan = afterText.match(/\$?\bNaN\b/) || afterText.match(/\bInfinity\b/);
+  if (nan) {
+    findings.push({
+      title: 'Visible total or quantity is not a number',
+      observed: `After the actions, the page showed ${nan[0]}.`,
+      expected: 'Totals and quantities stay numeric.',
+      severity: 'critical',
+      evidence: nan[0],
+      category: 'numeric-corruption',
+    });
+  }
+
+  const negative = afterText.match(/\b(?:qty|quantity)\s*[:\-]?\s*(-\d+)\b/i);
+  if (negative) {
+    findings.push({
+      title: 'Quantity became negative',
+      observed: `The page showed ${negative[0]}.`,
+      expected: 'Quantity stays at 0 or above.',
+      severity: 'critical',
+      evidence: negative[0],
+      category: 'numeric-corruption',
+    });
+  }
+
+  const beforeLog = (input.before.messageLog || '').trim();
+  const afterLog = (input.after.messageLog || '').trim();
+  if (/\breload\b/.test(actions) && PERSIST_TOKEN.test(beforeText) && !PERSIST_TOKEN.test(afterText) && !VALIDATION.test(afterText)) {
+    findings.push({
+      title: 'Created state disappeared after reload',
+      observed: 'A value created on the page was gone after reload, with no error message.',
+      expected: 'Reload keeps saved user state, or the page explains why it was cleared.',
+      severity: 'major',
+      evidence: 'reload-persistence',
+      category: 'interaction',
+    });
+  } else if (/\breload\b/.test(actions) && beforeLog.length >= 8 && !afterLog.includes(beforeLog.slice(0, 24)) && !VALIDATION.test(afterText)) {
+    findings.push({
+      title: 'Chat messages disappeared after reload',
+      observed: 'Messages that were visible in the chat log before reload were gone afterwards.',
+      expected: 'Reload keeps saved chat messages, especially when a Saved indicator was shown.',
+      severity: 'major',
+      evidence: beforeLog.slice(0, 80),
+      category: 'interaction',
+    });
+  }
+
+  if (/\b(clear|reset)\b/.test(actions) && listHadItems(input.before) && restoredListBroken(input.before, input.after)) {
+    findings.push({
+      title: 'Clear left the list empty',
+      observed: 'After Clear/Reset, the page showed an empty or broken list even though items were visible before the search or filter.',
+      expected: 'Clear restores the previous results.',
+      severity: 'major',
+      evidence: 'clear-round-trip',
+      category: 'filter-clear',
+    });
+  }
+
+  if (staleSearchAfterClear(input)) {
+    findings.push({
+      title: 'Cleared search returned stale results',
+      observed: 'Cleared search returned stale results matching the previous search query.',
+      expected: 'Clearing the search box restores the unfiltered list.',
+      severity: 'major',
+      evidence: 'stale-search-clear',
+      category: 'filter-clear',
+    });
+  }
+
+  if (deadControl(input)) {
+    findings.push({
+      title: 'Primary step control did nothing',
+      observed: 'A filled Continue, Next, Submit, or Apply click left the URL, visible text, field values, alerts, and network unchanged, with no validation message.',
+      expected: 'A primary step control advances, validates, or otherwise changes the page.',
+      severity: 'major',
+      evidence: 'dead-control',
+      category: 'dead-control',
+    });
+  }
+
+  if (/\b(qa created item)\b/.test(actions) && !createFillSkipped(input) && createdItemMissing(input, afterText)) {
+    findings.push({
+      title: 'Created item did not appear',
+      observed: 'After creating an item, the new value was not visible and no validation message explained the failure.',
+      expected: 'A successful create shows the new item, or the page reports a clear error.',
+      severity: 'major',
+      evidence: 'QA created item',
+      category: 'crud',
+    });
+  }
+
+  if (/(?:\bgo back\b|\bback to the previous\b|click\s+"(?:back|previous|prev)"|click the visible back button|return to the wizard step)/.test(actions)) {
+    // A fresh tab whose first URL is an in-place wizard naturally lands on
+    // about:blank after history.back() when the step never called pushState.
+    // That is not an app bug.
+    if (/about:blank/i.test(input.after.url)) {
+      // ignore
+    } else if (/chrome-error/i.test(input.after.url) || /\b(uncaught|something went wrong|application error)\b/i.test(afterText)) {
+      findings.push({
+        title: 'Back broke the multi-step page',
+        observed: `After Back, the page landed on ${input.after.url} with a broken or error state.`,
+        expected: 'Back returns to the prior step without crashing.',
+        severity: 'major',
+        evidence: input.after.url,
+        category: 'navigation',
+      });
+    } else if (wizardStateWiped(input.before, input.after)) {
+      const wiped = wipedWizardLabels(input.before, input.after);
+      findings.push({
+        title: 'Back wiped previously entered wizard data',
+        observed: wiped.length
+          ? `After returning to the same wizard step, these fields were wiped: ${wiped.join(', ')}.`
+          : 'After returning to the same wizard step, previously entered field values were gone.',
+        expected: 'Back keeps the prior step and the values already entered.',
+        severity: 'major',
+        evidence: wiped.join(', ') || 'wizard-back-state',
+        category: 'interaction',
+      });
+    }
+  }
+
+  if (/\bnot-an-email\b/.test(actions) && malformedEmailAccepted(input, afterText)) {
+    findings.push({
+      title: 'Malformed email was accepted',
+      observed: 'A malformed email was submitted and the form succeeded without a validation message.',
+      expected: 'Invalid email format is rejected with a visible validation error.',
+      severity: 'major',
+      evidence: 'not-an-email',
+      category: 'validation',
+    });
+  }
+
+  if (/\b(start date|end date|check-in|check-out|2026-06-10)\b/.test(actions) && equalDateAccepted(input, afterText)) {
+    findings.push({
+      title: 'Equal date range was accepted',
+      observed: 'A start and end date that are the same were accepted, producing a zero-length or broken total.',
+      expected: 'Equal or inverted dates are rejected, or the total stays a positive numeric amount.',
+      severity: 'major',
+      evidence: 'equal-date-range',
+      category: 'validation',
+    });
+  }
+
+  if (/\b(remove|empty-state|place order|checkout|confirm)\b/.test(actions) && emptyOrderAccepted(input, afterText)) {
+    findings.push({
+      title: 'Empty cart or list action succeeded',
+      observed: 'After removing items, the primary action succeeded on an empty state.',
+      expected: 'An empty cart or list is rejected with a clear message, not accepted as success.',
+      severity: 'major',
+      evidence: 'empty-state-success',
+      category: 'empty-state',
+    });
+  }
+
+  const discount = discountWentWrong(input.before, input.after, actions);
+  if (discount) findings.push(discount);
+
+  const http = (input.after.networkErrors || []).find(item => /\b(5\d\d|403)\b/.test(item));
+  if (http && /\b(click|submit|fill|happy)\b/.test(actions) && !VALIDATION.test(afterText)) {
+    findings.push({
+      title: 'Happy-path action failed with an HTTP error',
+      observed: http,
+      expected: 'A happy-path action completes without 403 or 5xx.',
+      severity: 'critical',
+      evidence: http,
+      category: 'http',
+    });
+  }
+
+  return dedupeFindings(findings, input.deterministicErrors);
+}
+
+export function filterJudgeFindings(
+  findings: StateJudgeFinding[],
+  input: StateJudgeInput,
+): StateJudgeFinding[] {
+  const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
+  return dedupeFindings(findings.filter(finding => {
+    const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+    if (VALIDATION.test(afterText) && /\b(invalid|promo|coupon|email|required|validation)\b/i.test(blob)
+      && !/\b(silently|accepted|no (?:error|validation|message))\b/i.test(blob)) {
+      return false;
+    }
+    if (/\b(missing feature|should have|would be nice|could add|not implemented)\b/i.test(blob)) return false;
+    if (/about:blank/i.test(`${blob}\n${input.after.url}`)) return false;
+    if (/\bexactly \d+ items?\b/i.test(blob) && !/\b(NaN|Infinity|negative|total)\b/i.test(blob)) return false;
+    if (!finding.evidence.trim() || !finding.observed.trim()) return false;
+    return true;
+  }), input.deterministicErrors);
+}
+
+export async function judgeStateDelta(llm: LLM | undefined, input: StateJudgeInput): Promise<StateJudgeFinding[]> {
+  const deterministic = deterministicStateFindings(input);
+  if (!llm) return deterministic;
+  try {
+    const diff = visibleTextDiff(input.before, input.after);
+    const result = await llm.generateJSON({
+      label: 'outcome.stateJudge',
+      system: `You are a strict QA judge. Report ONLY high-confidence, user-visible bugs with concrete evidence from the before/after state.
+Never report a working validation error (for example rejecting an invalid promo code with a clear error message).
+Never report speculative missing features.
+Never guess exact item counts unless they contradict observed math or state.
+If nothing is clearly broken, return {"bugs":[]}.`,
+      prompt: `Actions:\n${input.actions.join('\n') || '(none)'}
+
+Before:
+${JSON.stringify(summarise(input.before))}
+
+After:
+${JSON.stringify(summarise(input.after))}
+
+Visible text added: ${diff.added || '(none)'}
+Visible text removed: ${diff.removed || '(none)'}
+Deterministic errors already recorded: ${(input.deterministicErrors || []).join(' | ') || '(none)'}
+
+Reply with JSON:
+{"bugs":[{"title":"...","observed":"...","expected":"...","severity":"critical|major|minor","evidence":"...","category":"...","confidence":"high"}]}`,
+      schema: JudgeSchema,
+    });
+    const model = (result.bugs || [])
+      .filter(bug => (bug.confidence || 'high') === 'high')
+      .map(bug => ({
+        title: bug.title.slice(0, 120),
+        observed: bug.observed.slice(0, 400),
+        expected: bug.expected.slice(0, 240),
+        severity: bug.severity || 'major',
+        evidence: bug.evidence.slice(0, 240),
+        category: bug.category || 'state-judge',
+      }));
+    return filterJudgeFindings([...deterministic, ...model], input);
+  } catch {
+    return deterministic;
+  }
+}
+
+export function findingsDuplicateOracle(finding: StateJudgeFinding, deterministicErrors: string[] | undefined): boolean {
+  const errors = (deterministicErrors || []).join('\n').toLowerCase();
+  if (!errors) return false;
+  if (finding.category === 'numeric-corruption' && /nan|infinity|numeric-corruption|quantity/.test(errors)) return true;
+  if (finding.category === 'http' && /http-5|http-4|5\d\d/.test(errors)) return true;
+  return errors.includes(finding.evidence.toLowerCase()) || errors.includes(finding.category);
+}
+
+function dedupeFindings(findings: StateJudgeFinding[], deterministicErrors: string[] | undefined): StateJudgeFinding[] {
+  const out: StateJudgeFinding[] = [];
+  const seen = new Set<string>();
+  for (const finding of findings) {
+    if (findingsDuplicateOracle(finding, deterministicErrors)) continue;
+    const key = `${finding.category}|${finding.title.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(finding);
+  }
+  return out;
+}
+
+function listHadItems(state: CompactPageState): boolean {
+  if (EMPTY_LIST.test(state.visibleText)) return false;
+  if (state.counts.some(item => /[1-9]/.test(item))) return true;
+  return state.visibleText.split(/\s+/).length > 12;
+}
+
+function discountWentWrong(before: CompactPageState, after: CompactPageState, actions: string): StateJudgeFinding | undefined {
+  if (!/\b(promo|coupon|code|discount)\b/.test(actions)) return undefined;
+  const afterText = `${after.visibleText}\n${after.alerts.join('\n')}`;
+  if (VALIDATION.test(afterText)) return undefined;
+  const beforeTotal = labeledTotal(before);
+  const afterTotal = labeledTotal(after);
+  if (afterTotal !== undefined && (!Number.isFinite(afterTotal) || afterTotal < 0)) {
+    return {
+      title: 'Discount produced a broken total',
+      observed: `After applying a code, the labeled total was ${afterTotal}.`,
+      expected: 'A discount lowers the total or is rejected with a clear error.',
+      severity: 'critical',
+      evidence: String(afterTotal),
+      category: 'math',
+    };
+  }
+  if (beforeTotal === undefined || afterTotal === undefined) return undefined;
+  if (afterTotal > beforeTotal + 0.001) {
+    return {
+      title: 'Discount increased the total',
+      observed: `The labeled total went from ${beforeTotal} to ${afterTotal} after applying a code.`,
+      expected: 'A discount lowers the total or is rejected with a clear error.',
+      severity: 'critical',
+      evidence: `${beforeTotal}->${afterTotal}`,
+      category: 'math',
+    };
+  }
+  return undefined;
+}
+
+/** Prefer a labeled final Total, then the last money amount in the summary. */
+export function labeledTotal(state: CompactPageState): number | undefined {
+  const blob = `${state.totals.join(' ')} ${state.visibleText}`;
+  const labeled = [...blob.matchAll(/\b(?:grand\s+)?total\b[^0-9$€£-]{0,16}([$€£]?\s*-?\d+(?:[.,]\d{1,2})?|NaN|Infinity)/gi)];
+  if (labeled.length > 0) return parseMoney(labeled[labeled.length - 1][1]);
+  const amounts = [...blob.matchAll(/[$€£]\s*(-?\d+(?:[.,]\d{1,2})?)/g)];
+  if (amounts.length > 0) return parseMoney(amounts[amounts.length - 1][1]);
+  return undefined;
+}
+
+function parseMoney(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  if (/nan/i.test(raw)) return Number.NaN;
+  if (/infinity/i.test(raw)) return Number.POSITIVE_INFINITY;
+  const value = Number(raw.replace(/[$€£,\s]/g, ''));
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function restoredListBroken(before: CompactPageState, after: CompactPageState): boolean {
+  const afterText = `${after.visibleText}\n${after.alerts.join('\n')}`;
+  if (EMPTY_LIST.test(afterText) && !EMPTY_LIST.test(before.visibleText)) return true;
+  const beforeCount = before.itemCount ?? countFromState(before);
+  const afterCount = after.itemCount ?? countFromState(after);
+  if (beforeCount !== undefined && afterCount !== undefined && beforeCount > 0 && afterCount === 0) return true;
+  return false;
+}
+
+function countFromState(state: CompactPageState): number | undefined {
+  for (const item of state.counts) {
+    const match = item.match(/(-?\d+)/);
+    if (match) return Number(match[1]);
+  }
+  return undefined;
+}
+
+function wizardStateWiped(before: CompactPageState, after: CompactPageState): boolean {
+  return wipedWizardLabels(before, after).length > 0;
+}
+
+function wipedWizardLabels(before: CompactPageState, after: CompactPageState): string[] {
+  const wiped: string[] = [];
+  for (const input of before.inputs) {
+    const value = (input.value || '').trim();
+    if (value.length < 3) continue;
+    const label = (input.label || input.name || '').trim();
+    const match = after.inputs.find(item => (item.label || item.name || '').trim().toLowerCase() === label.toLowerCase());
+    if (match) {
+      if ((match.value || '').trim() !== value) wiped.push(label || value);
+      continue;
+    }
+    const afterBlob = `${after.visibleText} ${after.inputs.map(item => item.value || '').join(' ')}`;
+    if (!afterBlob.includes(value)) wiped.push(label || value);
+  }
+  return wiped;
+}
+
+function staleSearchAfterClear(input: StateJudgeInput): boolean {
+  const actions = input.actions.join('\n').toLowerCase();
+  if (!/\b(search|press enter|fill the)\b/.test(actions)) return false;
+  const search = input.after.inputs.find(item =>
+    (item.type || '') === 'search' || /\b(search|query|filter|q)\b/i.test(`${item.label || ''} ${item.name || ''}`),
+  );
+  if (!search || (search.value || '').trim()) return false;
+  if (/\bclear filters?\b/.test(actions) && !restoredListBroken(input.before, input.after) && listsMatch(input.before, input.after)) {
+    return false;
+  }
+  const beforeCount = input.before.itemCount ?? countFromState(input.before);
+  const afterCount = input.after.itemCount ?? countFromState(input.after);
+  if (beforeCount !== undefined && afterCount !== undefined && beforeCount > 0 && afterCount > 0 && afterCount < beforeCount) {
+    return true;
+  }
+  if (listHadItems(input.before) && restoredListBroken(input.before, input.after)) return true;
+  return false;
+}
+
+function listsMatch(before: CompactPageState, after: CompactPageState): boolean {
+  const beforeCount = before.itemCount ?? countFromState(before);
+  const afterCount = after.itemCount ?? countFromState(after);
+  if (beforeCount !== undefined && afterCount !== undefined) return beforeCount === afterCount;
+  return before.visibleText === after.visibleText;
+}
+
+function deadControl(input: StateJudgeInput): boolean {
+  const actions = input.actions.join('\n');
+  if (!/\bclick\s+"(?:continue|next|submit|apply)"/i.test(actions)) return false;
+  const filled = input.before.inputs.some(item => (item.value || '').trim().length > 0);
+  if (!filled) return false;
+  const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
+  if (VALIDATION.test(afterText)) return false;
+  if (input.before.url !== input.after.url) return false;
+  if (input.before.visibleText !== input.after.visibleText) return false;
+  if (input.before.alerts.join('\n') !== input.after.alerts.join('\n')) return false;
+  const beforeValues = input.before.inputs.map(item => item.value || '').join('\n');
+  const afterValues = input.after.inputs.map(item => item.value || '').join('\n');
+  if (beforeValues !== afterValues) return false;
+  if ((input.after.networkErrors || []).length !== (input.before.networkErrors || []).length) return false;
+  return true;
+}
+
+function createFillSkipped(input: StateJudgeInput): boolean {
+  const blob = `${input.actions.join('\n')}\n${(input.deterministicErrors || []).join('\n')}`.toLowerCase();
+  return /\bfill\b/.test(blob) && /\b(skipped|unresolved|could not interpret|locator-unresolved)\b/.test(blob);
+}
+
+function createdItemMissing(input: StateJudgeInput, afterText: string): boolean {
+  if (VALIDATION.test(afterText)) return false;
+  if ((input.after.consoleErrors || []).some(item => /uncaught|pageerror/i.test(item))) return true;
+  const values = input.after.inputs.map(item => item.value || '').join(' ');
+  return !/qa created item/i.test(`${afterText}\n${input.after.messageLog || ''}\n${values}`);
+}
+
+function malformedEmailAccepted(input: StateJudgeInput, afterText: string): boolean {
+  if (VALIDATION.test(afterText)) return false;
+  if (SUCCESS.test(afterText)) return true;
+  return false;
+}
+
+function equalDateAccepted(input: StateJudgeInput, afterText: string): boolean {
+  if (VALIDATION.test(afterText)) return false;
+  if (/\bNaN\b/.test(afterText) || ZERO_STAY.test(afterText)) return true;
+  if ((input.after.networkErrors || []).some(item => /\b5\d\d\b/.test(item))) return true;
+  return SUCCESS.test(afterText);
+}
+
+function emptyOrderAccepted(input: StateJudgeInput, afterText: string): boolean {
+  if (!EMPTY_LIST.test(`${input.before.visibleText} ${afterText}`) && (input.before.itemCount ?? 1) > 0) return false;
+  if (VALIDATION.test(afterText) || EMPTY_LIST.test(afterText)) return false;
+  if ((input.after.networkErrors || []).some(item => /\b5\d\d\b/.test(item))) return true;
+  return SUCCESS.test(afterText);
+}
+
+function summarise(state: CompactPageState): Record<string, unknown> {
+  return {
+    url: state.url,
+    headings: state.headings.slice(0, 6),
+    alerts: state.alerts.slice(0, 4),
+    totals: state.totals,
+    counts: state.counts,
+    text: state.visibleText.slice(0, 800),
+    consoleErrors: state.consoleErrors,
+    networkErrors: state.networkErrors,
+  };
+}

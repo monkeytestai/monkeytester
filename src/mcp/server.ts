@@ -54,6 +54,8 @@ export interface ExecutePipelineInput {
   totalBudgetMs?: number;
   events: EventBus;
   signal: AbortSignal;
+  /** Depth preset id. Additive. */
+  depth?: string;
 }
 
 export interface McpServerDeps {
@@ -88,6 +90,7 @@ const defaultDeps: McpServerDeps = {
       failOn5xx: true,
     });
     return monkey.executeAndTriage(input.url, {
+      depth: input.depth,
       explore: {
         maxPages: input.maxPages,
         headless: true,
@@ -105,6 +108,7 @@ const defaultDeps: McpServerDeps = {
         stepTimeoutMs: input.stepTimeoutMs,
         flowTimeoutMs: input.flowTimeoutMs,
         totalBudgetMs: input.totalBudgetMs,
+        depth: input.depth,
       },
       events: input.events,
       signal: input.signal,
@@ -299,6 +303,7 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
             stepTimeoutMs: preset.stepTimeoutMs,
             flowTimeoutMs: preset.flowTimeoutMs,
             totalBudgetMs: preset.totalBudgetMs,
+            depth: preset.id,
             events,
             signal: controller.signal,
           });

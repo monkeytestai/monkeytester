@@ -98,7 +98,7 @@ import {
   netEvidenceFor,
   settleActionBrowserError,
 } from './browserError.js';
-import { installDialogPolicy, installSubmissionGuards, isContactSubmitBlock, setStepIntent, type SensitiveKind } from './sensitive.js';
+import { installDialogPolicy, installSubmissionGuards, isContactSubmitBlock, refreshFormActions, setStepIntent, submissionPolicy, type SensitiveKind } from './sensitive.js';
 import { openFencedContext } from '../auth/browser.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
 import { captureDisabled, redactValue, rememberPageSecrets, secretNeedles } from '../auth/redact.js';
@@ -108,6 +108,12 @@ import { launchFencedBrowser } from '../auth/egress.js';
 import { adoptAttached, scrubModel, withSensitiveSinks } from '../auth/secrets.js';
 import { withCancelledOutcome } from '../outcome.js';
 import { UNPROXIED_HOSTED_EGRESS, UNPROXIED_HOSTED_WARNING } from '../auth/proxy.js';
+import { observePage } from '../explorer/observe.js';
+import { deterministicStateFindings } from '../outcome/stateJudge.js';
+import { isPlaybookFlowId } from '../planner/playbooks.js';
+import { exploratoryEnabled, runExploratoryPhase } from './exploratory.js';
+import { probeLoginEmailCase } from '../auth/caseProbe.js';
+import type { SiteMap } from '../types.js';
 
 export interface RunnerOptions {
   /**
@@ -195,6 +201,20 @@ export interface RunnerOptions {
   postLoginUrl?: string;
   postLoginSelector?: string;
   sessionWatch?: SessionWatch;
+  /**
+   * Depth preset id. `standard` and `deep` run a bounded closed-loop
+   * exploratory phase after the planned flows. Additive.
+   */
+  depth?: string;
+  /** Force the exploratory phase on or off. Omit to follow `depth`. Additive. */
+  exploratory?: boolean;
+  /** Crawl map used to pick high-interaction pages. Additive. */
+  siteMap?: SiteMap;
+  /**
+   * Test credentials for the login-case probe. Never copied onto the run.
+   * Additive.
+   */
+  testAuth?: { email: string; password: string };
 }
 
 export type RunnerEvent =
@@ -452,6 +472,63 @@ async function runPlanScoped(
 
     }
 
+    if (exploratoryEnabled(opts.depth, opts.exploratory) && opts.siteMap && !opts.signal?.aborted && !envelopeClosed()) {
+      events.emit({
+        phase: 'runner', type: 'run.start',
+        message: 'Running a short closed-loop exploratory pass…',
+      });
+      const explored = await runExploratoryPhase(browser, opts.siteMap, {
+        depth: opts.depth,
+        signedIn: Boolean(opts.storageState),
+        headless: opts.headless,
+        stepTimeoutMs: stepTimeout,
+        screenshotsDir,
+        storageState: opts.storageState,
+        authOrigin: opts.authOrigin,
+        deadlineAt: opts.deadlineAt,
+        signal: opts.signal,
+        llm,
+      });
+      flows.push(...explored);
+    }
+
+    if (opts.testAuth?.email && opts.testAuth.password && !opts.signal?.aborted) {
+      const loginPage = opts.siteMap?.pages.find(page =>
+        /\/(login|signin|sign-in|account\/login|auth\/login)(?:\/|$|\?)/i.test(page.url)
+        || (page.inputs ?? []).some(input => (input.type || '').toLowerCase() === 'password')
+        || (page.forms ?? []).some(form => (form.inputs ?? []).some(input => (input.type || '').toLowerCase() === 'password')),
+      );
+      const probe = await probeLoginEmailCase({
+        targetUrl: plan.startUrl,
+        email: opts.testAuth.email,
+        password: opts.testAuth.password,
+        headless: opts.headless,
+        ...(loginPage?.url ? { loginUrl: loginPage.url } : {}),
+      }).catch(() => undefined);
+      if (probe?.bug) {
+        flows.push({
+          flowId: 'playbook-login-case-probe',
+          name: 'Login email case-insensitivity',
+          description: probe.detail,
+          kind: 'edge_case',
+          startUrl: probe.loginUrl || loginPage?.url || plan.startUrl,
+          status: 'failed',
+          failureReason: probe.detail,
+          steps: [{
+            index: 1,
+            action: 'Sign in with the provided test email uppercased',
+            status: 'failed',
+            observation: probe.detail,
+            error: 'login-email-case',
+          }],
+          durationMs: 0,
+          assertion: 'failed',
+          bugIds: [],
+          severityIfFails: 'major',
+        });
+      }
+    }
+
   } catch (err) {
     if (!opts.signal?.aborted) throw err;
   } finally {
@@ -566,6 +643,9 @@ async function runFlow(
   let halted: string | undefined;
   let guardedReason: string | undefined;
   let beforeLast: PageSnap | undefined;
+  let playbookBefore: Awaited<ReturnType<typeof observePage>> | undefined;
+  let stepBeforeObserve: Awaited<ReturnType<typeof observePage>> | undefined;
+  let wizardFilled: Awaited<ReturnType<typeof observePage>> | undefined;
   const flowSuggestions: Suggestion[] = [];
   const authNeg = isAuthNegativeFlowId(flow.id);
   const signupFlow = isSignupFlowId(flow.id);
@@ -756,6 +836,15 @@ async function runFlow(
       continue;
     }
 
+    if (!playbookBefore && isPlaybookFlowId(flow.id)) {
+      playbookBefore = await observePage(page).catch(() => undefined);
+      if (flow.id.includes('empty-state')) {
+        const policy = submissionPolicy(page);
+        if (policy) policy.emptyStateProbe = true;
+      }
+      await refreshFormActions(page);
+    }
+
     if (flowFailed){
       const blocked = blockedStep(stepIndex, step, 'Earlier step failed; not attempted.');
       blocked.screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'blocked');
@@ -846,6 +935,164 @@ async function runFlow(
         flowFailed = true;
         firstFailureReason = firstFailureReason || outcome.error || outcome.observation;
       }
+      continue;
+    }
+
+    if (/^wait for the response$/i.test(step.action.trim())) {
+      await page.waitForTimeout(800).catch(() => {});
+      await settleSPA(page);
+      const result: StepResult = {
+        index: stepIndex,
+        action: step.action,
+        status: 'passed',
+        observation: 'Waited briefly for the response.',
+        durationMs: Date.now() - stepStart,
+      };
+      steps.push(result);
+      opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+      continue;
+    }
+
+    if (isPlaybookFlowId(flow.id)) {
+      stepBeforeObserve = await observePage(page).catch(() => undefined);
+    }
+
+    if (/^advance the wizard until the target fields are visible$/i.test(step.action.trim())
+      || /^advance the wizard until the email field is visible$/i.test(step.action.trim())
+      || /^advance the wizard until back and input fields are visible$/i.test(step.action.trim())
+      || /^advance the wizard until back and text inputs are visible$/i.test(step.action.trim())
+      || /^advance the wizard again and check entered values remain$/i.test(step.action.trim())
+      || /^fill visible wizard inputs on this step$/i.test(step.action.trim())
+      || /^return to the wizard step and check recorded values$/i.test(step.action.trim())
+      || /^continue through remaining wizard steps$/i.test(step.action.trim())
+      || /^click the visible back button$/i.test(step.action.trim())
+      || /^search a visible list item$/i.test(step.action.trim())
+      || /^remove every listed item$/i.test(step.action.trim())
+      || /^press enter$/i.test(step.action.trim())) {
+      try {
+        const observation = await runPlaybookEngineStep(page, step.action, opts.stepTimeoutMs);
+        await settleSPA(page);
+        const screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'passed');
+        const result: StepResult = {
+          index: stepIndex,
+          action: step.action,
+          expectation: step.expectation,
+          status: 'passed',
+          observation,
+          durationMs: Date.now() - stepStart,
+          screenshotPath,
+          consoleErrors: evidence.consoleByStep.get(stepIndex),
+          networkFailures: evidence.networkByStep.get(stepIndex),
+        };
+        steps.push(result);
+        opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+        if (/fill visible wizard inputs/i.test(step.action)) {
+          wizardFilled = await observePage(page).catch(() => undefined);
+        }
+        if (/return to the wizard step|search a visible list item|press enter/i.test(step.action) && isPlaybookFlowId(flow.id)) {
+          const after = await observePage(page).catch(() => undefined);
+          if (after && (playbookBefore || stepBeforeObserve || wizardFilled)) {
+            const findings = deterministicStateFindings({
+              before: /wizard step/i.test(step.action) && wizardFilled ? wizardFilled : (playbookBefore || stepBeforeObserve!),
+              after,
+              actions: [`${step.action} ${step.value || ''}`, `${step.action} passed`],
+            }).filter(item => item.category === 'navigation' || item.category === 'interaction' || item.evidence === 'stale-search-clear' || item.evidence === 'wizard-back-state' || /wiped/i.test(item.title));
+            if (findings[0]) {
+              result.status = 'failed';
+              result.observation = `${result.observation} ${findings[0].title}: ${findings[0].observed}`.trim();
+              result.error = findings[0].category;
+              flowFailed = true;
+              firstFailureReason = firstFailureReason || findings[0].category;
+            }
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        flowFailed = true;
+        firstFailureReason = firstFailureReason || msg;
+        steps.push({
+          index: stepIndex,
+          action: step.action,
+          status: 'failed',
+          observation: msg,
+          error: msg,
+          screenshotPath: await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'failed'),
+        });
+      }
+      continue;
+    }
+
+    if (/^go back to the previous page$/i.test(step.action.trim()) || /^reload the page$/i.test(step.action.trim())) {
+      const reload = /^reload/i.test(step.action.trim());
+      try {
+        if (reload) await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.stepTimeoutMs });
+        else {
+          const history = await page.evaluate(() => window.history.length).catch(() => 1);
+          if (history <= 1) {
+            const back = page.getByRole('button', { name: /^(back|previous|prev)$/i }).first();
+            if (await back.count().catch(() => 0)) await back.click({ timeout: opts.stepTimeoutMs });
+          } else {
+            await page.goBack({ timeout: opts.stepTimeoutMs });
+          }
+        }
+        await settleSPA(page);
+        const observation = reload ? 'Reloaded the page.' : 'Went back to the previous page.';
+        const screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'passed');
+        const result: StepResult = {
+          index: stepIndex,
+          action: step.action,
+          expectation: step.expectation,
+          status: 'passed',
+          observation,
+          tool: 'goto',
+          durationMs: Date.now() - stepStart,
+          screenshotPath,
+          consoleErrors: evidence.consoleByStep.get(stepIndex),
+          networkFailures: evidence.networkByStep.get(stepIndex),
+        };
+        steps.push(result);
+        traceSteps.push(serializeTraceStep({
+          index: stepIndex,
+          action: step.action,
+          tool: 'goto',
+          locator: { strategy: 'css', target: page.url() },
+          urlAfter: safePageUrl(page),
+          startedAt,
+          durationMs: result.durationMs,
+          status: 'passed',
+          observation,
+          screenshotPath,
+          consoleErrors: result.consoleErrors,
+          networkFailures: result.networkFailures,
+          resolution: 'recorded',
+        }));
+        opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        flowFailed = true;
+        firstFailureReason = firstFailureReason || msg;
+        const result: StepResult = {
+          index: stepIndex,
+          action: step.action,
+          status: 'failed',
+          observation: msg,
+          error: msg,
+          screenshotPath: await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'failed'),
+        };
+        steps.push(result);
+      }
+      continue;
+    }
+
+    if (/sign in with the provided test email uppercased/i.test(step.action)) {
+      const skipped: StepResult = {
+        index: stepIndex,
+        action: step.action,
+        status: 'skipped',
+        observation: 'The engine runs the uppercased-email probe after the planned flows. The password is not typed from this step.',
+      };
+      steps.push(skipped);
+      opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result: skipped });
       continue;
     }
 
@@ -1110,6 +1357,44 @@ async function runFlow(
   // One more beat so a 5xx that lands while the last screenshot is taken is
   // still attributed to that step before the context closes.
   if (opts.failOn5xx) await flushStepEvents(page);
+
+  if (!flowFailed && !halted && isPlaybookFlowId(flow.id)) {
+    try {
+      const after = await observePage(page, {
+        consoleErrors: steps.flatMap(step => (step.consoleErrors || []).map(item => item.message)),
+        networkErrors: steps.flatMap(step => (step.networkFailures || []).map(item => `${item.method || 'GET'} ${item.url} ${item.status || ''}`.trim())),
+      });
+      const before = playbookBefore || stepBeforeObserve || await observePage(page);
+      const lastActions = flow.steps.map(step => step.action).join(' ');
+      const findings = deterministicStateFindings({
+        before: /wizard/i.test(flow.id) && wizardFilled ? wizardFilled : (/reload/i.test(lastActions) && stepBeforeObserve ? stepBeforeObserve : before),
+        after,
+        actions: [
+          ...flow.steps.map(step => `${step.action} ${step.value || ''}`),
+          ...steps.map(step => `${step.action} ${step.status}`),
+        ],
+        deterministicErrors: steps.filter(step => step.status === 'failed' || step.status === 'skipped').map(step => `${step.status} ${step.error || step.observation}`),
+      });
+      if (stepBeforeObserve) {
+        findings.push(...deterministicStateFindings({
+          before: stepBeforeObserve,
+          after,
+          actions: [steps[steps.length - 1]?.action || ''],
+          deterministicErrors: steps.filter(step => step.status === 'failed').map(step => step.error || step.observation),
+        }).filter(item => item.category === 'dead-control'));
+      }
+      if (findings[0]) {
+        const last = [...steps].reverse().find(step => step.index > 0) || steps[steps.length - 1];
+        if (last && last.status !== 'failed') {
+          last.status = 'failed';
+          last.observation = `${last.observation} ${findings[0].title}: ${findings[0].observed}`.trim();
+          last.error = findings[0].category;
+          flowFailed = true;
+          firstFailureReason = firstFailureReason || findings[0].category;
+        }
+      }
+    } catch { /* judge is best-effort */ }
+  }
 
   if (opts.strictOracles && !flowFailed && !halted) {
     const last = [...steps].reverse().find(step => step.index > 0 && (step.status === 'passed' || step.status === 'skipped'));
@@ -1445,4 +1730,131 @@ function safePageUrl(page: Page): string | undefined {
 
 function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'flow';
+}
+
+async function runPlaybookEngineStep(page: Page, action: string, timeoutMs: number): Promise<string> {
+  if (/^press enter$/i.test(action.trim())) {
+    await page.keyboard.press('Enter');
+    return 'Pressed Enter.';
+  }
+  if (/^search a visible list item$/i.test(action.trim())) {
+    const term = await page.evaluate(() => {
+      const nodes = Array.from(document.querySelectorAll('li, article, [role="listitem"], [class*="card" i], [class*="item" i], tbody tr'));
+      for (const node of nodes) {
+        const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+        const word = text.split(/[^A-Za-z0-9]+/).find(part => part.length >= 3 && !/^(the|and|for|with|from)$/i.test(part));
+        if (word) return word;
+      }
+      return '';
+    }).catch(() => '');
+    const search = page.locator('input[type="search"], input[name="q"], input[placeholder*="search" i], input[aria-label*="search" i]').first();
+    if (!term || await search.count().catch(() => 0) < 1) return 'No visible list item was available to search.';
+    await search.fill(term);
+    await search.press('Enter');
+    return `Searched for visible item text "${term}".`;
+  }
+  if (/^click the visible back button$/i.test(action.trim())) {
+    const back = page.getByRole('button', { name: /^(back|previous|prev)$/i }).first();
+    if (await back.count().catch(() => 0) < 1) return 'No visible Back button was found.';
+    await back.click({ timeout: timeoutMs });
+    return 'Clicked the visible Back button.';
+  }
+  if (/^fill visible wizard inputs on this step$/i.test(action.trim())) {
+    await fillEmptyWizardFields(page, { force: true });
+    return 'Filled the visible wizard inputs on this step.';
+  }
+  if (/^return to the wizard step and check recorded values$/i.test(action.trim())) {
+    const next = page.getByRole('button', { name: /^(continue|next)$/i }).first();
+    if (await next.count().catch(() => 0) > 0 && await next.isVisible().catch(() => false)) {
+      await next.click({ timeout: timeoutMs });
+      await settleSPA(page);
+    }
+    return 'Returned to the wizard step to compare the recorded values.';
+  }
+  if (/^remove every listed item$/i.test(action.trim())) {
+    let removed = 0;
+    for (let i = 0; i < 12; i++) {
+      const button = page.getByRole('button', { name: /remove|delete/i }).first();
+      if (await button.count().catch(() => 0) < 1) break;
+      if (!(await button.isVisible().catch(() => false))) break;
+      try {
+        await button.click({ timeout: timeoutMs });
+      } catch {
+        await settleSPA(page);
+        const retry = page.getByRole('button', { name: /remove|delete/i }).first();
+        if (await retry.count().catch(() => 0) < 1 || !(await retry.isVisible().catch(() => false))) break;
+        await retry.click({ timeout: timeoutMs });
+      }
+      await settleSPA(page);
+      removed += 1;
+    }
+    return removed > 0 ? `Removed ${removed} listed item${removed === 1 ? '' : 's'}.` : 'No listed Remove control remained.';
+  }
+  const target = /^advance the wizard until the email field is visible$/i.test(action.trim())
+    ? 'email'
+    : /^advance the wizard until back and input fields are visible$/i.test(action.trim())
+      || /^advance the wizard until back and text inputs are visible$/i.test(action.trim())
+      || /^advance the wizard again and check entered values remain$/i.test(action.trim())
+      ? 'back-inputs'
+      : /^continue through remaining wizard steps$/i.test(action.trim())
+        ? 'end'
+        : 'dates';
+  let advanced = 0;
+  for (let i = 0; i < 6; i++) {
+    const ready = await wizardTargetVisible(page, target);
+    if (ready && (target !== 'end' || advanced > 0)) break;
+    if (ready && target === 'end') break;
+    const next = page.getByRole('button', { name: /^(continue|next|review)$/i }).first();
+    if (await next.count().catch(() => 0) < 1 || !(await next.isVisible().catch(() => false))) break;
+    if (target !== 'email') await fillEmptyWizardFields(page);
+    else await fillEmptyWizardFields(page, { skipEmail: true });
+    await next.click({ timeout: timeoutMs });
+    await settleSPA(page);
+    advanced += 1;
+  }
+  return advanced > 0 ? `Advanced the wizard ${advanced} step${advanced === 1 ? '' : 's'}.` : 'No further wizard step control was visible.';
+}
+
+async function wizardTargetVisible(page: Page, target: 'email' | 'dates' | 'back-inputs' | 'end'): Promise<boolean> {
+  return page.evaluate((want) => {
+    const shown = (el: Element) => {
+      const html = el as HTMLElement;
+      const style = window.getComputedStyle(html);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = html.getBoundingClientRect();
+      return rect.width >= 2 && rect.height >= 2;
+    };
+    const email = Array.from(document.querySelectorAll('input[type="email"], input[name*="email" i]')).some(shown);
+    const dates = Array.from(document.querySelectorAll('input[type="date"], input[type="datetime-local"]')).filter(shown);
+    const back = Array.from(document.querySelectorAll('button, [role="button"], a')).some(el => shown(el) && /^(back|previous|prev)$/i.test((el.textContent || '').trim()));
+    const textInputs = Array.from(document.querySelectorAll('input, textarea')).filter(el => {
+      const type = ((el as HTMLInputElement).type || el.tagName || '').toLowerCase();
+      return shown(el) && (type === 'text' || type === 'email' || type === 'tel' || type === 'textarea' || el.tagName === 'TEXTAREA');
+    });
+    if (want === 'email') return email;
+    if (want === 'back-inputs') return back && textInputs.length > 0;
+    if (want === 'end') return !Array.from(document.querySelectorAll('button, [role="button"]')).some(el => shown(el) && /^(continue|next)$/i.test((el.textContent || '').trim()));
+    return dates.length >= 2 || email || back;
+  }, target).catch(() => false);
+}
+
+async function fillEmptyWizardFields(page: Page, opts: { skipEmail?: boolean; force?: boolean } = {}): Promise<void> {
+  const fields = page.locator('input:visible, textarea:visible, select:visible');
+  const count = await fields.count().catch(() => 0);
+  let dateIndex = 0;
+  for (let i = 0; i < Math.min(count, 8); i++) {
+    const field = fields.nth(i);
+    const type = ((await field.getAttribute('type').catch(() => '')) || '').toLowerCase();
+    if (opts.skipEmail && type === 'email') continue;
+    if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'checkbox' || type === 'radio' || type === 'password') continue;
+    const value = await field.inputValue().catch(() => '');
+    if (!opts.force && value.trim()) continue;
+    if (type === 'email') await field.fill('qa@example.test').catch(() => {});
+    else if (type === 'date' || type === 'datetime-local') {
+      await field.fill(dateIndex === 0 ? '2026-06-10' : '2026-06-14').catch(() => {});
+      dateIndex += 1;
+    }
+    else if (type === 'number') await field.fill('1').catch(() => {});
+    else await field.fill(opts.force ? `QA step value ${i + 1}` : 'QA sample').catch(() => {});
+  }
 }
