@@ -55,7 +55,8 @@ describe('protected website header', () => {
     expect(config).toContain("{ text: 'Guides', link: '/guides/how-is-this-different', activeMatch: '/guides/' }");
     expect(config).toContain("{ text: 'Reference', link: '/reference/cli', activeMatch: '/reference/' }");
     expect(config).toContain("{ text: 'GitHub', link: 'https://github.com/monkeytestai/monkeytester' }");
-    expect(config).toContain("{ text: 'Cloud', link: 'https://monkeytest.ai' }");
+    expect(config).toContain("{ text: 'Home', link: 'https://monkeytest.ai' }");
+    expect(config).toContain("{ text: 'Cloud', link: 'https://app.monkeytest.ai' }");
     expect(config).toContain('https://github.com/monkeytestai/monkeytester/edit/main/docs/:path');
   });
 });
