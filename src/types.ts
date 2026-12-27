@@ -495,6 +495,11 @@ export interface StepResult {
   consoleErrors?: ConsoleErrorEvidence[];
   /** Failed network requests recorded during this step. */
   networkFailures?: NetworkFailureEvidence[];
+  /**
+   * Visible page text captured after the step. Used by verify to re-check
+   * semantic / visual bugs. Omitted when capture was skipped. Additive.
+   */
+  pageText?: string;
   /** Raw error message when status === 'failed'. */
   error?: string;
   /**
@@ -942,6 +947,11 @@ export interface TraceStep {
   screenshotPath?: string;
   consoleErrors?: ConsoleErrorEvidence[];
   networkFailures?: NetworkFailureEvidence[];
+  /**
+   * Visible page text captured after the step. Used by verify to re-check
+   * semantic / visual bugs. Omitted when capture was skipped. Additive.
+   */
+  pageText?: string;
   /** Absent or `recorded` on the original capture. `healed` is a replay annotation. */
   resolution?: TraceResolution;
   /**

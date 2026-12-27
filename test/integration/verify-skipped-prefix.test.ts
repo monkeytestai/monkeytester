@@ -98,7 +98,7 @@ describe('verify after a skipped prefix step', () => {
       failOn5xx: true,
     });
     expect(report.results[0].verdict).toBe('blocked');
-    expect(report.results[0].detail.toLowerCase()).toContain('failing step');
+    expect(report.results[0].detail.toLowerCase()).toMatch(/failing step|could not reach|locator/);
     expect(report.exitCode).toBe(0);
     expect(report.stats.fixed).toBe(0);
     expect(report.stats.still_broken).toBe(0);

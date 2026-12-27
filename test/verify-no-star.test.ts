@@ -73,12 +73,12 @@ function bareBug(fingerprint: string): BugReport {
 }
 
 describe('verify does not ask for a star', () => {
-  it('leaves the pre-existing skipped-step label as fixed', () => {
+  it('does not treat a skipped failing step as fixed', () => {
     const skipped = classifyAttempt([
       { index: 0, tool: 'goto', status: 'passed', observation: 'Opened' },
       { index: 1, tool: 'noop', status: 'skipped', observation: 'No sign-up form was on the page.' },
     ], 1);
-    expect(skipped.outcome).toBe('fixed');
+    expect(skipped.outcome).toBe('blocked');
   });
 
   it('does not ask for an empty run, an inconclusive run, a blocked run, or a fingerprint mismatch', () => {

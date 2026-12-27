@@ -5,7 +5,8 @@
  *   fixed         — the trace reached the failing step and it did not fail
  *   still_broken  — the failing step failed again
  *   healed        — a stale locator was re-resolved and the failure did not recur
- *   blocked       — a prefix step failed, so the failing step was never reached
+ *   blocked       — a prefix step failed, the failing step was skipped, or
+ *                   the failing step was never reached
  *
  * N attempts collapse to:
  *   still_broken  — the bug fired on every attempt
@@ -71,7 +72,15 @@ export function classifyAttempt(
     };
   }
 
-  if (failing.status === 'passed' || failing.status === 'skipped'){
+  // A skipped failing step never ran, so the original bug was not re-checked.
+  if (failing.status === 'skipped'){
+    return {
+      outcome: 'blocked',
+      detail: failing.observation || 'The failing step was skipped, so the original failure was not re-checked.',
+    };
+  }
+
+  if (failing.status === 'passed'){
     return { outcome: 'fixed', detail: 'The original failure did not recur.' };
   }
 

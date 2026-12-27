@@ -44,6 +44,7 @@ import {
   executeAction,
   mergeLocatorIdentity,
   resolveAction,
+  settleSPA,
   skeletonForLLM,
   type ResolvedAction,
 } from './actions.js';
@@ -352,6 +353,19 @@ async function replayFlow(
   const evidence = attachStepEvidence(page);
   const origins = collectOrigins([trace.startUrl]);
 
+  // Exploratory traces start at turn 1 and never record the opening
+  // navigation. Without this goto, replay stays on about:blank, the first
+  // locator misses, and later failing indices never appear on the trace.
+  if (!traceOpensWithGoto(trace) && trace.startUrl) {
+    evidence.stepIndex = 0;
+    try {
+      await page.goto(trace.startUrl, { waitUntil: 'domcontentloaded', timeout: stepTimeout });
+      await settleSPA(page);
+    } catch {
+      // Later steps fail to find their locators; verify reports blocked.
+    }
+  }
+
   const steps: StepResult[] = [];
   const traceSteps: TraceStep[] = [];
   const flowSuggestions: Suggestion[] = [];
@@ -382,6 +396,17 @@ async function replayFlow(
           : 'The sign-up submit was not run.');
         blocked.screenshotPath = await shot(page, opts.screenshotsDir, trace.flowId, recorded.index, 'blocked');
         steps.push(blocked);
+        traceSteps.push({
+          index: recorded.index,
+          action: recorded.action,
+          expectation: recorded.expectation,
+          tool: recorded.tool,
+          locator: recorded.locator,
+          status: 'blocked',
+          observation: blocked.observation,
+          screenshotPath: blocked.screenshotPath,
+          resolution: 'recorded',
+        });
         continue;
       }
 
@@ -453,6 +478,7 @@ async function replayFlow(
         resolution: played.resolution,
         durationMs: Date.now() - stepStart,
         screenshotPath: await shot(page, opts.screenshotsDir, trace.flowId, recorded.index, played.outcome.status),
+        pageText: await visiblePageText(page),
         consoleErrors: played.outcome.consoleErrors?.length
           ? played.outcome.consoleErrors
           : evidence.consoleByStep.get(recorded.index),
@@ -487,6 +513,7 @@ async function replayFlow(
         consoleErrors: result.consoleErrors,
         networkFailures: result.networkFailures,
         resolution: played.resolution,
+        ...(result.pageText ? { pageText: result.pageText } : {}),
       });
 
       if (result.status === 'failed' && recorded.tool !== 'check'){
@@ -627,6 +654,21 @@ function suggestionsForReplay(
   if (traceIsPageVisit(trace)) return notes;
   const kept = notes.filter(item => item.kind !== 'auth-redirect');
   return kept.length ? kept : undefined;
+}
+
+function traceOpensWithGoto(trace: FlowTrace): boolean {
+  const first = trace.steps[0];
+  return Boolean(first && (first.tool === 'goto' || first.index === 0));
+}
+
+async function visiblePageText(page: Page): Promise<string | undefined> {
+  try {
+    const text = await page.locator('body').innerText({ timeout: 1_000 });
+    const trimmed = text.replace(/\s+/g, ' ').trim();
+    return trimmed ? trimmed.slice(0, 4_000) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function traceIsPageVisit(trace: FlowTrace): boolean {
