@@ -35,6 +35,15 @@ describe('classifyAttempt', () => {
     expect(result.outcome).toBe('blocked');
   });
 
+  it('reports blocked when the failing step is skipped, never fixed', () => {
+    const result = classifyAttempt([
+      step(0, 'passed'),
+      step(1, 'skipped', { observation: 'Recorded step was skipped.' }),
+    ], 1);
+    expect(result.outcome).toBe('blocked');
+    expect(result.detail.toLowerCase()).toContain('skipped');
+  });
+
   it('reports healed when a re-resolved locator gets through and the bug does not recur', () => {
     const result = classifyAttempt([
       step(0, 'passed'),

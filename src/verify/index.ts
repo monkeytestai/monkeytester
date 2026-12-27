@@ -1,9 +1,13 @@
 /**
  * Replay each known bug's trace and decide whether it is fixed.
  *
- * The default path never calls an LLM. Pass `heal: true` plus an `llm` to
- * re-resolve a step whose recorded locator no longer matches; that attempt
- * is marked `healed` when the original failure does not come back.
+ * Deterministic bugs (page errors, console errors, HTTP >= 400, locator /
+ * interaction failures) never call an LLM. Pass `heal: true` plus an `llm`
+ * to re-resolve a step whose recorded locator no longer matches; that
+ * attempt is marked `healed` when the original failure does not come back.
+ *
+ * Semantic / visual bugs are re-checked with `llm` when one is provided.
+ * Without an LLM they are `blocked`, never falsely `fixed`.
  */
 
 import type { Browser } from 'playwright';
@@ -23,6 +27,8 @@ import {
   type VerifyAttempt,
   type VerifyVerdict,
 } from './verdict.js';
+import { bugFailureKind, replayShowsOriginalSignal } from './signals.js';
+import { judgeSemanticReplay, SEMANTIC_NO_LLM_DETAIL } from './semantic.js';
 
 export interface VerifyOptions extends ReplayOptions {
   /** Fresh in-memory session. A signed-in source run is not replayed without one. */
@@ -209,15 +215,21 @@ async function verifyOne(
   const details: string[] = [];
 
   for (let n = 0; n < repeat; n++){
-    const replayed = await replayTraces([trace], { ...opts, recordVideo: opts.recordVideo ?? false });
+    const replayed = await replayTraces([trace], {
+      ...opts,
+      recordVideo: opts.recordVideo ?? false,
+      // Verify must see the same runtime oracles as a live CLI/MCP run.
+      strictOracles: opts.strictOracles !== false,
+      failOn5xx: opts.failOn5xx !== false,
+    });
     const flow = replayed.flows[0];
-    const steps = flow?.trace?.steps?.length ? flow.trace.steps : (flow ? stepsFromResults(flow) : []);
+    const steps = flow ? replayStepsForVerify(flow) : [];
     if (!flow || flow.status === 'error' && steps.length === 0){
       attempts.push('blocked');
       details.push(flow?.failureReason || 'Replay failed before any step.');
       continue;
     }
-    const classified = classifyAttempt(steps, failingIndex);
+    const classified = await classifyReplay(bug, steps, failingIndex, opts);
     attempts.push(classified.outcome);
     details.push(classified.detail);
   }
@@ -249,18 +261,83 @@ function flowTraceForBug(run: RunResult, bug: BugReport): FlowTrace | undefined 
   };
 }
 
-function stepsFromResults(flow: { steps: { index: number; action: string; expectation?: string; status: TraceStepStatus; observation: string; tool?: string; error?: string; resolution?: 'recorded' | 'healed'; durationMs?: number }[] }): FlowTrace['steps'] {
-  return flow.steps.map(step => ({
-    index: step.index,
-    action: step.action,
-    expectation: step.expectation,
-    tool: (step.tool || 'noop') as FlowTrace['steps'][number]['tool'],
-    status: step.status,
-    observation: step.observation,
-    error: step.error,
-    durationMs: step.durationMs,
-    resolution: step.resolution,
-  }));
+function replayStepsForVerify(flow: {
+  steps: {
+    index: number;
+    action: string;
+    expectation?: string;
+    status: TraceStepStatus;
+    observation: string;
+    tool?: string;
+    error?: string;
+    resolution?: 'recorded' | 'healed';
+    durationMs?: number;
+    consoleErrors?: FlowTrace['steps'][number]['consoleErrors'];
+    networkFailures?: FlowTrace['steps'][number]['networkFailures'];
+    pageText?: string;
+    screenshotPath?: string;
+  }[];
+  trace?: FlowTrace;
+}): FlowTrace['steps'] {
+  const byIndex = new Map<number, FlowTrace['steps'][number]>();
+  for (const step of flow.trace?.steps ?? []) byIndex.set(step.index, { ...step });
+  for (const step of flow.steps) {
+    const existing = byIndex.get(step.index);
+    byIndex.set(step.index, {
+      ...(existing ?? {
+        index: step.index,
+        tool: (step.tool || 'noop') as FlowTrace['steps'][number]['tool'],
+        status: step.status,
+      }),
+      index: step.index,
+      action: step.action || existing?.action,
+      expectation: step.expectation ?? existing?.expectation,
+      tool: (step.tool || existing?.tool || 'noop') as FlowTrace['steps'][number]['tool'],
+      status: step.status,
+      observation: step.observation || existing?.observation,
+      error: step.error ?? existing?.error,
+      durationMs: step.durationMs ?? existing?.durationMs,
+      resolution: step.resolution ?? existing?.resolution,
+      consoleErrors: step.consoleErrors ?? existing?.consoleErrors,
+      networkFailures: step.networkFailures ?? existing?.networkFailures,
+      screenshotPath: step.screenshotPath ?? existing?.screenshotPath,
+      ...(step.pageText || existing?.pageText ? { pageText: step.pageText || existing?.pageText } : {}),
+    });
+  }
+  return [...byIndex.values()].sort((a, b) => a.index - b.index);
+}
+
+async function classifyReplay(
+  bug: BugReport,
+  steps: FlowTrace['steps'],
+  failingIndex: number,
+  opts: VerifyOptions,
+): Promise<{ outcome: VerifyAttempt; detail: string }> {
+  const classified = classifyAttempt(steps, failingIndex);
+  if (classified.outcome !== 'fixed' && classified.outcome !== 'healed') return classified;
+
+  const failing = [...steps].reverse().find(step => step.index === failingIndex);
+  const kind = bugFailureKind(bug);
+  if (kind === 'pageerror' || kind === 'console' || kind === 'http') {
+    const signal = replayShowsOriginalSignal(kind, failing);
+    if (signal.matched) {
+      return { outcome: 'still_broken', detail: signal.detail };
+    }
+    return classified;
+  }
+
+  if (kind === 'semantic') {
+    if (!opts.llm) {
+      return { outcome: 'blocked', detail: SEMANTIC_NO_LLM_DETAIL };
+    }
+    const judged = await judgeSemanticReplay(opts.llm, bug, failing);
+    if (judged.outcome === 'fixed' && classified.outcome === 'healed') {
+      return { outcome: 'healed', detail: classified.detail };
+    }
+    return judged;
+  }
+
+  return classified;
 }
 
 type TraceStepStatus = FlowTrace['steps'][number]['status'];

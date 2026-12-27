@@ -577,6 +577,12 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
             throw new McpToolError('no_llm_key', ready.message);
           }
           llmConfig = resolveServerLlm(options, deps);
+        } else if (llmReady(options, deps).ok) {
+          try {
+            llmConfig = resolveServerLlm(options, deps);
+          } catch {
+            llmConfig = undefined;
+          }
         }
 
         const report = await deps.verifyBugs(stored.run, {
@@ -585,6 +591,8 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
           repeat: args.repeat,
           fingerprints: args.fingerprints,
           heal: args.heal,
+          strictOracles: true,
+          failOn5xx: true,
           ...(llmConfig ? { llm: createLLM(llmConfig.runner ?? llmConfig.planner) } : {}),
         });
 
