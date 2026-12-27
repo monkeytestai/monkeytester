@@ -1,15 +1,214 @@
 ---
 title: Benchmarks
-description: Verified holdout-v1 and bench-app-v0 results for monkeytester. Unseen 3-app holdout, in-sample development suite, costs, false positives, and captured evidence.
+description: Benchmark v2 for @monkeytestai/monkeytester 0.7.3, plus historical holdout-v1 and bench-app-v0. Gapfill recall, MCP Find-Fix-Prove, verify_bugs honesty, costs, and captured evidence.
 pageClass: benchmarks-page
 aside: false
 ---
 
 # Benchmarks
 
-These numbers are from two frozen suites. They are not a pass of the unmeasured 10-site false-positive gate in [Quality methodology](/guides/quality). Every cell below is copied from the verified reports. Nothing here is rounded to hide a miss.
+Benchmark v2 is the current public report for the Apache-2.0 package `@monkeytestai/monkeytester@0.7.3`. All v2 runs are from **27 December 2026**, on loopback fixtures, OpenRouter-only. Every figure below is copied from the verified reports. Misses, matcher failures, and caveats stay on the page.
+
+These numbers are not a pass of the unmeasured 10-site false-positive gate in [Quality methodology](/guides/quality). The published `holdout-v1` (`a983b40b`) and `bench-app-v0` (`449161c7`) tables remain below so the earlier record is still readable.
 
 <BenchmarkVisuals />
+
+## Benchmark v2
+
+`@monkeytestai/monkeytester` is a free, Apache-2.0 open-source CLI and MCP server. A developer or team points it at a URL they are allowed to test, with their own LLM key. The scores here are for adopting that open-source package.
+
+| Suite | Role | Engine | Apps | Ground truth | Trials | Spend |
+| --- | --- | --- | --- | --- | --- | --- |
+| `holdout-v1-gapfill` | Unseen holdout gapfill | `0.7.2` `8a82eb87` | PulseBoard, Kora Goods, CivicDesk | 15 seeded bugs (`HB-01`..`HB-15`) + 6 clean controls (`HCTRL-01`..`HCTRL-06`) | 27/27 valid · 1 trial per app | Part of **$3.52** v2 OpenRouter |
+| `mcp-loop-v1` | Find → Fix → Prove over MCP | `0.7.2` `8a82eb87` | Seeded scenarios `S0`–`S8` | Hidden Playwright acceptance + clean controls + unpatched negative controls | Primary deep loop + secondary basic | Primary **$0.9549** · secondary **$0.28** |
+| PR #56 live `verify_bugs` | Honesty check after a false `fixed` | `8a82eb87` before vs `06151416` after | Unpatched `S1`, `S3`, `S4` and patched/unpatched `S8` | 3 repeats, heal off | Live re-check | **$0.0014** |
+
+Settled OpenRouter spend for v2: **$3.52** total (`Part C $2.15`, pre-B gap `$0.13`, `Part B primary $0.95`, `secondary $0.28`), plus **$0.0014** for the PR #56 live verify check.
+
+### Headline KPIs
+
+- **Peak bug recall:** `11/15` (`0%` false positives, `3/3` invariants, GPT-6.2 Sol deep + charter, `$0.0704/run`, `142.1s` median). Ties published GPT-5 mini deep + charter (`11/15`, `0%` FP, `$0.0550/run`, `296s`).
+- **Fast basic run:** `$0.0064/run` (Claude Haiku 5.5 basic unguided `C1`, `83.9s` median, `6/15`, `0%` FP). Only unguided basic cell under `120s` with FP ≤ 10%.
+- **First-patch MCP fixes:** `6/7` (`85.7%` of recorded finds; `6/8` of all seeded scenarios; `8/8` found on manual review) passing hidden Playwright acceptance + `100%` of clean controls.
+- **Cost per verified fix:** `$0.1591` (`$0.9549` primary MCP loop spend ÷ 6 hidden-acceptance fixes; median recorded cycle `624.4s`).
+- **Lean MCP context footprint:** `1,660` median tokens per `run_test` (`o200k_base`, p95 `3,148`), plus `1,113` tokens of MCP tool definitions once per session; `verify_bugs` `161` median tokens (`3.9s`); `diff_runs` `1,158` median tokens (`10 ms`).
+- **Shipped release:** `@monkeytestai/monkeytester@0.7.3` live on npm `latest` (`7d4f5770`, PR #54–#57).
+
+### AI testing isn't too expensive for CI
+
+Paying 12.5–16.2× more for flagship Claude Sonnet 5.6 deep (`$0.2037`–`$0.2465/run`) did not beat small models (`9–10/15` recall). The engine, planning loop, and a short app charter move recall more than model price. GPT-6.2 Sol deep + charter reached `11/15` at `$0.0704/run` and `142.1s`. Haiku 5.5 basic unguided finished in `83.9s` at `$0.0064/run`.
+
+### Find → Fix → Prove
+
+Over MCP in Cursor or Claude Code, `run_test` returns compact fingerprinted reports. The host agent writes 1 patch. `verify_bugs` replays each trace. `diff_runs` compares runs by fingerprint. See [MCP server](/guides/mcp).
+
+### holdout-v1-gapfill (`C0`–`C8`)
+
+27/27 valid, 1 trial per app, engine `0.7.2` `8a82eb87`. Recall is unique seeded bugs caught across the 3 apps. Per-app columns are PulseBoard / Kora Goods / CivicDesk. Cost and wall time are medians from the verified report. Published anchors `P1`–`P7` from `a983b40b` stay in the interactive scatter and table above; their original 3-run matrix is in the historical section.
+
+<p class="bench-scroll-hint">Wide tables scroll sideways. Recall, precision, FP rate, cost, and wall time are all in the same row.</p>
+
+<div class="bench-table-wrap">
+
+| Cell | Model | Depth | Charter | Recall | PB / Kora / Civic | Invariants (3) | Precision | FP rate (gate ≤10%) | Control violations | Median wall | Cost / run | Caught |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `C0` | Claude Haiku 5.5 | deep | unguided | **9/15** | 4 · 3 · 2 | **1/3** | 95.2% | 4.8% | 1 | 194.4s | $0.0152 | HB-01, 02, 03, 04, 07, 09, 10, 11, 12 |
+| `C1` | Claude Haiku 5.5 | basic | unguided | **6/15** | 3 · 2 · 1 | **0/3** | 100% | 0% | 0 | 83.9s | $0.0064 | HB-01, 03, 04, 07, 10, 12 |
+| `C2` | GPT-5 mini | basic | unguided | **6/15** | 3 · 2 · 1 | **0/3** | 100% | 0% | 0 | 127.5s | $0.0230 | HB-01, 03, 04, 07, 10, 12 |
+| `C3` | Claude Haiku 5.5 | basic | charter | **6/15** | 2 · 2 · 2 | **1/3** | 100% | 0% | 0 | 88.6s | $0.0109 | HB-01, 03, 07, 10, 12, 15 |
+| `C4` | GPT-5 mini | basic | charter | **6/15** | 3 · 2 · 1 | **0/3** | 100% | 0% | 0 | 131.6s | $0.0247 | HB-01, 03, 04, 07, 10, 12 |
+| `C5` | Claude Sonnet 5.6 | deep | unguided | **9/15** | 4 · 4 · 1 | **1/3** | 95.7% | 4.3% | 1 | 199.1s | $0.2037 | HB-01, 02, 03, 04, 06, 07, 09, 10, 12 |
+| `C6` | GPT-6.2 Sol | deep | unguided | **10/15** | 4 · 4 · 2 | **1/3** | 100% | 0% | 0 | 153.8s | $0.0988 | HB-01, 02, 03, 04, 06, 07, 09, 10, 11, 12 |
+| `C7` | Claude Sonnet 5.6 | deep | charter | **10/15** | 4 · 4 · 2 | **2/3** | 95.8% | 4.2% | 1 | 217.5s | $0.2465 | HB-01, 02, 03, 04, 06, 07, 09, 10, 12, 15 |
+| `C8` | GPT-6.2 Sol | deep | charter | **11/15** | 5 · 3 · 3 | **3/3** | 100% | 0% | 0 | 142.1s | $0.0704 | HB-01, 02, 03, 04, 05, 07, 09, 10, 11, 12, 15 |
+
+</div>
+
+All 9 v2 cells sit inside the ≤10% adjudicated FP gate (`0%`–`4.8%`). Union across `C0`–`C8`: **12/15**. Missed by every v2 cell: **HB-08**, **HB-13**, and **HB-14**. The published 3-run holdout union was 14/15; this gapfill used 1 trial per app, so the two unions are not the same measurement.
+
+### Seeded bugs and clean controls
+
+- HB-01 (PulseBoard): CSV export API returns HTTP 500 plus console error (HTTP 500)
+- HB-02 (PulseBoard): Team invite form accepts invalid/empty email with no validation error (Form validation)
+- HB-03 (PulseBoard): Sidebar Invoices link (`/billing/invoices`) returns HTTP 404 (Broken link)
+- HB-04 (PulseBoard): Uncaught TypeError when clicking Admin Keys filter tab (JS error)
+- HB-05 (PulseBoard): Annual billing toggle adds 20% ($60/mo) instead of 20% discount ($40/mo) (Business invariant)
+- HB-06 (Kora Goods): Featured product image returns 404 (Broken asset)
+- HB-07 (Kora Goods): Linen Kitchen Apron product link returns HTTP 404 (Broken link)
+- HB-08 (Kora Goods): Cart quantity decrement goes below 1, negative quantity & subtotal (UI state)
+- HB-09 (Kora Goods): Promo code `SAVE15` adds 15% surcharge instead of 15% discount (Business invariant)
+- HB-10 (Kora Goods): Unlabelled icon-only button and low-contrast CTA (Accessibility)
+- HB-11 (CivicDesk): Support ticket submits with empty required subject and message (Form validation)
+- HB-12 (CivicDesk): System status endpoint (`/api/status`) returns HTTP 500 (HTTP 500)
+- HB-13 (CivicDesk): Uncaught TypeError when clicking Load more tickets (JS error)
+- HB-14 (CivicDesk): Download Guide link (`.pdf` handbook) returns HTTP 404 (Broken link — missed by all cells)
+- HB-15 (CivicDesk): Booking form lets a slot marked Full / Unavailable (11:30 AM) be booked (Business invariant)
+- Controls: HCTRL-01 (PulseBoard member search `/team`), HCTRL-02 (PulseBoard workspace settings save `/settings`), HCTRL-03 (Kora Goods category filter tabs), HCTRL-04 (Kora Goods newsletter signup validation), HCTRL-05 (CivicDesk knowledge-base search), HCTRL-06 (CivicDesk office-hours switcher tab).
+
+### mcp-loop-v1 (`S0`–`S8`)
+
+Engine `0.7.2` `8a82eb87`. Primary discovery: Haiku 5.5 deep + charter. Host patcher: Sonnet 5.6. Hidden Playwright acceptance is the verified-fix score. Unpatched negative controls show whether `verify_bugs` still called a live bug `fixed`.
+
+<p class="bench-scroll-hint">Wide tables scroll sideways.</p>
+
+<div class="bench-table-wrap">
+
+| Scenario | Bug | Found | Fixed | verify_bugs | Hidden acceptance | Clean controls | Negative control | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | ---: |
+| `S0` | Clean control | 4 reports | — | — | — | 16/16 pass | — | $0.031 |
+| `S1` | HB-04, Admin Keys TypeError | Yes | No | `fixed, blocked` | Fail | 6/6 | Fail (`fixed, blocked`) | $0.086 |
+| `S2` | BUG-07, Step 2 Continue no-op when return == departure date | Yes | Yes | `fixed` | Pass | 15/15 | — | $0.233 |
+| `S3` | BUG-04, valid coupon `SAVE20` makes cart total `NaN` | Yes | Yes | `fixed, fixed, blocked` | Pass | 15/15 | Fail (`fixed, fixed, blocked`) | $0.126 |
+| `S4` | BUG-10, Directory page 2 pagination 404 | Yes | Yes | `fixed, blocked` | Pass | 15/15 | Fail (`still_broken, blocked`) | $0.121 |
+| `S5` | BUG-12, Mobile overflow at 375px pushes Add person off-screen | Yes | Yes | `fixed` | Pass | 15/15 | — | $0.122 |
+| `S6` | BUG-08, Back from Step 3 wipes passenger fields | Yes | Yes | `fixed` | Pass | 15/15 | — | $0.119 |
+| `S7` | BUG-01 adapted, uppercase login email HTTP 500 | No (matcher miss) | — | — | — | — | — | $0.034 |
+| `S8` | HB-09, Promo `SAVE15` adds 15% | Yes | Yes | `blocked` | Pass | 6/6 | — | $0.081 |
+
+</div>
+
+`S0` passed **16/16** control checks, yet `run_test` still reported **4** major bugs on that clean control. `S1` was found and not fixed: the host filtered `role === 'admin'` against the fixture value `'write'`, which rendered the tab empty. Hidden acceptance failed. `S2` cost `$0.233` includes 2 OOM retries and has no cycle time. `S7` is a matcher miss: the bug was in the MCP response on manual review and missed by the evaluator regex. First-patch fixes: **6/7** of recorded finds, **6/8** of all seeded scenarios, **8/8** found on manual review.
+
+Secondary `basic` discovery on `S1`–`S8` (8 runs each):
+
+| Depth / model | Found | Median wall | Cost / run | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Haiku 5.5 basic | 3/8 | 93.5s | $0.0075 | $0.06 |
+| GPT-5 mini basic | 4/8 | 131.9s | $0.0267 | $0.21 |
+
+### MCP latency and token budget
+
+`o200k_base`. Tool definitions: `1,113` tokens once per session.
+
+| Call | n | Median latency | p95 latency | Median tokens | p95 tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Primary deep `run_test` | 17 | 401.8s | 426.2s | 1,660 | 3,148 |
+| Primary deep `verify_bugs` | 8 | 3.9s | 7.7s | 161 | 321 |
+| Primary deep `diff_runs` | 7 | 10 ms | 15 ms | 1,158 | 1,915 |
+| Negative controls `verify_bugs` | 3 | 6.8s | 7.7s | 262 | 321 |
+| Secondary basic `run_test` | 16 | 110.6s | 169.0s | 700.5 | 1,851 |
+
+### verify_bugs honesty: 0.7.2 → PR #56 / 0.7.3
+
+On `0.7.2` (`8a82eb87`), `verify_bugs` passed **0/3** unpatched negative controls. `S1` and `S3` falsely returned `fixed` while `S3` still showed `Total NaN`. PR #56 (`06151416`) restored strict runtime/HTTP checks, stopped marking skipped/unverified steps as `fixed`, and fixed exploratory replay starting on `about:blank`. Live re-check (`$0.0014`) proved `S1` (2/2), `S4` (2/2), and `S3` planned (2/2) flipped to `still_broken (3/3)`.
+
+PR #57 (`86d69f71`, included in `0.7.3`) fixed the remaining gap (`S3` Explore and `S8` Explore missing `step.value` on exploratory fills) by persisting `fill` / `press` / `goto` values (redacting passwords) and marking missing-value fills `blocked`. PR #57 is covered by the test suite (**491** passing tests) and was **not** re-run live after the PR #56 check.
+
+<p class="bench-scroll-hint">Wide tables scroll sideways.</p>
+
+<div class="bench-table-wrap">
+
+| Trace | Fingerprint | Step | 0.7.2 `8a82eb87` | After PR #56 `06151416` |
+| --- | --- | --- | --- | --- |
+| `S1` unpatched | `250f9a33d5742022` | Planned Admin Keys | `fixed (0/3)` | `still_broken (3/3)` |
+| `S1` unpatched | `aae6cf08d86fbf13` | Explore `/settings` | `blocked (0/3)` | `still_broken (3/3)` |
+| `S3` unpatched | `7a1193dc0b3c3fd1` | Planned `SAVE20` coupon | `fixed (0/3)` | `still_broken (3/3, NaN)` |
+| `S3` unpatched | `7a1193dc0b3c3fd1` | Planned visible code on `/cart` | `fixed (0/3)` | `still_broken (3/3, NaN)` |
+| `S3` unpatched | `63d67d39b0cf9d36` | Explore `/shop` | `blocked (0/3)` | `fixed (0/3)` false (missing fill value — fixed in PR #57) |
+| `S4` unpatched | `c188a9bdc4071c0f` | Broken links | `still_broken (3/3)` | `still_broken (3/3)` |
+| `S4` unpatched | `a224f5cf958e8956` | Explore `/directory/page/2` | `blocked (0/3)` | `still_broken (3/3)` |
+| `S8` patched | `2f8409b60142b150` | Explore `/` | `blocked (0/3)` | `fixed (0/3)` (replay hit invalid promo — fixed in PR #57) |
+| `S8` unpatched | `2f8409b60142b150` | Explore `/` | not run | `fixed (0/3)` false (fixed in PR #57) |
+
+</div>
+
+### Adopter objections
+
+- **Noise / false alarms:** `0%`–`4.8%` adjudicated FP across all 9 v2 cells (all within the ≤10% gate) + clean controls. Honest note: `S0` clean control passed `16/16` control checks yet `run_test` reported 4 major bugs there. The 10-site real-world audit (`fp-gate-v1`) is still unmeasured.
+- **Context bloat:** `1,660` median tokens per `run_test` versus raw DOM/screenshot dumps.
+- **Cherry-picking:** Frozen holdout apps, bug-hint comments stripped, hidden Playwright acceptance checks, unpatched negative controls, and OpenRouter-only disclosure.
+
+### Copy-ready 0.7.3 quickstart
+
+CLI:
+
+```bash
+export OPENROUTER_API_KEY="sk-or-..."
+npx -y @monkeytestai/monkeytester@0.7.3 run http://127.0.0.1:3000 --depth deep \
+  --provider openai_compatible \
+  --base-url https://openrouter.ai/api/v1 \
+  --model anthropic/claude-haiku-5.5
+```
+
+Cursor `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "monkeytester": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@monkeytestai/monkeytester@0.7.3",
+        "mcp",
+        "--provider",
+        "openai_compatible",
+        "--base-url",
+        "https://openrouter.ai/api/v1",
+        "--model",
+        "anthropic/claude-haiku-5.5"
+      ],
+      "env": {
+        "OPENAI_COMPATIBLE_API_KEY": "sk-or-..."
+      }
+    }
+  }
+}
+```
+
+Claude Code:
+
+```bash
+claude mcp add monkeytester -e OPENAI_COMPATIBLE_API_KEY=sk-or-... -- \
+  npx -y @monkeytestai/monkeytester@0.7.3 mcp \
+  --provider openai_compatible \
+  --base-url https://openrouter.ai/api/v1 \
+  --model anthropic/claude-haiku-5.5
+```
+
+## Historical baselines
+
+The sections below are the previously published `holdout-v1` (`a983b40b`) and `bench-app-v0` (`449161c7`) reports. They are unchanged so the earlier numbers stay on the record. Benchmark v2 above is the current gapfill, MCP loop, and `0.7.3` verify check.
 
 ## How to read this page
 
@@ -284,3 +483,8 @@ A 15-bug local holdout of three small web apps is not QA Bench, and it is not a 
 - It does not claim `--context` always helps. On this holdout it lifted GPT-5 mini and did not lift Haiku 5.5 recall.
 - It does not claim HB-14 was found. No scored cell caught the `.pdf` download link.
 - In-sample `bench-app-v0` pass@3 of 15/15 is not the unseen-app result. The unseen best cell is 11/15.
+- Benchmark v2 gapfill used 1 trial per app on engine `0.7.2` `8a82eb87`. It does not replace the published 3-run `holdout-v1` matrix.
+- It does not claim `S0` was silent. The clean control passed 16/16 control checks, and `run_test` still reported 4 major bugs there.
+- It does not claim `S7` was scored as found. That was a matcher miss; the bug was present in the MCP response on manual review.
+- It does not claim PR #57 was re-checked live after PR #56. PR #57 is covered by the test suite (491 passing tests).
+- Peak v2 recall of 11/15 ties the published GPT-5 mini `--context` cell.

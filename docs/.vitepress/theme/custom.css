@@ -909,3 +909,29 @@
   color: var(--vp-c-text-2);
   font-size: 0.85rem;
 }
+
+.benchmarks-page .vp-doc h2#historical-baselines,
+.benchmarks-page .vp-doc h2#benchmark-v2 {
+  scroll-margin-top: 5.5rem;
+}
+
+.vp-doc .bench-callout {
+  margin: 1.2rem 0 1.5rem;
+  padding: 0.9rem 1rem;
+  border: 2px solid var(--vp-c-border);
+  border-radius: 12px;
+  background: var(--vp-c-bg-elv);
+  color: var(--vp-c-text-1);
+  box-shadow: var(--pc-shadow-sm);
+}
+
+.dark .vp-doc .bench-table-wrap {
+  background:
+    linear-gradient(90deg, var(--vp-c-bg) 30%, transparent),
+    linear-gradient(90deg, transparent, var(--vp-c-bg) 70%) 100% 0,
+    linear-gradient(90deg, rgba(251, 247, 240, 0.16), transparent),
+    linear-gradient(90deg, transparent, rgba(251, 247, 240, 0.16)) 100% 0;
+  background-repeat: no-repeat;
+  background-size: 28px 100%, 28px 100%, 12px 100%, 12px 100%;
+  background-attachment: local, local, scroll, scroll;
+}
