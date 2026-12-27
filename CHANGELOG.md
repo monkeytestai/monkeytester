@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] — 2026-12-27
+
+Stable 0.7.3. Includes the changes in PR #54–#57.
+
+### Added
+- MCP server startup flags `--provider`, `--base-url`, `--model`, `--explorer-model`, `--planner-model`, and `--runner-model`. API keys are read only from environment variables, and run output includes the resolved model metadata (#55).
+
+### Changed
+- `server.json` (MCP Registry metadata) now points at `@monkeytestai/monkeytester@0.7.3`.
+- Updated the docs version-policy test for the published `Cloud` and `Home` navigation URLs (#54).
+
+### Fixed
+- `verify_bugs` replay and verdicts: MCP replay again runs strict runtime and HTTP failure checks, skipped or unverified semantic steps are no longer treated as `fixed`, and exploratory traces start by navigating to `startUrl` (#56).
+- Exploratory traces now persist `fill`, `press`, and `goto` values, redacting password and credential fields. Replaying a `fill` step with no stored value is marked `blocked` instead of typing an empty string (#57).
+
 ## [0.7.2] — 2026-12-26
 
 Stable 0.7.2. Includes everything from 0.7.2-beta.1 through 0.7.2-beta.12 (see below) plus the changes in PR #48–#53.
