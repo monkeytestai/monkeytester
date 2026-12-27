@@ -1,201 +1,594 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue';
+
+type FilterId = 'all' | 'fast' | 'deep' | 'unguided' | 'charter' | 'anchors';
+type TableView = 'quality' | 'speed';
+type SortDir = 'asc' | 'desc';
+
 type Cell = {
   id: string;
+  source: 'v2' | 'anchor';
+  model: string;
   short: string;
-  recallPct: number;
-  recallLabel: string;
-  fpPct: number;
+  depth: string;
+  charter: boolean;
+  recall: number;
+  pb: number;
+  kora: number;
+  civic: number;
+  inv: number;
+  prec: number;
+  fp: number;
+  ctrl: number;
+  wall: number;
   cost: number;
-  pass: boolean;
-  context: boolean;
+  caught: string[];
 };
 
-const cells: Cell[] = [
-  { id: 'haiku-std', short: 'Haiku 5.5 · standard', recallPct: 60, recallLabel: '9/15 · 60%', fpPct: 0, cost: 0.0125, pass: true, context: false },
-  { id: 'haiku-deep', short: 'Haiku 5.5 · deep', recallPct: 66.7, recallLabel: '10/15 · 66.7%', fpPct: 4.3, cost: 0.0163, pass: true, context: false },
-  { id: 'gpt-deep', short: 'GPT-5 mini · deep', recallPct: 46.7, recallLabel: '7/15 · 46.7%', fpPct: 8.7, cost: 0.0496, pass: true, context: false },
-  { id: 'gemini-deep', short: 'Gemini 3.5 Flash-Lite · deep', recallPct: 53.3, recallLabel: '8/15 · 53.3%', fpPct: 0, cost: 0.0209, pass: true, context: false },
-  { id: 'grok-deep', short: 'Grok 4.20 · deep', recallPct: 53.3, recallLabel: '8/15 · 53.3%', fpPct: 24, cost: 0.0331, pass: false, context: false },
-  { id: 'haiku-ctx', short: 'Haiku 5.5 · --context deep', recallPct: 60, recallLabel: '9/15 · 60%', fpPct: 4.5, cost: 0.0245, pass: true, context: true },
-  { id: 'gpt-ctx', short: 'GPT-5 mini · --context deep', recallPct: 73.3, recallLabel: '11/15 · 73.3%', fpPct: 0, cost: 0.055, pass: true, context: true },
+const bugs = [
+  { id: 'HB-01', app: 'PulseBoard', title: 'CSV export API returns HTTP 500 plus console error' },
+  { id: 'HB-02', app: 'PulseBoard', title: 'Team invite form accepts invalid/empty email with no validation error' },
+  { id: 'HB-03', app: 'PulseBoard', title: 'Sidebar Invoices link (/billing/invoices) returns HTTP 404' },
+  { id: 'HB-04', app: 'PulseBoard', title: 'Uncaught TypeError when clicking Admin Keys filter tab' },
+  { id: 'HB-05', app: 'PulseBoard', title: 'Annual billing toggle adds 20% ($60/mo) instead of 20% discount ($40/mo)' },
+  { id: 'HB-06', app: 'Kora Goods', title: 'Featured product image returns 404' },
+  { id: 'HB-07', app: 'Kora Goods', title: 'Linen Kitchen Apron product link returns HTTP 404' },
+  { id: 'HB-08', app: 'Kora Goods', title: 'Cart quantity decrement goes below 1, negative quantity & subtotal' },
+  { id: 'HB-09', app: 'Kora Goods', title: 'Promo code SAVE15 adds 15% surcharge instead of 15% discount' },
+  { id: 'HB-10', app: 'Kora Goods', title: 'Unlabelled icon-only button and low-contrast CTA' },
+  { id: 'HB-11', app: 'CivicDesk', title: 'Support ticket submits with empty required subject and message' },
+  { id: 'HB-12', app: 'CivicDesk', title: 'System status endpoint (/api/status) returns HTTP 500' },
+  { id: 'HB-13', app: 'CivicDesk', title: 'Uncaught TypeError when clicking Load more tickets' },
+  { id: 'HB-14', app: 'CivicDesk', title: 'Download Guide link (.pdf handbook) returns HTTP 404' },
+  { id: 'HB-15', app: 'CivicDesk', title: 'Booking form lets a slot marked Full / Unavailable (11:30 AM) be booked' },
+] as const;
+
+const v2Cells: Cell[] = [
+  { id: 'C0', source: 'v2', model: 'Claude Haiku 5.5', short: 'Haiku 5.5 · deep · unguided', depth: 'deep', charter: false, recall: 9, pb: 4, kora: 3, civic: 2, inv: 1, prec: 95.2, fp: 4.8, ctrl: 1, wall: 194.4, cost: 0.0152, caught: ['HB-01', 'HB-02', 'HB-03', 'HB-04', 'HB-07', 'HB-09', 'HB-10', 'HB-11', 'HB-12'] },
+  { id: 'C1', source: 'v2', model: 'Claude Haiku 5.5', short: 'Haiku 5.5 · basic · unguided', depth: 'basic', charter: false, recall: 6, pb: 3, kora: 2, civic: 1, inv: 0, prec: 100, fp: 0, ctrl: 0, wall: 83.9, cost: 0.0064, caught: ['HB-01', 'HB-03', 'HB-04', 'HB-07', 'HB-10', 'HB-12'] },
+  { id: 'C2', source: 'v2', model: 'GPT-5 mini', short: 'GPT-5 mini · basic · unguided', depth: 'basic', charter: false, recall: 6, pb: 3, kora: 2, civic: 1, inv: 0, prec: 100, fp: 0, ctrl: 0, wall: 127.5, cost: 0.0230, caught: ['HB-01', 'HB-03', 'HB-04', 'HB-07', 'HB-10', 'HB-12'] },
+  { id: 'C3', source: 'v2', model: 'Claude Haiku 5.5', short: 'Haiku 5.5 · basic · charter', depth: 'basic', charter: true, recall: 6, pb: 2, kora: 2, civic: 2, inv: 1, prec: 100, fp: 0, ctrl: 0, wall: 88.6, cost: 0.0109, caught: ['HB-01', 'HB-03', 'HB-07', 'HB-10', 'HB-12', 'HB-15'] },
+  { id: 'C4', source: 'v2', model: 'GPT-5 mini', short: 'GPT-5 mini · basic · charter', depth: 'basic', charter: true, recall: 6, pb: 3, kora: 2, civic: 1, inv: 0, prec: 100, fp: 0, ctrl: 0, wall: 131.6, cost: 0.0247, caught: ['HB-01', 'HB-03', 'HB-04', 'HB-07', 'HB-10', 'HB-12'] },
+  { id: 'C5', source: 'v2', model: 'Claude Sonnet 5.6', short: 'Sonnet 5.6 · deep · unguided', depth: 'deep', charter: false, recall: 9, pb: 4, kora: 4, civic: 1, inv: 1, prec: 95.7, fp: 4.3, ctrl: 1, wall: 199.1, cost: 0.2037, caught: ['HB-01', 'HB-02', 'HB-03', 'HB-04', 'HB-06', 'HB-07', 'HB-09', 'HB-10', 'HB-12'] },
+  { id: 'C6', source: 'v2', model: 'GPT-6.2 Sol', short: 'GPT-6.2 Sol · deep · unguided', depth: 'deep', charter: false, recall: 10, pb: 4, kora: 4, civic: 2, inv: 1, prec: 100, fp: 0, ctrl: 0, wall: 153.8, cost: 0.0988, caught: ['HB-01', 'HB-02', 'HB-03', 'HB-04', 'HB-06', 'HB-07', 'HB-09', 'HB-10', 'HB-11', 'HB-12'] },
+  { id: 'C7', source: 'v2', model: 'Claude Sonnet 5.6', short: 'Sonnet 5.6 · deep · charter', depth: 'deep', charter: true, recall: 10, pb: 4, kora: 4, civic: 2, inv: 2, prec: 95.8, fp: 4.2, ctrl: 1, wall: 217.5, cost: 0.2465, caught: ['HB-01', 'HB-02', 'HB-03', 'HB-04', 'HB-06', 'HB-07', 'HB-09', 'HB-10', 'HB-12', 'HB-15'] },
+  { id: 'C8', source: 'v2', model: 'GPT-6.2 Sol', short: 'GPT-6.2 Sol · deep · charter', depth: 'deep', charter: true, recall: 11, pb: 5, kora: 3, civic: 3, inv: 3, prec: 100, fp: 0, ctrl: 0, wall: 142.1, cost: 0.0704, caught: ['HB-01', 'HB-02', 'HB-03', 'HB-04', 'HB-05', 'HB-07', 'HB-09', 'HB-10', 'HB-11', 'HB-12', 'HB-15'] },
 ];
 
-const numbered = cells.map((cell, index) => ({ ...cell, n: index + 1 }));
+const anchors: Cell[] = [
+  { id: 'P1', source: 'anchor', model: 'Claude Haiku 5.5', short: 'Haiku 5.5 · standard · unguided', depth: 'standard', charter: false, recall: 9, pb: 4, kora: 3, civic: 2, inv: 2, prec: 100, fp: 0, ctrl: 0, wall: 166.7, cost: 0.0125, caught: [] },
+  { id: 'P2', source: 'anchor', model: 'Claude Haiku 5.5', short: 'Haiku 5.5 · deep · unguided', depth: 'deep', charter: false, recall: 10, pb: 4, kora: 4, civic: 2, inv: 1, prec: 95.7, fp: 4.3, ctrl: 0, wall: 200.2, cost: 0.0163, caught: [] },
+  { id: 'P3', source: 'anchor', model: 'GPT-5 mini', short: 'GPT-5 mini · deep · unguided', depth: 'deep', charter: false, recall: 7, pb: 4, kora: 2, civic: 1, inv: 0, prec: 91.3, fp: 8.7, ctrl: 1, wall: 266.9, cost: 0.0496, caught: [] },
+  { id: 'P4', source: 'anchor', model: 'Gemini 3.5 Flash-Lite', short: 'Gemini 3.5 Flash-Lite · deep · unguided', depth: 'deep', charter: false, recall: 8, pb: 5, kora: 2, civic: 1, inv: 1, prec: 100, fp: 0, ctrl: 0, wall: 103.9, cost: 0.0209, caught: [] },
+  { id: 'P5', source: 'anchor', model: 'Grok 4.20', short: 'Grok 4.20 · deep · unguided', depth: 'deep', charter: false, recall: 8, pb: 3, kora: 4, civic: 1, inv: 1, prec: 76, fp: 24, ctrl: 1, wall: 113.4, cost: 0.0331, caught: [] },
+  { id: 'P6', source: 'anchor', model: 'Claude Haiku 5.5', short: 'Haiku 5.5 · deep · charter', depth: 'deep', charter: true, recall: 9, pb: 4, kora: 3, civic: 2, inv: 1, prec: 95.5, fp: 4.5, ctrl: 1, wall: 211.3, cost: 0.0245, caught: [] },
+  { id: 'P7', source: 'anchor', model: 'GPT-5 mini', short: 'GPT-5 mini · deep · charter', depth: 'deep', charter: true, recall: 11, pb: 4, kora: 4, civic: 3, inv: 1, prec: 100, fp: 0, ctrl: 0, wall: 296, cost: 0.0550, caught: [] },
+];
 
-const ranked = [...cells].sort((a, b) => b.recallPct - a.recallPct || a.cost - b.cost);
+const allCells = [...v2Cells, ...anchors];
 
-const plot = { l: 58, r: 18, t: 18, b: 52, w: 680, h: 360 };
-const xMin = 0.008;
-const xMax = 0.062;
-const yMin = 40;
+const filters: { id: FilterId; label: string }[] = [
+  { id: 'all', label: 'All cells' },
+  { id: 'fast', label: 'Fast basic' },
+  { id: 'deep', label: 'Deep & flagship' },
+  { id: 'unguided', label: 'Unguided' },
+  { id: 'charter', label: 'Charter' },
+  { id: 'anchors', label: 'Published anchors' },
+];
+
+const filter = ref<FilterId>('all');
+const tableView = ref<TableView>('quality');
+const sortKey = ref('recall');
+const sortDir = ref<SortDir>('desc');
+const qualityKeys = new Set(['id', 'model', 'depth', 'charter', 'recall', 'apps', 'inv', 'prec', 'fp', 'ctrl']);
+const speedKeys = new Set(['id', 'model', 'depth', 'charter', 'recall', 'fp', 'wall', 'cost']);
+const hoverId = ref<string | null>(null);
+const pinnedId = ref<string | null>(null);
+const copied = ref<string | null>(null);
+
+function matchesFilter(cell: Cell, id: FilterId) {
+  if (id === 'all') return true;
+  if (id === 'fast') return cell.source === 'v2' && cell.depth === 'basic';
+  if (id === 'deep') return cell.source === 'v2' && cell.depth === 'deep';
+  if (id === 'unguided') return !cell.charter;
+  if (id === 'charter') return cell.charter;
+  return cell.source === 'anchor';
+}
+
+const visibleCells = computed(() => allCells.filter((cell) => matchesFilter(cell, filter.value)));
+
+function sortValue(cell: Cell, key: string): string | number {
+  if (key === 'id') return cell.id;
+  if (key === 'model') return cell.model;
+  if (key === 'depth') return cell.depth;
+  if (key === 'charter') return cell.charter ? 1 : 0;
+  if (key === 'recall') return cell.recall;
+  if (key === 'apps') return cell.pb + cell.kora + cell.civic;
+  if (key === 'inv') return cell.inv;
+  if (key === 'prec') return cell.prec;
+  if (key === 'fp') return cell.fp;
+  if (key === 'ctrl') return cell.ctrl;
+  if (key === 'wall') return cell.wall;
+  if (key === 'cost') return cell.cost;
+  return cell.recall;
+}
+
+const sortedCells = computed(() => {
+  const rows = [...visibleCells.value];
+  const dir = sortDir.value === 'asc' ? 1 : -1;
+  rows.sort((a, b) => {
+    const av = sortValue(a, sortKey.value);
+    const bv = sortValue(b, sortKey.value);
+    if (typeof av === 'string' && typeof bv === 'string') return av.localeCompare(bv) * dir;
+    return ((av as number) - (bv as number)) * dir || a.id.localeCompare(b.id);
+  });
+  return rows;
+});
+
+function toggleSort(key: string) {
+  if (sortKey.value === key) sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
+  else {
+    sortKey.value = key;
+    sortDir.value = key === 'id' || key === 'model' || key === 'depth' || key === 'cost' || key === 'wall' || key === 'fp' ? 'asc' : 'desc';
+  }
+}
+
+function setTableView(view: TableView) {
+  tableView.value = view;
+  const allowed = view === 'quality' ? qualityKeys : speedKeys;
+  if (!allowed.has(sortKey.value)) {
+    sortKey.value = 'recall';
+    sortDir.value = 'desc';
+  }
+}
+
+function sortMark(key: string) {
+  if (sortKey.value !== key) return '';
+  return sortDir.value === 'asc' ? ' ↑' : ' ↓';
+}
+
+const plot = { l: 62, r: 22, t: 22, b: 56, w: 720, h: 380 };
+const xMin = Math.log10(0.005);
+const xMax = Math.log10(0.30);
+const yMin = 35;
 const yMax = 80;
 
 function xPos(cost: number) {
-  return plot.l + ((cost - xMin) / (xMax - xMin)) * (plot.w - plot.l - plot.r);
+  return plot.l + ((Math.log10(cost) - xMin) / (xMax - xMin)) * (plot.w - plot.l - plot.r);
 }
 function yPos(recall: number) {
-  return plot.t + (1 - (recall - yMin) / (yMax - yMin)) * (plot.h - plot.t - plot.b);
+  const pct = (recall / 15) * 100;
+  return plot.t + (1 - (pct - yMin) / (yMax - yMin)) * (plot.h - plot.t - plot.b);
 }
 
-const xTicks = [0.01, 0.02, 0.03, 0.04, 0.05, 0.06];
+const xTicks = [0.006, 0.01, 0.02, 0.05, 0.10, 0.25];
 const yTicks = [40, 50, 60, 70, 80];
+
+const activePoint = computed(() => {
+  const id = pinnedId.value ?? hoverId.value;
+  return allCells.find((cell) => cell.id === id) ?? null;
+});
+
+function pointX(cell: Cell) {
+  return xPos(cell.cost);
+}
+
+function pointY(cell: Cell) {
+  let y = yPos(cell.recall);
+  const twins = visibleCells.value.filter((other) => (
+    other.id !== cell.id
+    && other.recall === cell.recall
+    && Math.abs(xPos(other.cost) - xPos(cell.cost)) < 20
+  ));
+  if (!twins.length) return y;
+  if (cell.charter) return y - 20;
+  if (cell.source === 'anchor') return y + 20;
+  return y + 12;
+}
+
+function catchCount(bugId: string) {
+  return v2Cells.filter((cell) => cell.caught.includes(bugId)).length;
+}
+
+function caught(cell: Cell, bugId: string) {
+  return cell.caught.includes(bugId);
+}
+
+const mcpSteps = [
+  { n: '1', title: 'Find', body: 'run_test explores the app and returns a compact fingerprinted report.' },
+  { n: '2', title: 'Read', body: 'The host agent in Cursor or Claude Code sees bugs, evidence paths, and fix prompts.' },
+  { n: '3', title: 'Fix', body: 'The host writes one patch against the recorded find.' },
+  { n: '4', title: 'Prove', body: 'verify_bugs replays each stored trace and returns fixed, still_broken, flaky, healed, or blocked.' },
+  { n: '5', title: 'Accept', body: 'Hidden Playwright checks score the patch. The host never sees those checks.' },
+  { n: '6', title: 'Diff', body: 'diff_runs compares two runs by fingerprint in about 10 ms.' },
+];
+
+const outcomes = [
+  { label: 'Recorded finds', value: '7/8', pct: 87.5, note: 'S7 matcher miss; present in the MCP response on manual review' },
+  { label: 'Manual review finds', value: '8/8', pct: 100, note: 'All seeded scenarios found when the MCP response was read by hand' },
+  { label: 'First-patch of recorded finds', value: '6/7', pct: 85.7, note: '85.7%. S1 stayed unfixed after the host patch' },
+  { label: 'Hidden acceptance of seeded scenarios', value: '6/8', pct: 75, note: 'S1 hidden Fail; S7 not recorded as found' },
+  { label: 'Clean controls after patch', value: '100%', pct: 100, note: 'Every patched scenario kept its clean-control checks' },
+];
+
+const discovery = [
+  { label: 'Haiku 5.5 basic', value: '3/8', pct: 37.5, meta: '93.5s median · $0.0075/run · $0.06 total' },
+  { label: 'GPT-5 mini basic', value: '4/8', pct: 50, meta: '131.9s median · $0.0267/run · $0.21 total' },
+  { label: 'Primary deep recorded', value: '7/8', pct: 87.5, meta: 'Haiku 5.5 deep + charter · S7 matcher miss' },
+  { label: 'Primary deep manual', value: '8/8', pct: 100, meta: 'Same MCP responses, read by hand' },
+];
+
+const tokenBars = [
+  { label: 'MCP tool definitions (once / session)', tokens: 1113, display: '1,113' },
+  { label: 'Primary deep run_test median', tokens: 1660, display: '1,660' },
+  { label: 'Primary deep run_test p95', tokens: 3148, display: '3,148' },
+  { label: 'Primary deep verify_bugs median', tokens: 161, display: '161' },
+  { label: 'Primary deep diff_runs median', tokens: 1158, display: '1,158' },
+  { label: 'Secondary basic run_test median', tokens: 700.5, display: '700.5' },
+];
+const tokenMax = 3148;
+
+const snippets = {
+  cli: `export OPENROUTER_API_KEY="sk-or-..."
+npx -y @monkeytestai/monkeytester@0.7.3 run http://127.0.0.1:3000 --depth deep \\
+  --provider openai_compatible \\
+  --base-url https://openrouter.ai/api/v1 \\
+  --model anthropic/claude-haiku-5.5`,
+  cursor: `{
+  "mcpServers": {
+    "monkeytester": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@monkeytestai/monkeytester@0.7.3",
+        "mcp",
+        "--provider",
+        "openai_compatible",
+        "--base-url",
+        "https://openrouter.ai/api/v1",
+        "--model",
+        "anthropic/claude-haiku-5.5"
+      ],
+      "env": {
+        "OPENAI_COMPATIBLE_API_KEY": "sk-or-..."
+      }
+    }
+  }
+}`,
+  claude: `claude mcp add monkeytester -e OPENAI_COMPATIBLE_API_KEY=sk-or-... -- \\
+  npx -y @monkeytestai/monkeytester@0.7.3 mcp \\
+  --provider openai_compatible \\
+  --base-url https://openrouter.ai/api/v1 \\
+  --model anthropic/claude-haiku-5.5`,
+};
+
+async function copySnippet(id: keyof typeof snippets) {
+  try {
+    await navigator.clipboard.writeText(snippets[id]);
+    copied.value = id;
+  } catch {
+    copied.value = null;
+  }
+}
+
+function money(n: number) {
+  return `$${n.toFixed(4)}`;
+}
 </script>
 
 <template>
   <div class="bench-visuals">
-    <section class="bench-kpis" aria-label="Headline benchmark numbers">
-      <article class="bench-kpi bench-kpi-holdout">
-        <p class="bench-kicker">Unseen holdout · holdout-v1</p>
-        <p class="bench-stat">73.3%</p>
-        <p class="bench-stat-sub">recall · 11/15 · 0% FP</p>
-        <p class="bench-copy">GPT-5 mini + <code>--context</code> · $0.0550/run</p>
-        <ul>
-          <li><strong>66.7%</strong> unguided (10/15) at <strong>4.3% FP</strong> · Haiku 5.5 · $0.0163/run</li>
-          <li><strong>14/15</strong> union across all 7 cells</li>
-        </ul>
+    <section class="bench-kpis" aria-label="Benchmark v2 headline numbers">
+      <article class="bench-kpi">
+        <p class="bench-kicker">Peak bug recall</p>
+        <p class="bench-stat">11/15</p>
+        <p class="bench-stat-sub">0% FP · 3/3 invariants</p>
+        <p class="bench-copy">GPT-6.2 Sol deep + charter · $0.0704/run · 142.1s median. Ties published GPT-5 mini deep + charter (11/15, 0% FP, $0.0550/run, 296s).</p>
       </article>
-      <article class="bench-kpi bench-kpi-dev">
-        <p class="bench-kicker">In-sample dev suite · bench-app-v0</p>
-        <p class="bench-stat">95.6%</p>
-        <p class="bench-stat-sub">mean recall · 100% pass@3 (15/15)</p>
-        <p class="bench-copy">Haiku 5.5 <code>deep</code> · 0.0% FP · $0.0108/run</p>
-        <ul>
-          <li>Development tuning fixture, not the unseen holdout</li>
-          <li>18/18 v4 runs valid · $0.28014594 total spend</li>
-        </ul>
+      <article class="bench-kpi">
+        <p class="bench-kicker">Fast basic run</p>
+        <p class="bench-stat">$0.0064</p>
+        <p class="bench-stat-sub">per run · 83.9s · 6/15 · 0% FP</p>
+        <p class="bench-copy">Claude Haiku 5.5 basic unguided <code>C1</code>. Only unguided basic cell under 120s with FP ≤ 10%.</p>
       </article>
-      <article class="bench-kpi bench-kpi-cost">
-        <p class="bench-kicker">Cost per full exploratory run</p>
-        <p class="bench-stat">$0.01–$0.06</p>
-        <p class="bench-stat-sub">pennies per run · zero brittle selectors</p>
-        <p class="bench-copy">Holdout cells: $0.0125–$0.0550 · 21 runs · $0.6634 settled</p>
-        <ul>
-          <li>Playwright explores the live page; no recorded selectors</li>
-          <li>OpenRouter list spend, not a marketing estimate</li>
-        </ul>
+      <article class="bench-kpi">
+        <p class="bench-kicker">First-patch MCP fixes</p>
+        <p class="bench-stat">6/7</p>
+        <p class="bench-stat-sub">85.7% of recorded finds</p>
+        <p class="bench-copy">6/8 of all seeded scenarios. 8/8 found on manual review. Hidden Playwright acceptance plus 100% of clean controls.</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">Cost per verified fix</p>
+        <p class="bench-stat">$0.1591</p>
+        <p class="bench-stat-sub">$0.9549 ÷ 6 hidden-acceptance fixes</p>
+        <p class="bench-copy">Primary MCP loop spend. Median recorded cycle 624.4s.</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">Lean MCP context</p>
+        <p class="bench-stat">1,660</p>
+        <p class="bench-stat-sub">median tokens per <code>run_test</code></p>
+        <p class="bench-copy"><code>o200k_base</code> · p95 3,148 · plus 1,113 tokens of tool definitions once per session. <code>verify_bugs</code> 161 median (3.9s). <code>diff_runs</code> 1,158 median (10 ms).</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">Shipped release</p>
+        <p class="bench-stat">0.7.3</p>
+        <p class="bench-stat-sub">npm <code>latest</code> · Apache-2.0</p>
+        <p class="bench-copy"><code>@monkeytestai/monkeytester@0.7.3</code> · commit <code>7d4f5770</code> · PR #54–#57.</p>
       </article>
     </section>
 
-    <section class="bench-panel" aria-labelledby="bench-recall-title">
-      <h3 id="bench-recall-title">holdout-v1 recall by cell</h3>
-      <p class="bench-note">Union recall across 3 apps and 15 seeded bugs. The ≤10% adjudicated FP gate is marked on each row. Grok 4.20 is the only cell that fails it (24% FP).</p>
-      <div class="bench-bars" role="img" aria-label="Horizontal bar chart of holdout-v1 recall for seven model cells">
-        <div v-for="cell in ranked" :key="cell.id" class="bench-bar-row" :class="{ fail: !cell.pass, context: cell.context }">
+    <section class="bench-panel" aria-labelledby="bench-hooks-title">
+      <h3 id="bench-hooks-title">What the v2 numbers change for a team</h3>
+      <div class="bench-hooks">
+        <article>
+          <p class="bench-kicker">CI cost</p>
+          <p>Paying 12.5–16.2× more for flagship Claude Sonnet 5.6 deep ($0.2037–$0.2465/run) did not beat small models (9–10/15 recall). The engine, planning loop, and a short app charter move recall more than model price.</p>
+        </article>
+        <article>
+          <p class="bench-kicker">Find → Fix → Prove</p>
+          <p>Over MCP in Cursor or Claude Code, <code>run_test</code> returns compact fingerprinted reports. The host agent writes 1 patch. <code>verify_bugs</code> replays each trace. <code>diff_runs</code> compares runs by fingerprint.</p>
+        </article>
+        <article>
+          <p class="bench-kicker">Open source</p>
+          <p>These scores are for the Apache-2.0 package <code>@monkeytestai/monkeytester@0.7.3</code>. A developer or team can run the same CLI and MCP server with their own LLM key.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="bench-panel" aria-labelledby="bench-scatter-title">
+      <h3 id="bench-scatter-title">Cost vs recall</h3>
+      <p class="bench-note">Each point is one cell. X is log-scaled cost per run so $0.0064 and $0.2465 can share an axis. Y is recall out of 15. V2 cells <code>C0</code>–<code>C8</code> are 1 trial per app on engine <code>0.7.2</code> <code>8a82eb87</code>. Anchors <code>P1</code>–<code>P7</code> are the published 3-run <code>holdout-v1</code> cells from <code>a983b40b</code>.</p>
+      <div class="bench-pills" role="tablist" aria-label="Filter scatter and table cells">
+        <button
+          v-for="item in filters"
+          :key="item.id"
+          type="button"
+          class="bench-pill"
+          :class="{ active: filter === item.id }"
+          :aria-pressed="filter === item.id"
+          @click="filter = item.id"
+        >{{ item.label }}</button>
+      </div>
+      <p class="bench-scroll-hint">Scroll sideways to read the full chart.</p>
+      <div class="bench-scatter-wrap">
+        <svg class="bench-scatter" viewBox="0 0 720 380" role="img" aria-labelledby="scatter-title scatter-desc">
+          <title id="scatter-title">Benchmark v2 and published holdout cost versus recall</title>
+          <desc id="scatter-desc">Scatter plot of gapfill cells C0 through C8 and published anchors P1 through P7. GPT-6.2 Sol deep plus charter reaches 11 of 15 at 0.0704 dollars per run.</desc>
+          <g class="bench-grid">
+            <line v-for="tick in yTicks" :key="'y'+tick" :x1="plot.l" :x2="plot.w - plot.r" :y1="yPos((tick / 100) * 15)" :y2="yPos((tick / 100) * 15)" />
+            <line v-for="tick in xTicks" :key="'x'+tick" :x1="xPos(tick)" :x2="xPos(tick)" :y1="plot.t" :y2="plot.h - plot.b" />
+          </g>
+          <g class="bench-axis">
+            <text v-for="tick in yTicks" :key="'yl'+tick" :x="plot.l - 8" :y="yPos((tick / 100) * 15) + 5" text-anchor="end">{{ tick }}%</text>
+            <text v-for="tick in xTicks" :key="'xl'+tick" :x="xPos(tick)" :y="plot.h - plot.b + 22" text-anchor="middle">${{ tick.toFixed(tick < 0.01 ? 3 : 2) }}</text>
+            <text :x="(plot.l + plot.w - plot.r) / 2" :y="plot.h - 12" text-anchor="middle">Cost / run (log scale)</text>
+          </g>
+          <g v-for="cell in visibleCells" :key="'pt'+cell.id">
+            <circle
+              :cx="pointX(cell)"
+              :cy="pointY(cell)"
+              r="13"
+              :class="['bench-dot', { context: cell.charter, anchor: cell.source === 'anchor', fail: cell.fp > 10, active: (pinnedId ?? hoverId) === cell.id }]"
+              tabindex="0"
+              @mouseenter="hoverId = cell.id"
+              @mouseleave="hoverId = null"
+              @focus="hoverId = cell.id"
+              @blur="hoverId = null"
+              @click="pinnedId = pinnedId === cell.id ? null : cell.id"
+            >
+              <title>{{ cell.id }} {{ cell.short }}: {{ cell.recall }}/15, FP {{ cell.fp }}%, {{ money(cell.cost) }}/run, {{ cell.wall }}s</title>
+            </circle>
+            <text class="bench-dot-num" :class="{ light: cell.fp > 10 || cell.charter || (cell.source === 'anchor'), dark: cell.source === 'v2' && !cell.charter && cell.fp <= 10 }" :x="pointX(cell)" :y="pointY(cell) + 3.5" text-anchor="middle">{{ cell.id }}</text>
+          </g>
+        </svg>
+      </div>
+      <p class="bench-tooltip" role="status">
+        <template v-if="activePoint">
+          <strong>{{ activePoint.id }}</strong> · {{ activePoint.short }} · {{ activePoint.recall }}/15 · {{ activePoint.inv }}/3 invariants · FP {{ activePoint.fp }}% · {{ money(activePoint.cost) }}/run · {{ activePoint.wall }}s
+          <span v-if="activePoint.source === 'anchor'"> · published 3-run anchor</span>
+          <span v-else> · v2 gapfill, 1 trial per app</span>
+        </template>
+        <template v-else>Hover or tap a point for recall, FP, cost, and wall time. Nearby points are nudged so labels stay readable.</template>
+      </p>
+      <ul class="bench-legend">
+        <li><span class="swatch pass"></span> V2 unguided</li>
+        <li><span class="swatch context"></span> Charter</li>
+        <li><span class="swatch anchor"></span> Published anchors P1–P7</li>
+        <li><span class="swatch fail"></span> FP gate fail (Grok 4.20 P5, 24%)</li>
+      </ul>
+    </section>
+
+    <section class="bench-panel" aria-labelledby="bench-table-title">
+      <h3 id="bench-table-title">Sortable results table</h3>
+      <p class="bench-note">Same filter as the scatter. Click a column header to sort. Toggle Quality versus Speed &amp; Cost. All 9 v2 cells sit inside the ≤10% adjudicated FP gate.</p>
+      <div class="bench-pills">
+        <button type="button" class="bench-pill" :class="{ active: tableView === 'quality' }" @click="setTableView('quality')">Quality</button>
+        <button type="button" class="bench-pill" :class="{ active: tableView === 'speed' }" @click="setTableView('speed')">Speed &amp; Cost</button>
+      </div>
+      <div class="bench-table-scroll">
+        <table class="bench-live-table">
+          <thead>
+            <tr v-if="tableView === 'quality'">
+              <th><button type="button" @click="toggleSort('id')">Cell{{ sortMark('id') }}</button></th>
+              <th><button type="button" @click="toggleSort('model')">Model{{ sortMark('model') }}</button></th>
+              <th><button type="button" @click="toggleSort('depth')">Depth{{ sortMark('depth') }}</button></th>
+              <th><button type="button" @click="toggleSort('charter')">Charter{{ sortMark('charter') }}</button></th>
+              <th><button type="button" @click="toggleSort('recall')">Recall{{ sortMark('recall') }}</button></th>
+              <th><button type="button" @click="toggleSort('apps')">PB / Kora / Civic{{ sortMark('apps') }}</button></th>
+              <th><button type="button" @click="toggleSort('inv')">Invariants{{ sortMark('inv') }}</button></th>
+              <th><button type="button" @click="toggleSort('prec')">Precision{{ sortMark('prec') }}</button></th>
+              <th><button type="button" @click="toggleSort('fp')">FP{{ sortMark('fp') }}</button></th>
+              <th><button type="button" @click="toggleSort('ctrl')">Ctrl viol{{ sortMark('ctrl') }}</button></th>
+            </tr>
+            <tr v-else>
+              <th><button type="button" @click="toggleSort('id')">Cell{{ sortMark('id') }}</button></th>
+              <th><button type="button" @click="toggleSort('model')">Model{{ sortMark('model') }}</button></th>
+              <th><button type="button" @click="toggleSort('depth')">Depth{{ sortMark('depth') }}</button></th>
+              <th><button type="button" @click="toggleSort('charter')">Charter{{ sortMark('charter') }}</button></th>
+              <th><button type="button" @click="toggleSort('recall')">Recall{{ sortMark('recall') }}</button></th>
+              <th><button type="button" @click="toggleSort('fp')">FP{{ sortMark('fp') }}</button></th>
+              <th><button type="button" @click="toggleSort('wall')">Wall{{ sortMark('wall') }}</button></th>
+              <th><button type="button" @click="toggleSort('cost')">Cost / run{{ sortMark('cost') }}</button></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="cell in sortedCells" :key="cell.id" :class="{ fail: cell.fp > 10, anchor: cell.source === 'anchor' }">
+              <template v-if="tableView === 'quality'">
+                <td>{{ cell.id }}</td>
+                <td>{{ cell.model }}</td>
+                <td>{{ cell.depth }}</td>
+                <td>{{ cell.charter ? 'yes' : 'no' }}</td>
+                <td>{{ cell.recall }}/15</td>
+                <td>{{ cell.pb }} · {{ cell.kora }} · {{ cell.civic }}</td>
+                <td>{{ cell.inv }}/3</td>
+                <td>{{ cell.prec }}%</td>
+                <td>{{ cell.fp }}%</td>
+                <td>{{ cell.ctrl }}</td>
+              </template>
+              <template v-else>
+                <td>{{ cell.id }}</td>
+                <td>{{ cell.model }}</td>
+                <td>{{ cell.depth }}</td>
+                <td>{{ cell.charter ? 'yes' : 'no' }}</td>
+                <td>{{ cell.recall }}/15</td>
+                <td>{{ cell.fp }}%</td>
+                <td>{{ cell.wall }}s</td>
+                <td>{{ money(cell.cost) }}</td>
+              </template>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="bench-panel" aria-labelledby="bench-heat-title">
+      <h3 id="bench-heat-title">Per-bug coverage · HB-01..HB-15 × C0..C8</h3>
+      <p class="bench-note">A filled cell means that v2 gapfill run caught the seeded bug. Catch counts are out of 9 cells. HB-08, HB-13, and HB-14 were missed by every v2 cell. HB-14 was also missed by every published holdout-v1 cell.</p>
+      <div class="bench-heat-wrap">
+        <table class="bench-heat">
+          <thead>
+            <tr>
+              <th>Bug</th>
+              <th v-for="cell in v2Cells" :key="'h'+cell.id">{{ cell.id }}</th>
+              <th>Catch</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="bug in bugs" :key="bug.id">
+              <th :title="bug.app + ': ' + bug.title"><span>{{ bug.id }}</span> <small>{{ bug.app }}</small></th>
+              <td v-for="cell in v2Cells" :key="cell.id+bug.id" :class="caught(cell, bug.id) ? 'hit' : 'miss'">
+                {{ caught(cell, bug.id) ? 'Y' : '—' }}
+              </td>
+              <td class="count" :class="{ zero: catchCount(bug.id) === 0 }">{{ catchCount(bug.id) }}/9</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="bench-legend">
+        <li><span class="swatch hit"></span> Caught</li>
+        <li><span class="swatch miss"></span> Missed</li>
+        <li><span class="swatch zero"></span> Missed by all 9 cells</li>
+      </ul>
+    </section>
+
+    <section class="bench-panel" aria-labelledby="bench-mcp-title">
+      <h3 id="bench-mcp-title">MCP Find → Fix → Prove</h3>
+      <p class="bench-note">Primary loop: engine <code>0.7.2</code> <code>8a82eb87</code>, Haiku 5.5 deep + charter, host Sonnet 5.6. Hidden Playwright acceptance is the score that counts as a verified fix.</p>
+      <ol class="bench-flow">
+        <li v-for="step in mcpSteps" :key="step.n">
+          <span class="bench-flow-n">{{ step.n }}</span>
+          <strong>{{ step.title }}</strong>
+          <p>{{ step.body }}</p>
+        </li>
+      </ol>
+      <div class="bench-bars">
+        <div v-for="row in outcomes" :key="row.label" class="bench-bar-row">
           <div class="bench-bar-label">
-            <span>{{ cell.short }}</span>
-            <span class="bench-bar-meta">{{ cell.recallLabel }} · FP {{ cell.fpPct }}% {{ cell.pass ? '✅' : '❌' }}</span>
+            <span>{{ row.label }}</span>
+            <span class="bench-bar-meta">{{ row.value }}</span>
           </div>
           <div class="bench-bar-track">
-            <div class="bench-bar-fill" :style="{ width: cell.recallPct + '%' }"></div>
+            <div class="bench-bar-fill" :style="{ width: row.pct + '%' }"></div>
+          </div>
+          <p class="bench-bar-note">{{ row.note }}</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="bench-panel" aria-labelledby="bench-disc-title">
+      <h3 id="bench-disc-title">Fast vs deep MCP discovery on S1–S8</h3>
+      <p class="bench-note">Secondary basic discovery used 8 runs each. Primary deep recorded 7/8 because the S7 evaluator regex missed a bug that was present in the MCP response.</p>
+      <div class="bench-bars">
+        <div v-for="row in discovery" :key="row.label" class="bench-bar-row">
+          <div class="bench-bar-label">
+            <span>{{ row.label }}</span>
+            <span class="bench-bar-meta">{{ row.value }} · {{ row.meta }}</span>
+          </div>
+          <div class="bench-bar-track">
+            <div class="bench-bar-fill" :style="{ width: row.pct + '%' }"></div>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="bench-panel" aria-labelledby="bench-scatter-title">
-      <h3 id="bench-scatter-title">Recall vs. cost per run</h3>
-      <p class="bench-note">Each point is one holdout-v1 cell. Higher is more recall; left is cheaper. Red marks the cell that failed the 10% FP gate.</p>
-      <div class="bench-scatter-wrap">
-      <svg class="bench-scatter" viewBox="0 0 680 360" role="img" aria-labelledby="scatter-title scatter-desc">
-        <title id="scatter-title">holdout-v1 recall versus average cost per run</title>
-        <desc id="scatter-desc">Scatter plot of seven tested cells. GPT-5 mini with context reaches 73.3 percent recall at 0.055 dollars per run. Grok 4.20 sits at 53.3 percent recall and fails the false-positive gate.</desc>
-        <g class="bench-grid">
-          <line v-for="tick in yTicks" :key="'y'+tick" :x1="plot.l" :x2="plot.w - plot.r" :y1="yPos(tick)" :y2="yPos(tick)" />
-          <line v-for="tick in xTicks" :key="'x'+tick" :x1="xPos(tick)" :x2="xPos(tick)" :y1="plot.t" :y2="plot.h - plot.b" />
-        </g>
-        <g class="bench-axis">
-          <text v-for="tick in yTicks" :key="'yl'+tick" :x="plot.l - 8" :y="yPos(tick) + 5" text-anchor="end">{{ tick }}%</text>
-          <text v-for="tick in xTicks" :key="'xl'+tick" :x="xPos(tick)" :y="plot.h - plot.b + 22" text-anchor="middle">${{ tick.toFixed(2) }}</text>
-          <text :x="(plot.l + plot.w - plot.r) / 2" :y="plot.h - 10" text-anchor="middle">Avg cost / run</text>
-        </g>
-        <g v-for="cell in numbered" :key="'pt'+cell.id">
-          <circle
-            :cx="xPos(cell.cost)"
-            :cy="yPos(cell.recallPct)"
-            r="11"
-            :class="['bench-dot', { fail: !cell.pass, context: cell.context }]"
-          >
-            <title>{{ cell.n }}. {{ cell.short }}: {{ cell.recallLabel }}, FP {{ cell.fpPct }}%, ${{ cell.cost }}/run</title>
-          </circle>
-          <text class="bench-dot-num" :x="xPos(cell.cost)" :y="yPos(cell.recallPct) + 4" text-anchor="middle">{{ cell.n }}</text>
-        </g>
-      </svg>
+    <section class="bench-panel" aria-labelledby="bench-tok-title">
+      <h3 id="bench-tok-title">MCP context budget · o200k_base tokens</h3>
+      <p class="bench-note">Compact fingerprinted reports, not raw DOM or screenshot dumps. Tool definitions cost 1,113 tokens once per session.</p>
+      <div class="bench-bars">
+        <div v-for="row in tokenBars" :key="row.label" class="bench-bar-row">
+          <div class="bench-bar-label">
+            <span>{{ row.label }}</span>
+            <span class="bench-bar-meta">{{ row.display }} tok</span>
+          </div>
+          <div class="bench-bar-track">
+            <div class="bench-bar-fill tokens" :style="{ width: (row.tokens / tokenMax) * 100 + '%' }"></div>
+          </div>
+        </div>
       </div>
-      <ol class="bench-point-key">
-        <li v-for="cell in numbered" :key="'key'+cell.id">
-          <span class="bench-point-n" :class="{ fail: !cell.pass, context: cell.context }">{{ cell.n }}</span>
-          {{ cell.short }} · {{ cell.recallLabel }} · ${{ cell.cost.toFixed(4) }}/run · FP {{ cell.fpPct }}%
-        </li>
-      </ol>
-      <ul class="bench-legend">
-        <li><span class="swatch pass"></span> Passes ≤10% FP gate</li>
-        <li><span class="swatch context"></span> Charter <code>--context</code></li>
-        <li><span class="swatch fail"></span> Fails FP gate (Grok 4.20, 24%)</li>
-      </ul>
     </section>
 
-    <section class="bench-panel" aria-labelledby="bench-lift-title">
-      <h3 id="bench-lift-title">Unguided vs. <code>--context</code> charter lift</h3>
-      <p class="bench-note">Same model, same <code>deep</code> depth, unseen holdout. GPT-5 mini is the large lift. Haiku 5.5 did not gain recall from the charter on this suite.</p>
-      <div class="bench-lift">
+    <section class="bench-panel" aria-labelledby="bench-obj-title">
+      <h3 id="bench-obj-title">Objections, answered with the measured numbers</h3>
+      <div class="bench-hooks">
         <article>
-          <p class="bench-kicker">GPT-5 mini · deep</p>
-          <div class="bench-lift-pair">
-            <div>
-              <p class="bench-lift-num">46.7%</p>
-              <p>Unguided · 7/15 · 8.7% FP · 0/3 invariants</p>
-            </div>
-            <p class="bench-lift-arrow" aria-hidden="true">→</p>
-            <div>
-              <p class="bench-lift-num accent">73.3%</p>
-              <p><code>--context</code> · 11/15 · 0% FP · 1/3 invariants (HB-15)</p>
-            </div>
-          </div>
-          <p class="bench-lift-delta">+26.6 pp recall · +1 business-logic invariant · FP 8.7% → 0%</p>
+          <p class="bench-kicker">Noise / false alarms</p>
+          <p>Adjudicated FP across all 9 v2 cells is 0%–4.8%, all within the ≤10% gate, plus clean controls. Honest caveat: <code>S0</code> clean control passed 16/16 control checks, yet <code>run_test</code> reported 4 major bugs there. The 10-site real-world audit (<code>fp-gate-v1</code>) is still unmeasured.</p>
         </article>
         <article>
-          <p class="bench-kicker">Claude Haiku 5.5 · deep</p>
-          <div class="bench-lift-pair">
-            <div>
-              <p class="bench-lift-num">66.7%</p>
-              <p>Unguided · 10/15 · 4.3% FP · 1/3 invariants (HB-09)</p>
-            </div>
-            <p class="bench-lift-arrow" aria-hidden="true">→</p>
-            <div>
-              <p class="bench-lift-num">60%</p>
-              <p><code>--context</code> · 9/15 · 4.5% FP · 1/3 invariants (HB-09)</p>
-            </div>
-          </div>
-          <p class="bench-lift-delta muted">−6.7 pp recall on this holdout. Charter lift is model-dependent.</p>
+          <p class="bench-kicker">Context bloat</p>
+          <p>Median <code>run_test</code> payload is 1,660 <code>o200k_base</code> tokens (p95 3,148), plus 1,113 tokens of MCP tool definitions once per session. <code>verify_bugs</code> is 161 median tokens. <code>diff_runs</code> is 1,158 median tokens.</p>
+        </article>
+        <article>
+          <p class="bench-kicker">Cherry-picking</p>
+          <p>Frozen holdout apps, bug-hint comments stripped, hidden Playwright acceptance checks, unpatched negative controls, and OpenRouter-only disclosure. V2 gapfill is 1 trial per app; the published holdout used 3 runs. Both stay on this page.</p>
         </article>
       </div>
     </section>
 
-    <section class="bench-panel" aria-labelledby="bench-split-title">
-      <h3 id="bench-split-title">In-sample development suite vs. unseen holdout</h3>
-      <p class="bench-note">These are different fixtures. The 95.6% / 100% pass@3 numbers come from the suite used while tuning. The holdout is three apps the engine had not been scored on.</p>
-      <div class="bench-split">
+    <section class="bench-panel" aria-labelledby="bench-start-title">
+      <h3 id="bench-start-title">Copy-ready 0.7.3 CLI + MCP quickstart</h3>
+      <p class="bench-note">Pin <code>@monkeytestai/monkeytester@0.7.3</code>. OpenRouter flags match the scored runs: <code>--provider openai_compatible --base-url https://openrouter.ai/api/v1 --model anthropic/claude-haiku-5.5</code>.</p>
+      <div class="bench-copygrid">
         <article>
-          <p class="bench-kicker">bench-app-v0 · in-sample</p>
-          <p class="bench-stat">15/15</p>
-          <p class="bench-stat-sub">pass@3 at <code>deep</code> · mean 14.33/15 (95.6%)</p>
-          <ul>
-            <li>1 local fixture · 15 seeded bugs · 3 clean controls</li>
-            <li>Commit <code>449161c7</code> · 18 runs · 0 scored FP</li>
-            <li>Haiku 5.5 <code>deep</code> · $0.0108/run</li>
-            <li><code>standard</code> pass@3 is 13/15 (misses BUG-10 and BUG-15)</li>
-          </ul>
+          <div class="bench-copyhead">
+            <strong>CLI</strong>
+            <button type="button" class="bench-pill" @click="copySnippet('cli')">{{ copied === 'cli' ? 'Copied' : 'Copy' }}</button>
+          </div>
+          <pre><code>{{ snippets.cli }}</code></pre>
         </article>
         <article>
-          <p class="bench-kicker">holdout-v1 · unseen</p>
-          <p class="bench-stat">11/15</p>
-          <p class="bench-stat-sub">best cell · 73.3% · union 14/15</p>
-          <ul>
-            <li>3 unseen apps · 15 seeded bugs · 6 clean controls</li>
-            <li>Commit <code>a983b40b</code> · 21 runs · $0.6634 settled</li>
-            <li>Best unguided: Haiku 5.5 <code>deep</code> 10/15 (66.7%)</li>
-            <li>Only miss across every cell: HB-14 (<code>.pdf</code> download)</li>
-          </ul>
+          <div class="bench-copyhead">
+            <strong>Cursor · .cursor/mcp.json</strong>
+            <button type="button" class="bench-pill" @click="copySnippet('cursor')">{{ copied === 'cursor' ? 'Copied' : 'Copy' }}</button>
+          </div>
+          <pre><code>{{ snippets.cursor }}</code></pre>
+        </article>
+        <article>
+          <div class="bench-copyhead">
+            <strong>Claude Code</strong>
+            <button type="button" class="bench-pill" @click="copySnippet('claude')">{{ copied === 'claude' ? 'Copied' : 'Copy' }}</button>
+          </div>
+          <pre><code>{{ snippets.claude }}</code></pre>
         </article>
       </div>
     </section>
@@ -212,24 +605,20 @@ const yTicks = [40, 50, 60, 70, 80];
   min-width: 0;
 }
 .bench-kpis,
-.bench-lift,
-.bench-split {
+.bench-hooks,
+.bench-copygrid {
   display: grid;
   gap: 0.9rem;
   min-width: 0;
   max-width: 100%;
 }
-.bench-kpis {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.bench-lift,
-.bench-split {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
+.bench-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.bench-hooks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.bench-copygrid { grid-template-columns: 1fr; }
 .bench-kpi,
 .bench-panel,
-.bench-lift article,
-.bench-split article {
+.bench-hooks article,
+.bench-copygrid article {
   background: var(--vp-c-bg-elv);
   border: 2px solid var(--vp-c-border);
   border-radius: 16px;
@@ -238,18 +627,17 @@ const yTicks = [40, 50, 60, 70, 80];
   min-width: 0;
   max-width: 100%;
 }
-.bench-kpi-holdout { border-top: 6px solid var(--vp-c-brand-1); }
-.bench-kpi-dev { border-top: 6px solid #a16207; }
-.dark .bench-kpi-dev { border-top-color: #facc15; }
-.bench-kpi-cost { border-top: 6px solid #15803d; }
-.bench-split article:first-child { border-top: 6px solid #a16207; }
-.dark .bench-split article:first-child { border-top-color: #facc15; }
-.dark .bench-split article:last-child { border-top-color: #60a5fa; }
-.bench-split article:last-child { border-top: 6px solid var(--vp-c-brand-1); }
-.bench-copy code,
-.bench-kpi code {
-  white-space: nowrap;
-}
+.bench-kpi:nth-child(1) { border-top: 6px solid var(--vp-c-brand-1); }
+.bench-kpi:nth-child(2) { border-top: 6px solid #15803d; }
+.bench-kpi:nth-child(3) { border-top: 6px solid #a16207; }
+.bench-kpi:nth-child(4) { border-top: 6px solid #1d4ed8; }
+.bench-kpi:nth-child(5) { border-top: 6px solid #0f766e; }
+.bench-kpi:nth-child(6) { border-top: 6px solid #7c3aed; }
+.dark .bench-kpi:nth-child(2) { border-top-color: #4ade80; }
+.dark .bench-kpi:nth-child(3) { border-top-color: #facc15; }
+.dark .bench-kpi:nth-child(4) { border-top-color: #60a5fa; }
+.dark .bench-kpi:nth-child(5) { border-top-color: #2dd4bf; }
+.dark .bench-kpi:nth-child(6) { border-top-color: #c4b5fd; }
 .bench-kicker {
   margin: 0 0 0.35rem;
   font-size: 0.78rem;
@@ -264,13 +652,14 @@ const yTicks = [40, 50, 60, 70, 80];
   font-size: clamp(2rem, 4vw, 2.7rem);
   line-height: 1;
   letter-spacing: -0.03em;
+  color: var(--vp-c-text-1);
 }
 .bench-stat-sub,
 .bench-copy,
 .bench-note,
-.bench-lift p,
-.bench-split li,
-.bench-kpi li {
+.bench-hooks p,
+.bench-bar-note,
+.bench-flow p {
   color: var(--vp-c-text-2);
 }
 .bench-stat-sub {
@@ -279,33 +668,55 @@ const yTicks = [40, 50, 60, 70, 80];
   color: var(--vp-c-text-1);
 }
 .bench-copy,
-.bench-note {
+.bench-note,
+.bench-bar-note {
   margin: 0 0 0.6rem;
   font-size: 0.92rem;
-}
-.bench-kpi ul,
-.bench-split ul {
-  margin: 0;
-  padding-left: 1.1rem;
-}
-.bench-kpi li + li,
-.bench-split li + li {
-  margin-top: 0.3rem;
 }
 .bench-panel h3 {
   margin: 0 0 0.4rem;
   font-size: 1.15rem;
+  color: var(--vp-c-text-1);
 }
-.bench-bars {
-  display: grid;
-  gap: 0.7rem;
+.bench-scroll-hint {
+  display: none;
+  margin: 0 0 0.45rem;
+  color: var(--vp-c-text-2);
+  font-size: 0.82rem;
 }
+.bench-hooks p { margin: 0; font-size: 0.92rem; line-height: 1.55; }
+.bench-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0 0 0.85rem;
+}
+.bench-pill {
+  appearance: none;
+  border: 1.5px solid var(--vp-c-border);
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-1);
+  border-radius: 999px;
+  padding: 0.28rem 0.75rem;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.bench-pill.active {
+  background: var(--vp-c-brand-1);
+  color: var(--vp-c-bg);
+  border-color: var(--vp-c-brand-1);
+}
+.dark .bench-pill.active { color: #18181b; }
+.bench-bars { display: grid; gap: 0.7rem; }
 .bench-bar-label {
   display: flex;
   justify-content: space-between;
   gap: 0.75rem;
   font-size: 0.88rem;
   font-weight: 600;
+  color: var(--vp-c-text-1);
 }
 .bench-bar-meta {
   color: var(--vp-c-text-2);
@@ -323,16 +734,12 @@ const yTicks = [40, 50, 60, 70, 80];
   height: 100%;
   background: var(--vp-c-brand-1);
 }
-.bench-bar-row.context .bench-bar-fill {
-  background: #15803d;
-}
-.dark .bench-bar-row.context .bench-bar-fill {
-  background: #4ade80;
-}
-.bench-bar-row.fail .bench-bar-fill {
-  background: var(--vp-c-danger-1);
-}
-.bench-scatter-wrap {
+.bench-bar-fill.tokens { background: #0f766e; }
+.dark .bench-bar-fill.tokens { background: #2dd4bf; }
+.bench-bar-note { margin: 0.25rem 0 0; }
+.bench-scatter-wrap,
+.bench-table-scroll,
+.bench-heat-wrap {
   overflow-x: auto;
   max-width: 100%;
   min-width: 0;
@@ -352,62 +759,59 @@ const yTicks = [40, 50, 60, 70, 80];
 }
 .bench-axis text {
   fill: var(--vp-c-text-1);
-  font-size: 16px;
+  font-size: 15px;
   font-family: var(--pc-sans);
 }
 .bench-dot-num {
   fill: #fff;
-  font-size: 12px;
+  font-size: 8px;
   font-weight: 700;
   font-family: var(--pc-sans);
   pointer-events: none;
 }
-.bench-point-key {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 0.4rem;
-  margin: 0.8rem 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.92rem;
-}
-.bench-point-n {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.25rem;
-  height: 1.25rem;
-  margin-right: 0.35rem;
-  border-radius: 999px;
-  background: var(--vp-c-brand-1);
-  color: #fff;
-  font-size: 0.75rem;
-  font-weight: 700;
-}
-.bench-point-n.context { background: #15803d; }
-.bench-point-n.fail { background: var(--vp-c-danger-1); }
+.bench-dot-num.light { fill: #fff; }
+.dark .bench-dot-num,
+.dark .bench-dot-num.light,
+.dark .bench-dot-num.dark { fill: #18181b; }
 .bench-dot {
-  fill: var(--vp-c-brand-1);
+  fill: #1d4ed8;
   stroke: var(--vp-c-bg-elv);
   stroke-width: 2;
+  cursor: pointer;
 }
-.bench-dot.context {
-  fill: #15803d;
-}
-.dark .bench-dot.context {
-  fill: #4ade80;
-}
-.bench-dot.fail {
-  fill: var(--vp-c-danger-1);
+.dark .bench-dot { fill: #60a5fa; }
+.bench-dot.context { fill: #15803d; }
+.dark .bench-dot.context { fill: #4ade80; }
+.bench-dot.anchor { fill: #a16207; }
+.dark .bench-dot.anchor { fill: #fb923c; }
+.bench-dot.fail,
+.dark .bench-dot.fail { fill: #dc2626; }
+.dark .bench-dot.fail { fill: #f87171; }
+.bench-dot.active { stroke: var(--vp-c-text-1); stroke-width: 3; }
+.bench-tooltip {
+  margin: 0.7rem 0 0;
+  padding: 0.65rem 0.8rem;
+  border: 1.5px solid var(--vp-c-border);
+  border-radius: 10px;
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-1);
+  font-size: 0.9rem;
 }
 .bench-legend {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 0.35rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem 1rem;
   list-style: none;
   padding: 0.7rem 0 0;
   margin: 0;
   font-size: 0.88rem;
+  color: var(--vp-c-text-2);
+}
+.bench-legend li {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
 }
 .swatch {
   display: inline-block;
@@ -415,64 +819,152 @@ const yTicks = [40, 50, 60, 70, 80];
   height: 0.75rem;
   border-radius: 999px;
   margin-right: 0.35rem;
-  vertical-align: -1px;
-  background: var(--vp-c-brand-1);
+  background: #1d4ed8;
 }
+.dark .swatch { background: #60a5fa; }
 .swatch.context { background: #15803d; }
 .dark .swatch.context { background: #4ade80; }
-.swatch.fail { background: var(--vp-c-danger-1); }
-.bench-lift-pair {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  gap: 0.6rem;
-  align-items: center;
-}
-.bench-lift-num {
-  margin: 0;
-  font-family: var(--pc-display);
-  font-size: 2rem;
-  line-height: 1;
+.swatch.anchor { background: #a16207; }
+.dark .swatch.anchor { background: #fb923c; }
+.swatch.fail { background: #dc2626; }
+.dark .swatch.fail { background: #f87171; }
+.swatch.hit { background: #15803d; border-radius: 3px; }
+.dark .swatch.hit { background: #4ade80; }
+.swatch.miss { background: var(--vp-c-bg-soft); border: 1px solid var(--vp-c-border); border-radius: 3px; }
+.swatch.zero { background: var(--vp-c-danger-1); border-radius: 3px; }
+.bench-live-table,
+.bench-heat {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
   color: var(--vp-c-text-1);
 }
-.bench-lift-num.accent {
-  color: var(--vp-c-brand-1);
+.bench-live-table { min-width: 760px; }
+.bench-heat { min-width: 720px; width: 100%; }
+.bench-live-table th,
+.bench-live-table td,
+.bench-heat th,
+.bench-heat td {
+  border-bottom: 1px solid var(--vp-c-divider);
+  padding: 0.45rem 0.5rem;
+  text-align: left;
+  white-space: nowrap;
 }
-.bench-lift-arrow {
-  margin: 0;
-  font-size: 1.6rem;
+.bench-live-table th button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   font-weight: 700;
+  cursor: pointer;
+  padding: 0;
 }
-.bench-lift-delta {
-  margin: 0.8rem 0 0;
-  font-weight: 700;
-  color: var(--vp-c-text-1);
-}
-.bench-lift-delta.muted {
-  font-weight: 600;
+.bench-live-table tr.fail td { color: var(--vp-c-danger-1); }
+.bench-live-table tr.anchor td:first-child { font-weight: 700; }
+.bench-heat th small {
+  display: block;
   color: var(--vp-c-text-2);
+  font-weight: 500;
+}
+.bench-heat td.hit {
+  background: #dcfce7;
+  color: #14532d;
+  text-align: center;
+  font-weight: 700;
+}
+.dark .bench-heat td.hit {
+  background: rgba(74, 222, 128, 0.18);
+  color: #bbf7d0;
+}
+.bench-heat td.miss {
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-3);
+  text-align: center;
+}
+.bench-heat td.count { font-weight: 700; text-align: center; }
+.bench-heat td.count.zero { color: var(--vp-c-danger-1); }
+.bench-flow {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.6rem;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1rem;
+}
+.bench-flow li {
+  border: 1.5px solid var(--vp-c-border);
+  border-radius: 12px;
+  padding: 0.7rem;
+  background: var(--vp-c-bg);
+  min-width: 0;
+}
+.bench-flow-n {
+  display: inline-flex;
+  width: 1.4rem;
+  height: 1.4rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--vp-c-brand-1);
+  color: var(--vp-c-bg);
+  font-size: 0.75rem;
+  font-weight: 700;
+  margin-bottom: 0.35rem;
+}
+.dark .bench-flow-n { color: #18181b; }
+.bench-flow strong {
+  display: block;
+  color: var(--vp-c-text-1);
+  margin-bottom: 0.25rem;
+}
+.bench-flow p { margin: 0; font-size: 0.82rem; line-height: 1.45; }
+.bench-copyhead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.55rem;
+  color: var(--vp-c-text-1);
+}
+.bench-copygrid pre {
+  margin: 0;
+  padding: 0.75rem 0.85rem;
+  overflow-x: auto;
+  background: var(--vp-c-bg);
+  border: 1.5px solid var(--vp-c-divider);
+  border-radius: 10px;
+  color: var(--vp-c-text-1);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+@media (max-width: 980px) {
+  .bench-kpis,
+  .bench-hooks,
+  .bench-flow {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 @media (max-width: 860px) {
   .bench-kpis,
-  .bench-lift,
-  .bench-split,
-  .bench-lift-pair,
-  .bench-legend,
-  .bench-point-key {
+  .bench-hooks,
+  .bench-flow {
     grid-template-columns: 1fr;
   }
-  .bench-scatter-wrap::after {
-    content: "Scroll sideways to read the chart axes.";
+  .bench-scroll-hint { display: block; }
+  .bench-heat-wrap::after,
+  .bench-table-scroll::after {
+    content: "Scroll sideways to read the full table.";
     display: block;
     margin-top: 0.4rem;
     color: var(--vp-c-text-2);
     font-size: 0.82rem;
   }
+  .bench-scatter { min-width: 680px; }
   .bench-bar-label {
     flex-direction: column;
     gap: 0.15rem;
   }
-  .bench-bar-meta {
-    white-space: normal;
-  }
+  .bench-bar-meta { white-space: normal; }
 }
 </style>
