@@ -278,6 +278,11 @@ export {
   formatCompactBug,
   formatCompactRunReport,
 } from './mcp/index.js';
+export {
+  assertMcpStartupLlmOptions,
+  resolveMcpLlmConfig,
+  summarizeMcpLlm,
+} from './mcp/index.js';
 export type {
   CreateMcpServerOptions,
   McpServerDeps,
@@ -287,4 +292,6 @@ export type {
   CompactBugEvidence,
   CompactRunReport,
   SeverityCounts,
+  McpStartupLlmOptions,
+  McpResolvedLlm,
 } from './mcp/index.js';

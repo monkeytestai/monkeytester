@@ -823,6 +823,16 @@ export interface RunResult {
    */
   warnings?: string[];
   /**
+   * Resolved LLM provider and model ids used for this run.
+   * Never includes API keys. Additive.
+   */
+  llm?: {
+    provider: string;
+    explorer: string;
+    planner: string;
+    runner: string;
+  };
+  /**
    * Set when hosted auth ran with `allowHostedAuthWithoutProxy` or
    * `MTAI_ALLOW_HOSTED_AUTH_WITHOUT_PROXY` and no proxy was configured.
    * Omitted when a proxy was used or the run was not hosted. Additive.

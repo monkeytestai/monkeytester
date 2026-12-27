@@ -38,6 +38,64 @@ claude mcp add monkeytester -e OPENAI_API_KEY=sk-... -- npx -y @monkeytestai/mon
 
 You can pass `--project-dir /abs/path/to/repo` to set a default `projectDir` when a client omits it. Any supported LLM key works in `env` (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, or `OPENAI_COMPATIBLE_BASE_URL`).
 
+### Startup provider and models
+
+`monkeytest mcp` with no provider or model flags keeps the existing default: `run_test` calls `autoLLMConfig({ quality: 'balanced' })` from whichever key is in `env`.
+
+To pin a provider or model for the server process, pass the same flags as `monkeytest run`:
+
+| Flag | What it does |
+| --- | --- |
+| `--provider <id>` | `openai`, `gemini`, `anthropic`, `mistral`, `groq`, or `openai_compatible` |
+| `--base-url <url>` | OpenAI-compatible endpoint. Requires `--provider openai_compatible`. |
+| `--model <id>` | Planner and runner model. Explorer stays on the provider's cheap model. |
+| `--explorer-model <id>` | Explorer only |
+| `--planner-model <id>` | Planner only |
+| `--runner-model <id>` | Runner only |
+
+API keys stay in `env`. Do not pass `--api-key`. `run_test` and saved run JSON record the resolved `provider` and `models.explorer` / `models.planner` / `models.runner` ids.
+
+OpenRouter:
+
+```json
+{
+  "mcpServers": {
+    "monkeytester": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@monkeytestai/monkeytester@next",
+        "mcp",
+        "--provider",
+        "openai_compatible",
+        "--base-url",
+        "https://openrouter.ai/api/v1",
+        "--model",
+        "anthropic/claude-sonnet-4.5"
+      ],
+      "env": {
+        "OPENAI_COMPATIBLE_API_KEY": "sk-or-..."
+      }
+    }
+  }
+}
+```
+
+Direct OpenAI:
+
+```bash
+OPENAI_API_KEY=sk-... npx monkeytest mcp --provider openai --model gpt-4o
+```
+
+Direct Anthropic, with a cheaper explorer override:
+
+```bash
+ANTHROPIC_API_KEY=sk-ant-... npx monkeytest mcp \
+  --provider anthropic \
+  --model claude-sonnet-4-5 \
+  --explorer-model claude-haiku-4-5
+```
+
 Make sure Playwright Chromium is installed once on the machine:
 
 ```bash
@@ -91,7 +149,7 @@ Tool errors return `isError: true` with a machine-readable `error` code:
 ## Safety defaults
 
 - **stdout hygiene:** stdout carries JSON-RPC only; stray logs are routed to stderr.
-- **API keys:** read only from the MCP server `env` block, never passed as tool arguments and never echoed in output.
+- **API keys:** read only from the MCP server `env` block, never passed as CLI flags or tool arguments, and never echoed in output.
 - **Single-run lock:** one active run per `.monkeytest/` directory (in-process lock plus `.monkeytest/.mcp.lock`).
 - **Engine deny-list:** contact/feedback submits, payments, password resets, OTP, and account deletion remain blocked.
 - **Anonymous runs only in v1:** signed-in runs are kept out of MCP v1.
