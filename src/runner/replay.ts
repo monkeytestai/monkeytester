@@ -373,6 +373,7 @@ async function replayFlow(
   let failed = false;
   let failureReason: string | undefined;
   let halted = false;
+  let blocked = false;
   let guarded = false;
   let beforeLast: PageSnap | undefined;
   let beforeAction: PageSnap | undefined;
@@ -390,12 +391,14 @@ async function replayFlow(
         continue;
       }
 
-      if ((failed || halted) && recorded.tool !== 'check'){
-        const blocked = blockedResult(recorded, failed
+      if ((failed || halted || blocked) && recorded.tool !== 'check'){
+        const skipped = blockedResult(recorded, failed
           ? 'Earlier step failed; not attempted.'
-          : 'The sign-up submit was not run.');
-        blocked.screenshotPath = await shot(page, opts.screenshotsDir, trace.flowId, recorded.index, 'blocked');
-        steps.push(blocked);
+          : blocked
+            ? 'Earlier step was blocked; not attempted.'
+            : 'The sign-up submit was not run.');
+        skipped.screenshotPath = await shot(page, opts.screenshotsDir, trace.flowId, recorded.index, 'blocked');
+        steps.push(skipped);
         traceSteps.push({
           index: recorded.index,
           action: recorded.action,
@@ -403,8 +406,8 @@ async function replayFlow(
           tool: recorded.tool,
           locator: recorded.locator,
           status: 'blocked',
-          observation: blocked.observation,
-          screenshotPath: blocked.screenshotPath,
+          observation: skipped.observation,
+          screenshotPath: skipped.screenshotPath,
           resolution: 'recorded',
         });
         continue;
@@ -521,6 +524,8 @@ async function replayFlow(
         failureReason = result.error || result.observation;
       } else if (result.status === 'failed' && !failureReason) {
         failureReason = result.error || result.observation;
+      } else if (result.status === 'blocked' && recorded.tool !== 'check') {
+        blocked = true;
       }
     }
     if (opts.failOn5xx) await flushStepEvents(page);
@@ -816,6 +821,19 @@ async function playStep(
   if (isEngineReplayStep(trace, recorded)) {
     return playEngineStep(page, trace, recorded, opts, timeoutMs, evidence, signal);
   }
+  const missingValue = missingStoredFillValue(recorded);
+  if (missingValue) {
+    return {
+      action: actionFromRecorded(recorded),
+      locator: recorded.locator,
+      resolution: 'recorded',
+      outcome: {
+        status: 'blocked',
+        observation: missingValue,
+        error: 'missing-replay-value',
+      },
+    };
+  }
   if (!needsElement(recorded)){
     const action = actionFromRecorded(recorded);
     const blocked = await blockRecordedSubmit(page, action, opts);
@@ -1001,6 +1019,19 @@ function needsElement(step: TraceStep): boolean {
   if (step.tool === 'goto' || step.tool === 'noop' || step.tool === 'assert_text' || step.tool === 'check') return false;
   if (step.tool === 'press' && !step.locator) return false;
   return true;
+}
+
+/**
+ * A fill with no stored value cannot be replayed. Typing "" would look like a
+ * pass and can mark an unpatched bug `fixed`. An explicit empty string is a
+ * real clear and is replayed. Originally skipped fills never ran, so they stay
+ * skipped even when the value was not recorded.
+ */
+function missingStoredFillValue(step: TraceStep): string | undefined {
+  if (step.tool !== 'fill') return undefined;
+  if (step.status === 'skipped') return undefined;
+  if (step.value !== undefined) return undefined;
+  return 'Recorded fill step has no stored value; cannot replay faithfully.';
 }
 
 function actionTool(step: TraceStep): Exclude<TraceTool, 'check'> {

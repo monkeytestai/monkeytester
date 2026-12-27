@@ -44,6 +44,30 @@ describe('serializeTrace', () => {
     expect(again.version).toBe(1);
     expect(bugTracePrefix(trace, 1).steps.map(item => item.index)).toEqual([1]);
   });
+
+  it('keeps an explicit empty fill value and drops password-field secrets', () => {
+    const cleared = serializeTraceStep({
+      index: 1,
+      tool: 'fill',
+      status: 'passed',
+      action: 'Fill "Promo code" with ""',
+      value: '',
+      locator: { strategy: 'label', target: 'Promo code', label: 'Promo code' },
+    });
+    expect(cleared.value).toBe('');
+
+    const secret = serializeTraceStep({
+      index: 2,
+      tool: 'fill',
+      status: 'passed',
+      action: 'Fill "Password" with "demo-pass-never-log"',
+      value: 'demo-pass-never-log',
+      locator: { strategy: 'label', target: 'Password', label: 'Password' },
+    });
+    expect(secret).not.toHaveProperty('value');
+    expect(secret.action).not.toContain('demo-pass-never-log');
+    expect(JSON.stringify(secret)).not.toContain('demo-pass-never-log');
+  });
 });
 
 function traceOf(steps: TraceStep[]): FlowTrace {

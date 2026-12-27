@@ -132,6 +132,9 @@ function noteRun(origin: string, fillStatus: 'skipped' | 'passed'): RunResult {
       name: 'Email',
       placeholder: 'Email',
     },
+    // A passed fill must store the typed value so replay can tell a locator
+    // miss from a missing input. A skipped fill never ran.
+    ...(fillStatus === 'passed' ? { value: 'qa@example.com' } : {}),
   };
   const steps: TraceStep[] = [
     {
