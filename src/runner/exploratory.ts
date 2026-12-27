@@ -16,15 +16,16 @@ import type { FlowResult, SiteMap, SiteMapPage, StepResult, TestFlow } from '../
 import { compactStateForPrompt, observePage, type CompactPageState } from '../explorer/observe.js';
 import { isHighInteractionPage, playbookPromptRules, extractOnPageHints } from '../planner/playbooks.js';
 import { isUnsafeSignedInAction, isUnsafeSignedInControl, isUnsafeSignedInPath } from '../planner/signedInSafety.js';
-import { executeAction, settleSPA, type ResolvedAction } from './actions.js';
+import { captureLocator, executeAction, settleSPA, type ResolvedAction } from './actions.js';
+import { locateActionTarget } from './locate.js';
 import { inspectUiDefects, snapshotFeedback, snapshotLoading } from './uiDefects.js';
 import { blockSensitiveClick, sensitiveKindFromText } from './sensitive.js';
 import { judgeStateDelta, type StateJudgeFinding } from '../outcome/stateJudge.js';
 import { openFencedContext } from '../auth/browser.js';
 import { installDialogPolicy, installSubmissionGuards } from './sensitive.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
-import { serializeTrace, serializeTraceStep } from '../trace/serialize.js';
-import type { TraceStep } from '../types.js';
+import { isSecretFillStep, serializeTrace, serializeTraceStep } from '../trace/serialize.js';
+import type { TraceLocator, TraceStep } from '../types.js';
 import { personaPlannerGuidance } from '../persona/prompt.js';
 import { applicationContextBlock, applicationContextPromptSuffix } from '../context.js';
 
@@ -293,6 +294,8 @@ async function explorePage(
       }
       const loading = await snapshotLoading(page);
       const feedback = await snapshotFeedback(page);
+      const secretFill = await fillTargetsSecret(page, action, before);
+      const locator = await locatorForExploratoryAction(page, action);
       const outcome = await executeExploratoryAction(page, action, opts.stepTimeoutMs ?? 15_000);
       await settleSPA(page);
       const after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...networkErrors] });
@@ -320,13 +323,16 @@ async function explorePage(
       ].filter(Boolean).join(' ');
       const status = outcome.status === 'failed' || defect || findings.length > 0 ? 'failed' as const : outcome.status;
       const screenshotPath = await saveExploratoryShot(page, opts.screenshotsDir, flow.id, turn, status);
-      const result = { ...stepResult(turn, describeAction(action), status, observation, defect?.error || findings[0]?.category), ...(screenshotPath ? { screenshotPath } : {}) };
+      const recordedAction = describeAction(action, secretFill);
+      const storedValue = storedExploratoryValue(action, secretFill);
+      const result = { ...stepResult(turn, recordedAction, status, observation, defect?.error || findings[0]?.category), ...(screenshotPath ? { screenshotPath } : {}) };
       steps.push(result);
       traceSteps.push(serializeTraceStep({
         index: turn,
         action: result.action,
         tool: action.tool === 'back' || action.tool === 'reload' ? 'goto' : action.tool,
-        locator: { strategy: 'text', target: action.target || action.tool },
+        locator,
+        ...(storedValue !== undefined ? { value: storedValue } : {}),
         urlAfter: after.url,
         startedAt: new Date().toISOString(),
         durationMs: 0,
@@ -335,7 +341,7 @@ async function explorePage(
         error: result.error,
         resolution: 'recorded',
       }));
-      history.push(describeAction(action));
+      history.push(recordedAction);
       if (status === 'failed') {
         failed = true;
         failureReason = result.error || observation;
@@ -461,8 +467,86 @@ function stepResult(
   };
 }
 
-function describeAction(action: ExploratoryAction): string {
-  if (action.tool === 'fill') return `Fill "${action.target || ''}" with "${action.value || ''}"`;
+const SECRET_FIELD = /password|passwd|secret|token|otp|credential/i;
+
+function storedExploratoryValue(action: ExploratoryAction, secretFill: boolean): string | undefined {
+  if (secretFill) return undefined;
+  if (action.tool === 'fill') return action.value;
+  if (action.tool === 'press') return action.value || action.target || 'Enter';
+  if (action.tool === 'goto') return action.target;
+  return undefined;
+}
+
+async function locatorForExploratoryAction(page: Page, action: ExploratoryAction): Promise<TraceLocator> {
+  if (action.tool === 'goto') {
+    return { strategy: 'css', target: action.target || '' };
+  }
+  if (action.tool === 'back' || action.tool === 'reload' || action.tool === 'stop') {
+    return { strategy: 'text', target: action.tool };
+  }
+  const tool = action.tool === 'press' ? 'press' : action.tool === 'fill' ? 'fill' : 'click';
+  const resolved: ResolvedAction = {
+    tool,
+    target: action.target,
+    value: action.value,
+    locator: 'text',
+    preserveValue: action.tool === 'fill',
+  };
+  try {
+    const hit = await locateActionTarget(page, resolved);
+    if (!('reason' in hit)) return await captureLocator(page, hit.action);
+  } catch {
+    /* fall through to the text locator recorded today */
+  }
+  return captureLocator(page, resolved);
+}
+
+async function fillTargetsSecret(
+  page: Page,
+  action: ExploratoryAction,
+  state: CompactPageState,
+): Promise<boolean> {
+  if (action.tool !== 'fill') return false;
+  const target = action.target || '';
+  if (SECRET_FIELD.test(target) || isSecretFillStep({ tool: 'fill', action: `Fill "${target}"`, locator: { strategy: 'text', target } })) {
+    return true;
+  }
+  const observed = state.inputs.find(input => {
+    const label = (input.label || '').trim().toLowerCase();
+    const name = (input.name || '').trim().toLowerCase();
+    const wanted = target.trim().toLowerCase();
+    return Boolean(wanted) && (label === wanted || name === wanted || label.includes(wanted) || name.includes(wanted));
+  });
+  if (observed && (observed.type === 'password' || SECRET_FIELD.test(`${observed.type || ''} ${observed.name || ''} ${observed.label || ''}`))) {
+    return true;
+  }
+  try {
+    const hit = await locateActionTarget(page, {
+      tool: 'fill',
+      target,
+      value: action.value,
+      locator: 'text',
+      preserveValue: true,
+    });
+    if ('reason' in hit) return false;
+    const meta = await hit.locator.first().evaluate(el => {
+      const input = el as HTMLInputElement;
+      return {
+        type: (input.type || el.getAttribute('type') || '').toLowerCase(),
+        blob: `${input.type || ''} ${input.name || ''} ${input.id || ''} ${input.getAttribute('aria-label') || ''} ${input.placeholder || ''}`,
+      };
+    });
+    return meta.type === 'password' || SECRET_FIELD.test(meta.blob);
+  } catch {
+    return false;
+  }
+}
+
+function describeAction(action: ExploratoryAction, secretFill = false): string {
+  if (action.tool === 'fill') {
+    if (secretFill) return `Fill "${action.target || ''}" with a secret (redacted)`;
+    return `Fill "${action.target || ''}" with "${action.value ?? ''}"`;
+  }
   if (action.tool === 'click') return `Click "${action.target || ''}"`;
   if (action.tool === 'back') return 'Go back to the previous page';
   if (action.tool === 'reload') return 'Reload the page';

@@ -15,6 +15,32 @@ const LOCATOR_KEYS = [
   'role', 'name', 'text', 'testId', 'css', 'placeholder', 'label',
 ] as const;
 
+/** Password, token, OTP, and other credential fields. Values must not be written to disk. */
+const SECRET_FILL = /password|passwd|secret|token|otp|credential/i;
+
+export function isSecretFillStep(step: Pick<TraceStep, 'tool' | 'action' | 'label' | 'locator' | 'observation'>): boolean {
+  if (step.tool !== 'fill') return false;
+  if (step.observation && /secret \(redacted\)/i.test(step.observation)) return true;
+  const blob = [
+    step.action,
+    step.label,
+    step.locator?.target,
+    step.locator?.name,
+    step.locator?.label,
+    step.locator?.placeholder,
+    step.locator?.text,
+  ].filter(Boolean).join(' ');
+  return SECRET_FILL.test(blob);
+}
+
+function redactSecretAction(action: string | undefined, value: string | undefined): string | undefined {
+  if (!action) return action;
+  if (value && action.includes(value)) {
+    return action.split(value).join('[redacted]');
+  }
+  return action.replace(/\bwith\s+"[^"]*"/i, 'with a secret (redacted)');
+}
+
 export function serializeLocator(locator: TraceLocator): TraceLocator {
   const out: TraceLocator = {
     strategy: locator.strategy,
@@ -35,11 +61,13 @@ export function serializeTraceStep(step: TraceStep): TraceStep {
     tool: step.tool,
     status: step.status,
   };
-  if (step.action) out.action = step.action;
+  const secret = isSecretFillStep(step);
+  if (step.action) out.action = secret ? redactSecretAction(step.action, step.value) : step.action;
   if (step.label) out.label = step.label;
   if (step.expectation) out.expectation = step.expectation;
   if (step.locator) out.locator = serializeLocator(step.locator);
-  if (step.value !== undefined) out.value = step.value;
+  // Empty string is a real fill (clear the field). Secret values are omitted.
+  if (!secret && step.value !== undefined) out.value = step.value;
   if (step.urlBefore) out.urlBefore = step.urlBefore;
   if (step.urlAfter) out.urlAfter = step.urlAfter;
   if (step.startedAt) out.startedAt = step.startedAt;
