@@ -6,6 +6,15 @@ export {
   type ExecutePipelineInput,
 } from './server.js';
 export {
+  assertMcpStartupLlmOptions,
+  hasMcpStartupLlmOptions,
+  resolveMcpLlmConfig,
+  summarizeMcpLlm,
+  MCP_LLM_PROVIDERS,
+  type McpStartupLlmOptions,
+  type McpResolvedLlm,
+} from './llm.js';
+export {
   McpToolError,
   classifyMcpError,
   CHROMIUM_MISSING_MESSAGE,

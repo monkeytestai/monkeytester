@@ -19,6 +19,17 @@ import { EventBus } from '../events.js';
 import { resolveDepthPreset, type DepthPresetName } from '../depth.js';
 import { createLLM } from '../llm/index.js';
 import { autoLLMConfig, detectProviderFromEnv } from '../llm/presets.js';
+import type { LLMProvider } from '../types.js';
+import {
+  assertMcpStartupLlmOptions,
+  hasMcpStartupLlmOptions,
+  isMcpLlmProvider,
+  mcpMissingProviderMessage,
+  mcpProviderHasCredentials,
+  resolveMcpLlmConfig,
+  summarizeMcpLlm,
+  type McpStartupLlmOptions,
+} from './llm.js';
 import { savePlan, saveRun, loadRun, listRuns, type StoredRun } from '../persistence/index.js';
 import { verifyBugs, type VerifyOptions, type VerifyReport } from '../verify/index.js';
 import { diffRuns, summariseDiff } from '../diff/index.js';
@@ -82,6 +93,12 @@ export interface CreateMcpServerOptions {
   defaultProjectDir?: string;
   /** Injectable engine dependencies for unit tests. */
   deps?: Partial<McpServerDeps>;
+  /**
+   * Startup provider / model selection for `run_test` and `verify_bugs --heal`.
+   * Omit every field to keep `autoLLMConfig({ quality: 'balanced' })`.
+   * API keys are never accepted here; they are read from the environment.
+   */
+  llm?: McpStartupLlmOptions;
 }
 
 const defaultDeps: McpServerDeps = {
@@ -201,10 +218,51 @@ function resolveRunId(raw: string, ids: string[]): string {
   return raw;
 }
 
+function resolveStartupProvider(opts: McpStartupLlmOptions | undefined): LLMProvider | undefined {
+  const provider = opts?.provider?.trim();
+  if (!provider) return undefined;
+  return isMcpLlmProvider(provider) ? provider : undefined;
+}
+
+function llmReady(
+  options: CreateMcpServerOptions,
+  deps: McpServerDeps,
+): { ok: true } | { ok: false; message: string } {
+  const startup = options.llm;
+  const explicit = resolveStartupProvider(startup);
+  if (!explicit) {
+    return deps.detectProvider()
+      ? { ok: true }
+      : { ok: false, message: NO_LLM_KEY_MESSAGE };
+  }
+
+  // Injected detectProvider keeps unit tests independent of process env.
+  if (options.deps?.detectProvider) {
+    return deps.detectProvider()
+      ? { ok: true }
+      : { ok: false, message: mcpMissingProviderMessage(explicit) };
+  }
+
+  return mcpProviderHasCredentials(explicit, startup?.baseURL)
+    ? { ok: true }
+    : { ok: false, message: mcpMissingProviderMessage(explicit) };
+}
+
+function resolveServerLlm(
+  options: CreateMcpServerOptions,
+  deps: McpServerDeps,
+): MonkeyLLMConfig {
+  if (!hasMcpStartupLlmOptions(options.llm)) {
+    return deps.autoLLMConfig({ quality: 'balanced' });
+  }
+  return resolveMcpLlmConfig(options.llm, deps.autoLLMConfig);
+}
+
 /**
  * Create a configured `McpServer` instance with all five v1 tools registered.
  */
 export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer {
+  assertMcpStartupLlmOptions(options.llm);
   const deps: McpServerDeps = { ...defaultDeps, ...options.deps };
   const defaultProjectDir = options.defaultProjectDir
     ? resolveProjectDir(options.defaultProjectDir)
@@ -260,10 +318,12 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
         const url = validateHttpUrl(args.url);
         const monkeyDir = resolve(projectDir, '.monkeytest');
 
-        if (!deps.detectProvider()) {
-          throw new McpToolError('no_llm_key', NO_LLM_KEY_MESSAGE);
+        const ready = llmReady(options, deps);
+        if (!ready.ok) {
+          throw new McpToolError('no_llm_key', ready.message);
         }
-        const llm = deps.autoLLMConfig({ quality: 'balanced' });
+        const llm = resolveServerLlm(options, deps);
+        const llmMeta = summarizeMcpLlm(llm);
         const preset = resolveDepthPreset(args.depth as DepthPresetName);
         const maxPages = args.maxPages ?? preset.maxPages;
         const maxFlows = args.maxFlows ?? preset.maxFlows;
@@ -334,8 +394,9 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
             );
           }
 
+          const runWithLlm = { ...run, llm: llmMeta };
           const planFile = deps.savePlan(plan, { dir: monkeyDir, engine: ENGINE_LABEL });
-          const { path: reportFile, id: runId } = deps.saveRun(run, {
+          const { path: reportFile, id: runId } = deps.saveRun(runWithLlm, {
             dir: monkeyDir,
             planRef: { path: planFile, createdAt: new Date().toISOString() },
             engine: ENGINE_LABEL,
@@ -346,7 +407,7 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
             createdAt: new Date().toISOString(),
             engine: ENGINE_LABEL,
             id: runId,
-            run,
+            run: runWithLlm,
           };
 
           const report = formatCompactRunReport(stored, {
@@ -511,10 +572,11 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
 
         let llmConfig: MonkeyLLMConfig | undefined;
         if (args.heal) {
-          if (!deps.detectProvider()) {
-            throw new McpToolError('no_llm_key', NO_LLM_KEY_MESSAGE);
+          const ready = llmReady(options, deps);
+          if (!ready.ok) {
+            throw new McpToolError('no_llm_key', ready.message);
           }
-          llmConfig = deps.autoLLMConfig({ quality: 'balanced' });
+          llmConfig = resolveServerLlm(options, deps);
         }
 
         const report = await deps.verifyBugs(stored.run, {

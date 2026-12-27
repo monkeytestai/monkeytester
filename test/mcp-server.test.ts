@@ -11,6 +11,7 @@ import {
   classifyMcpError,
   CHROMIUM_MISSING_MESSAGE,
   type McpServerDeps,
+  type McpStartupLlmOptions,
 } from '../src/mcp/index.js';
 import { acquireRunLock } from '../src/mcp/lock.js';
 import { saveRun } from '../src/persistence/index.js';
@@ -88,8 +89,12 @@ function makePlan(): TestPlan {
   };
 }
 
-async function connectPair(deps?: Partial<McpServerDeps>, defaultProjectDir?: string) {
-  const server = createMcpServer({ deps, defaultProjectDir });
+async function connectPair(
+  deps?: Partial<McpServerDeps>,
+  defaultProjectDir?: string,
+  llm?: McpStartupLlmOptions,
+) {
+  const server = createMcpServer({ deps, defaultProjectDir, llm });
   const client = new Client({ name: 'test-client', version: '1.0.0' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -140,6 +145,219 @@ describe('v1 MCP server', () => {
     } finally {
       await pair.close();
     }
+  });
+
+  it('run_test keeps autoLLMConfig({ quality: "balanced" }) when no startup LLM flags are set', async () => {
+    const autoCalls: unknown[] = [];
+    let capturedLlm: unknown;
+    const pair = await connectPair({
+      detectProvider: () => 'openai',
+      autoLLMConfig: (opts) => {
+        autoCalls.push(opts);
+        return {
+          explorer: { provider: 'openai', model: 'gpt-4o-mini' },
+          planner: { provider: 'openai', model: 'gpt-4o' },
+          runner: { provider: 'openai', model: 'gpt-4o-mini' },
+        };
+      },
+      executePipeline: async (input) => {
+        capturedLlm = input.llm;
+        return { siteMap: makeSiteMap(2), plan: makePlan(), run: makeRun([]) };
+      },
+    });
+    try {
+      const res = await pair.client.callTool({
+        name: 'run_test',
+        arguments: { projectDir: tmpProject, url: 'http://localhost:3000' },
+      });
+      expect(res.isError).toBeFalsy();
+      expect(autoCalls).toEqual([{ quality: 'balanced' }]);
+      expect(capturedLlm).toEqual({
+        explorer: { provider: 'openai', model: 'gpt-4o-mini' },
+        planner: { provider: 'openai', model: 'gpt-4o' },
+        runner: { provider: 'openai', model: 'gpt-4o-mini' },
+      });
+      const data = parseToolJson(res);
+      expect(data.provider).toBe('openai');
+      expect(data.models).toEqual({
+        explorer: 'gpt-4o-mini',
+        planner: 'gpt-4o',
+        runner: 'gpt-4o-mini',
+      });
+      const stored = JSON.parse(readFileSync(String(data.reportFile), 'utf8')) as {
+        run: { llm?: Record<string, string> };
+      };
+      expect(stored.run.llm).toEqual({
+        provider: 'openai',
+        explorer: 'gpt-4o-mini',
+        planner: 'gpt-4o',
+        runner: 'gpt-4o-mini',
+      });
+      expect(JSON.stringify(stored)).not.toMatch(/apiKey|sk-/i);
+    } finally {
+      await pair.close();
+    }
+  });
+
+  it('run_test uses OpenRouter startup flags and records the resolved models', async () => {
+    let capturedLlm: unknown;
+    const pair = await connectPair(
+      {
+        detectProvider: () => 'openai_compatible',
+        autoLLMConfig: () => {
+          throw new Error('autoLLMConfig must not run when startup provider flags are set');
+        },
+        executePipeline: async (input) => {
+          capturedLlm = input.llm;
+          return { siteMap: makeSiteMap(2), plan: makePlan(), run: makeRun([]) };
+        },
+      },
+      undefined,
+      {
+        provider: 'openai_compatible',
+        baseURL: 'https://openrouter.ai/api/v1',
+        model: 'anthropic/claude-sonnet-4.5',
+      },
+    );
+    try {
+      const res = await pair.client.callTool({
+        name: 'run_test',
+        arguments: { projectDir: tmpProject, url: 'http://localhost:3000' },
+      });
+      expect(res.isError).toBeFalsy();
+      expect(capturedLlm).toEqual({
+        explorer: {
+          provider: 'openai_compatible',
+          baseURL: 'https://openrouter.ai/api/v1',
+          model: 'gpt-4o-mini',
+        },
+        planner: {
+          provider: 'openai_compatible',
+          baseURL: 'https://openrouter.ai/api/v1',
+          model: 'anthropic/claude-sonnet-4.5',
+        },
+        runner: {
+          provider: 'openai_compatible',
+          baseURL: 'https://openrouter.ai/api/v1',
+          model: 'anthropic/claude-sonnet-4.5',
+        },
+      });
+      const data = parseToolJson(res);
+      expect(data.provider).toBe('openai_compatible');
+      expect(data.models).toEqual({
+        explorer: 'gpt-4o-mini',
+        planner: 'anthropic/claude-sonnet-4.5',
+        runner: 'anthropic/claude-sonnet-4.5',
+      });
+    } finally {
+      await pair.close();
+    }
+  });
+
+  it('run_test uses direct --provider openai --model and anthropic startup options', async () => {
+    let openaiLlm: unknown;
+    const openai = await connectPair(
+      {
+        detectProvider: () => 'openai',
+        executePipeline: async (input) => {
+          openaiLlm = input.llm;
+          return { siteMap: makeSiteMap(2), plan: makePlan(), run: makeRun([]) };
+        },
+      },
+      undefined,
+      { provider: 'openai', model: 'gpt-4.1' },
+    );
+    try {
+      const res = await openai.client.callTool({
+        name: 'run_test',
+        arguments: { projectDir: tmpProject, url: 'http://localhost:3000' },
+      });
+      expect(res.isError).toBeFalsy();
+      expect(openaiLlm).toMatchObject({
+        explorer: { provider: 'openai', model: 'gpt-4o-mini' },
+        planner: { provider: 'openai', model: 'gpt-4.1' },
+        runner: { provider: 'openai', model: 'gpt-4.1' },
+      });
+    } finally {
+      await openai.close();
+    }
+
+    let anthropicLlm: unknown;
+    const anthropic = await connectPair(
+      {
+        detectProvider: () => 'anthropic',
+        executePipeline: async (input) => {
+          anthropicLlm = input.llm;
+          return { siteMap: makeSiteMap(2), plan: makePlan(), run: makeRun([]) };
+        },
+      },
+      undefined,
+      { provider: 'anthropic', model: 'claude-sonnet-4-5' },
+    );
+    try {
+      const res = await anthropic.client.callTool({
+        name: 'run_test',
+        arguments: { projectDir: tmpProject, url: 'http://localhost:3000' },
+      });
+      expect(res.isError).toBeFalsy();
+      expect(anthropicLlm).toMatchObject({
+        explorer: { provider: 'anthropic', model: 'claude-haiku-4-5' },
+        planner: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
+        runner: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
+      });
+    } finally {
+      await anthropic.close();
+    }
+  });
+
+  it('run_test applies per-role explorer/planner/runner model overrides', async () => {
+    let capturedLlm: unknown;
+    const pair = await connectPair(
+      {
+        detectProvider: () => 'openai',
+        executePipeline: async (input) => {
+          capturedLlm = input.llm;
+          return { siteMap: makeSiteMap(2), plan: makePlan(), run: makeRun([]) };
+        },
+      },
+      undefined,
+      {
+        provider: 'openai',
+        model: 'gpt-4o',
+        explorerModel: 'gpt-4o-mini',
+        plannerModel: 'gpt-4.1',
+        runnerModel: 'gpt-4.1-mini',
+      },
+    );
+    try {
+      const res = await pair.client.callTool({
+        name: 'run_test',
+        arguments: { projectDir: tmpProject, url: 'http://localhost:3000' },
+      });
+      expect(res.isError).toBeFalsy();
+      expect(capturedLlm).toMatchObject({
+        explorer: { provider: 'openai', model: 'gpt-4o-mini' },
+        planner: { provider: 'openai', model: 'gpt-4.1' },
+        runner: { provider: 'openai', model: 'gpt-4.1-mini' },
+      });
+      expect(parseToolJson(res).models).toEqual({
+        explorer: 'gpt-4o-mini',
+        planner: 'gpt-4.1',
+        runner: 'gpt-4.1-mini',
+      });
+    } finally {
+      await pair.close();
+    }
+  });
+
+  it('rejects invalid startup provider options when creating the server', () => {
+    expect(() => createMcpServer({ llm: { provider: 'not-a-provider' } })).toThrow(/Unknown LLM provider/);
+    expect(() => createMcpServer({
+      llm: { baseURL: 'https://openrouter.ai/api/v1' },
+    })).toThrow(/--base-url requires --provider openai_compatible/);
+    expect(() => createMcpServer({
+      llm: { provider: 'openai', baseURL: 'https://openrouter.ai/api/v1' },
+    })).toThrow(/--base-url is only valid with --provider openai_compatible/);
   });
 
   it('run_test executes pipeline, saves plan+run, returns compact bugs without DOM snapshots, and emits progress', async () => {

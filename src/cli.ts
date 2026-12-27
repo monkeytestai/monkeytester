@@ -65,7 +65,7 @@ import type {
   LLMProvider, LLMConfig, MonkeyLLMConfig, BugReport, FlowTrace, InboxProvider, RunResult,
 } from './types.js';
 import { ENGINE_VERSION } from './version.js';
-import { startMcpServer } from './mcp/index.js';
+import { startMcpServer, assertMcpStartupLlmOptions } from './mcp/index.js';
 import { collectEvidencePaths } from './reportPaths.js';
 import { starMarkerName, starNudgeLine, type StarNudgeInput } from './starNudge.js';
 import { createHttpInbox } from './inbox/http.js';
@@ -120,6 +120,10 @@ interface CommonOpts {
   model?: string;
   /** Planner model only. Explorer summaries stay on the cheap default. */
   plannerModel?: string;
+  /** Explorer model override. Used by `mcp` startup flags. */
+  explorerModel?: string;
+  /** Runner model override. Used by `mcp` startup flags. */
+  runnerModel?: string;
   quality: 'cheap' | 'balanced' | 'smart';
   /** Depth preset id. `basic` is Quick pass (6 pages, 5 LLM flows, page checks, 120s). */
   depth?: string;
@@ -258,16 +262,43 @@ function parseArgs(argv: string[]): Parsed {
         out.opts.projectDir = p;
         break;
       }
-      case '--provider':                   out.opts.provider = next() as LLMProvider; break;
-      case '--model':                      out.opts.model = next(); break;
+      case '--provider': {
+        const id = next();
+        if (!id) die(2, '--provider requires openai, gemini, anthropic, mistral, groq, or openai_compatible');
+        out.opts.provider = id as LLMProvider;
+        break;
+      }
+      case '--model': {
+        const id = next();
+        if (!id) die(2, '--model requires a model id');
+        out.opts.model = id;
+        break;
+      }
       case '--planner-model': {
         const id = next();
         if (!id) die(2, '--planner-model requires a model id');
         out.opts.plannerModel = id;
         break;
       }
+      case '--explorer-model': {
+        const id = next();
+        if (!id) die(2, '--explorer-model requires a model id');
+        out.opts.explorerModel = id;
+        break;
+      }
+      case '--runner-model': {
+        const id = next();
+        if (!id) die(2, '--runner-model requires a model id');
+        out.opts.runnerModel = id;
+        break;
+      }
       case '--api-key': case '--apikey':   out.opts.apiKey = next(); break;
-      case '--base-url':                   out.opts.baseURL = next(); break;
+      case '--base-url': {
+        const url = next();
+        if (!url) die(2, '--base-url requires an http:// or https:// URL');
+        out.opts.baseURL = url;
+        break;
+      }
       case '--quality':                    out.opts.quality = next() as CommonOpts['quality']; break;
       case '--depth': case '--preset': {
         const name = next();
@@ -469,6 +500,12 @@ function buildLLMConfig(opts: CommonOpts): MonkeyLLMConfig {
   if (opts.plannerModel) {
     config = { ...config, planner: { ...config.planner, model: opts.plannerModel } };
   }
+  if (opts.explorerModel) {
+    config = { ...config, explorer: { ...config.explorer, model: opts.explorerModel } };
+  }
+  if (opts.runnerModel) {
+    config = { ...config, runner: { ...(config.runner ?? config.planner), model: opts.runnerModel } };
+  }
   return config;
 
 }
@@ -518,6 +555,7 @@ Commands:
   ${tty('auth', 'cyan')} login <url>           Headed local sign-in. Saves auth/session.json.
   ${tty('auth', 'cyan')} logout --delete       Deletes that local file. Does not sign the site out.
   ${tty('mcp', 'cyan')} [--project-dir <dir>]  Start the stdio MCP server for Cursor / Claude Code.
+                             Optional: --provider --base-url --model --explorer-model --planner-model --runner-model
   ${tty('help', 'cyan')} [<command>]           Show help (this page or per-command).
   ${tty('version', 'cyan')}                    Print engine version and exit.
 
@@ -526,6 +564,8 @@ Common flags (apply to most commands):
       --provider <id>        openai | gemini | anthropic | mistral | groq | openai_compatible
       --model <id>           Runner model. Also the planner model unless --planner-model is set
       --planner-model <id>   Planner model only. Page summaries stay on the cheap model
+      --explorer-model <id>  Explorer model only (mcp)
+      --runner-model <id>    Runner model only (mcp)
       --api-key <key>        Override env API key
       --base-url <url>       Required for openai_compatible (Ollama, vLLM, …)
       --quality <preset>     cheap | balanced | smart   (default balanced)
@@ -621,6 +661,15 @@ Exit 1 if any bug is still_broken or flaky. --json prints the report.`,
     diff: `monkeytest diff <runA> <runB>
 Diff two stored runs by stable bug fingerprint. Use "latest"/"prev" as
 shortcuts. Prints new / fixed / persisting / regressed bugs.`,
+    mcp: `monkeytest mcp [--project-dir <dir>] [--provider <id>] [--base-url <url>] [--model <id>]
+                 [--explorer-model <id>] [--planner-model <id>] [--runner-model <id>]
+Start the stdio MCP server for Cursor / Claude Code.
+With no provider or model flags, run_test uses autoLLMConfig({ quality: 'balanced' }).
+--model sets the planner and runner models and keeps the provider cheap explorer model,
+matching monkeytest run. Per-role flags override one tier.
+API keys are read from the environment only. Do not pass --api-key.
+OpenRouter: --provider openai_compatible --base-url https://openrouter.ai/api/v1 --model <id>
+with OPENAI_COMPATIBLE_API_KEY set.`,
     report: `monkeytest report [<runId>] [--json]
 Pretty-print a stored run (flows, bugs, evidence paths). Defaults to
 "latest". Use --json for machine-readable output.`,
@@ -1486,7 +1535,28 @@ async function main(){
     case 'report':  return cmdReport(args.positional[0], args.opts);
     case 'open':    return cmdOpen(args.positional[0], args.opts);
     case 'auth':    return cmdAuth(args.positional, args.opts);
-    case 'mcp':     return startMcpServer({ defaultProjectDir: args.opts.projectDir });
+    case 'mcp': {
+      if (args.opts.apiKey) {
+        die(2, 'monkeytest mcp reads API keys from the environment. Do not pass --api-key.');
+      }
+      const llm = {
+        provider: args.opts.provider,
+        baseURL: args.opts.baseURL,
+        model: args.opts.model,
+        explorerModel: args.opts.explorerModel,
+        plannerModel: args.opts.plannerModel,
+        runnerModel: args.opts.runnerModel,
+      };
+      try {
+        assertMcpStartupLlmOptions(llm);
+      } catch (err) {
+        die(2, err instanceof Error ? err.message : String(err));
+      }
+      return startMcpServer({
+        defaultProjectDir: args.opts.projectDir,
+        llm,
+      });
+    }
     default:
       console.error(tty(`Unknown command: ${args.command}`, 'red'));
       printHelp();

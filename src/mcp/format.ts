@@ -45,6 +45,14 @@ export interface CompactRunReport {
   bugs: CompactBug[];
   reportFile: string;
   exitEquivalent: 0 | 1 | 3;
+  /** Resolved provider id. Additive. Never an API key. */
+  provider?: string;
+  /** Resolved explorer / planner / runner model ids. Additive. */
+  models?: {
+    explorer: string;
+    planner: string;
+    runner: string;
+  };
 }
 
 const SEVERITY_ORDER: Record<BugReport['severity'], number> = {
@@ -166,5 +174,15 @@ export function formatCompactRunReport(
     bugs: capped.map((b) => formatCompactBug(b, videos)),
     reportFile: opts.reportFile,
     exitEquivalent: computeExitEquivalent(stored.run, opts.pagesVisited),
+    ...(stored.run.llm
+      ? {
+          provider: stored.run.llm.provider,
+          models: {
+            explorer: stored.run.llm.explorer,
+            planner: stored.run.llm.planner,
+            runner: stored.run.llm.runner,
+          },
+        }
+      : {}),
   };
 }
