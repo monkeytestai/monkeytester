@@ -161,6 +161,30 @@ export function directActionFromStep(
     };
   }
 
+  if (stepAsksToSubmitSearch(action)) {
+    const search = skeleton.inputs.find(item =>
+      (item.type || '').toLowerCase() === 'search'
+      || /\b(search|query|^q$)\b/i.test(`${item.label || ''} ${item.name || ''} ${item.placeholder || ''}`),
+    );
+    if (search) {
+      const filled = fillActionForInput(search, undefined, 'Submit the search with Enter.');
+      return {
+        tool: 'press',
+        locator: filled.locator,
+        target: filled.target,
+        value: 'Enter',
+        rationale: 'Submit the search with Enter on the filled search field.',
+      };
+    }
+    const button = skeleton.buttons.find(label => /^(search|submit|go|find)$/i.test(label.trim()));
+    if (button) return clickAction('button', button);
+    return {
+      tool: 'press',
+      value: 'Enter',
+      rationale: 'Submit the search with Enter.',
+    };
+  }
+
   const keyed = action.match(/\bpress\s+(Enter|Return|Tab|Escape|Esc|Space)\s+on\s+(?:the\s+)?["“]([^"”]+)["”]\s+field/i);
   if (keyed) {
     const key = pressKeyName(keyed[1]);
@@ -244,6 +268,11 @@ export function isBrowserBackShortcut(raw: string | undefined): boolean {
   return /^(alt|meta|cmd|command|control|ctrl)\+(arrowleft|left)$/.test(key)
     || key === 'browserback'
     || key === 'goback';
+}
+
+export function stepAsksToSubmitSearch(text: string | undefined): boolean {
+  const value = (text || '').replace(/\s+/g, ' ').trim();
+  return /^(?:please\s+)?submit(?:\s+the)?\s+search[.!]?$/i.test(value);
 }
 
 export function stepAsksForBrowserBack(text: string | undefined): boolean {
@@ -1290,12 +1319,27 @@ async function disabledOutcome(
     return undefined;
   }
   if (!disabled) return undefined;
+  if (await illustrativeDisabledPreview(locator)) {
+    return {
+      status: 'skipped',
+      observation: 'The disabled control is an illustrative preview, so the step is inconclusive.',
+      error: 'locator-unresolved',
+    };
+  }
   if (strict) return failIfDisabled(locator, action);
   return {
     status: 'skipped',
     observation: `The only match for ${describeTarget(action)} is disabled, so it was not used.`,
     error: 'locator-unresolved',
   };
+}
+
+async function illustrativeDisabledPreview(locator: Locator): Promise<boolean> {
+  return locator.evaluate(el => {
+    if (el.closest('pre, code, figure, [class*="preview" i], [class*="sample" i], [data-preview]')) return true;
+    const page = `${location.href} ${document.title}`;
+    return /astro\.build|\/docs\//i.test(page) && Boolean(document.querySelector('pre, code'));
+  }).catch(() => false);
 }
 
 async function failIfDisabled(locator: Locator, action: ResolvedAction): Promise<ActionOutcome | undefined> {

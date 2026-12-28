@@ -112,7 +112,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     });
   }
 
-  if (/\b(clear|reset)\b/.test(actions) && listHadItems(input.before) && restoredListBroken(input.before, input.after)) {
+  if (currentStepIsClear(input) && listHadItems(input.before) && restoredListBroken(input.before, input.after)) {
     findings.push({
       title: 'Clear left the list empty',
       observed: 'After Clear/Reset, the page showed an empty or broken list even though items were visible before the search or filter.',
@@ -275,6 +275,8 @@ export function filterJudgeFindings(
     if (informationalDemoDisclaimer(finding, input)) return false;
     if (uiErrorFromReadOnlyGuard(finding, input)) return false;
     if (backStaleContentHallucination(finding, input)) return false;
+    if (fillOnlySearchHallucination(finding, input)) return false;
+    if (clickWrongContentHallucination(finding, input)) return false;
     return true;
   }), input.deterministicErrors);
 }
@@ -420,6 +422,16 @@ function countFromState(state: CompactPageState): number | undefined {
   return undefined;
 }
 
+function currentStepIsClear(input: StateJudgeInput): boolean {
+  const current = currentStepText(input.actions);
+  if (/\b(clear|reset)\b/.test(current)) return true;
+  const search = input.after.inputs.find(item =>
+    (item.type || '') === 'search' || /\b(search|query|filter|q)\b/i.test(`${item.label || ''} ${item.name || ''}`),
+  );
+  const empty = !(search?.value || '').trim();
+  return empty && /\b(fill|press enter)\b/.test(current) && !/\bwith\s+["“][^"”]+["”]/.test(current);
+}
+
 function currentStepIsBack(actions: string[]): boolean {
   const current = currentStepText(actions);
   return /(?:\bgo back\b|\bback to the previous\b|click\s+"(?:back|previous|prev)"|click the visible back button|return to the wizard step|went back)/.test(current);
@@ -546,7 +558,8 @@ function searchRelevanceFromTitleOnly(finding: StateJudgeFinding, input: StateJu
 
 function staleSearchAfterClear(input: StateJudgeInput): boolean {
   const actions = input.actions.join('\n').toLowerCase();
-  const last = lastActionLine(input.actions);
+  const last = currentStepText(input.actions);
+  if (!currentStepIsClear(input)) return false;
   if (!/\b(search|press enter|fill the)\b/.test(actions)) return false;
   // A later filter/category/tab click is a new filter, not a stale clear.
   if (/\bclick\b/.test(last) && !/\b(clear|reset)\b/.test(last)) return false;
@@ -555,6 +568,7 @@ function staleSearchAfterClear(input: StateJudgeInput): boolean {
   }
   const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
   if (isExplicitEmptySearchResult(afterText, input.after.url)) return false;
+  if (/\b(fill|type)\b/.test(last) && !currentStepIsClear(input) && (input.after.inputs.some(item => (item.value || '').trim()))) return false;
   const search = input.after.inputs.find(item =>
     (item.type || '') === 'search' || /\b(search|query|filter|q)\b/i.test(`${item.label || ''} ${item.name || ''}`),
   );
@@ -722,6 +736,32 @@ function backStaleContentHallucination(finding: StateJudgeFinding, input: StateJ
   if (!afterText || afterText === beforeText) return false;
   const markers = claimedStaleMarkers(blob);
   if (markers.length === 0) return true;
+  return markers.every(marker => !afterText.toLowerCase().includes(marker.toLowerCase()));
+}
+
+function fillOnlySearchHallucination(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const current = currentStepText(input.actions);
+  if (!/\bfill\b/.test(current)) return false;
+  if (/\b(enter|submit|press)\b/.test(current)) return false;
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  return /enter (?:was |had been )?pressed|pressed enter|search (?:was )?submitted|search did nothing|did not search|submit(?:ted)? the search/i.test(blob);
+}
+
+function clickWrongContentHallucination(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  if (!/still shows|still displays|wrong (?:heading|page|content)|showed ["“]|stale content/i.test(blob)) return false;
+  const current = currentStepText(input.actions);
+  if (!/\bclick\b/.test(current)) return false;
+  if (sameRecordedUrl(input.before.url, input.after.url)) return false;
+  const afterText = `${input.after.visibleText}\n${input.after.headings.join('\n')}`.replace(/\s+/g, ' ').trim();
+  const beforeText = `${input.before.visibleText}\n${input.before.headings.join('\n')}`.replace(/\s+/g, ' ').trim();
+  if (!afterText || afterText === beforeText) return false;
+  const clicked = current.match(/["“]([^"”]{2,80})["”]/)?.[1] || '';
+  if (clicked && !afterText.toLowerCase().includes(clicked.toLowerCase()) && !input.after.url.toLowerCase().includes(clicked.toLowerCase().replace(/\s+/g, '-'))) {
+    return false;
+  }
+  const markers = claimedStaleMarkers(blob).filter(marker => !clicked || marker.toLowerCase() !== clicked.toLowerCase());
+  if (markers.length === 0) return false;
   return markers.every(marker => !afterText.toLowerCase().includes(marker.toLowerCase()));
 }
 

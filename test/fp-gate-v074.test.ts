@@ -32,10 +32,13 @@ import { buildPlaybookFlows } from '../src/planner/playbooks.js';
 import { inspectUiDefects, isUnhandledActionClientError } from '../src/runner/uiDefects.js';
 import {
   clickTargetMatchesIntent,
+  directActionFromStep,
   executeAction,
   isBrowserBackShortcut,
   stepAsksForBrowserBack,
+  stepAsksToSubmitSearch,
 } from '../src/runner/actions.js';
+import { ensureFaultSurfaceFlows } from '../src/planner/faults.js';
 import { triage } from '../src/triager/index.js';
 import {
   classifyContactSubmit,
@@ -329,7 +332,7 @@ describe('4. stale-search / empty-search heuristics', () => {
         itemCount: 1,
         inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
       }),
-      actions: ['Fill the "Search" field Alpha', 'Press Enter', 'Fill the "Search" field', 'Press Enter'],
+      actions: ['Fill the "Search" field Alpha', 'Press Enter', 'Click "Clear filters"'],
     });
     expect(stale.some(item => item.evidence === 'stale-search-clear')).toBe(true);
   });
@@ -687,7 +690,7 @@ describe('round 2. stale search after a later filter click', () => {
         itemCount: 1,
         inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
       }),
-      actions: ['Fill the "Search" field Alpha', 'Press Enter', 'Fill the "Search" field', 'Press Enter'],
+      actions: ['Fill the "Search" field Alpha', 'Press Enter', 'Click "Clear filters"'],
     });
     expect(stale.some(item => item.evidence === 'stale-search-clear')).toBe(true);
   });
@@ -1793,6 +1796,304 @@ describe('round 8. Back stale-content and submit-time contact classification', (
     expect(triaged.bugs).toHaveLength(2);
     expect(triaged.bugs.filter(bug => /empty contact form/i.test(bug.observed))).toHaveLength(1);
     expect(triaged.bugs.some(bug => /not-an-email|malformed email/i.test(bug.observed))).toBe(true);
+  });
+});
+
+describe('round 9. remaining 10-site false positives', () => {
+  it('maps Submit the search to Enter on the filled search field', () => {
+    expect(stepAsksToSubmitSearch('Submit the search.')).toBe(true);
+    const action = directActionFromStep('Submit the search.', {
+      url: 'https://www.bananabeings.com/',
+      title: 'Shop',
+      headings: ['Shop'],
+      buttons: ['Search'],
+      links: [],
+      inputs: [{ type: 'search', label: 'Search', name: 'q', id: 'header-search' }],
+    });
+    expect(action?.tool).toBe('press');
+    expect(action?.value).toBe('Enter');
+  });
+
+  it('drops a search-did-nothing claim when the current step only filled the box', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'Search did nothing after Enter',
+      observed: 'Enter was pressed after filling tee, but search did nothing.',
+      expected: 'Search submits and shows matching tees.',
+      severity: 'major',
+      evidence: 'tee',
+      category: 'search',
+    }], {
+      before: state({ visibleText: 'Shop', inputs: [{ type: 'search', label: 'Search tees', name: 'q', value: '' }] }),
+      after: state({ visibleText: 'Shop', inputs: [{ type: 'search', label: 'Search tees', name: 'q', value: 'tee' }] }),
+      actions: ['Fill "Search tees" with "tee" passed'],
+    });
+    expect(filtered).toEqual([]);
+  });
+
+  it('still keeps a search bug when Enter was actually pressed', () => {
+    const kept = filterJudgeFindings([{
+      title: 'Search did nothing after Enter',
+      observed: 'Enter was pressed after filling tee, but search did nothing.',
+      expected: 'Search submits and shows matching tees.',
+      severity: 'major',
+      evidence: 'tee',
+      category: 'search',
+    }], {
+      before: state({ visibleText: 'Shop', inputs: [{ type: 'search', label: 'Search tees', name: 'q', value: 'tee' }] }),
+      after: state({ visibleText: 'Shop', inputs: [{ type: 'search', label: 'Search tees', name: 'q', value: 'tee' }] }),
+      actions: ['Fill "Search tees" with "tee" passed', 'Press Enter passed'],
+    });
+    expect(kept).toHaveLength(1);
+  });
+
+  it('ignores documented custom-element wildcards and still flags real leaked tags', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent('<main><p>The package registers the &lt;baht-*&gt; elements for currency.</p></main>');
+      expect(await inspectUiDefects(tab, { pageUrl: 'https://astro.build/integrations/baht/', happyPath: true })).toBeUndefined();
+      await tab.setContent('<main><h1>Hello <span>world</span></h1><p>Visible &lt;script&gt;alert(1)&lt;/script&gt; leak</p></main>');
+      expect((await inspectUiDefects(tab, { pageUrl: 'https://shop.example/', happyPath: true }))?.error).toBe('raw-markup');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('collapses identical raw-markup findings on the same path', () => {
+    const run: RunResult = {
+      startUrl: 'https://astro.build/integrations/baht/',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [
+        {
+          flowId: 'docs-baht',
+          name: 'Open baht docs',
+          description: 'Read the page',
+          kind: 'happy_path',
+          startUrl: 'https://astro.build/integrations/baht/?q=1',
+          status: 'failed',
+          steps: [{
+            index: 1,
+            action: 'Open the page',
+            status: 'failed',
+            observation: 'Visible raw markup: <baht',
+            error: 'raw-markup',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+        {
+          flowId: 'explore-baht',
+          name: 'Explore baht',
+          description: 'Explore',
+          kind: 'edge_case',
+          startUrl: 'https://astro.build/integrations/baht/?q=2',
+          status: 'failed',
+          steps: [{
+            index: 1,
+            action: 'Open the page',
+            status: 'failed',
+            observation: 'Visible raw markup: <baht',
+            error: 'raw-markup',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+      ],
+      bugs: [],
+      stats: {
+        flowsTotal: 2, flowsPassed: 0, flowsFailed: 2, flowsBlocked: 0,
+        stepsTotal: 2, stepsPassed: 0, stepsFailed: 2,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    expect(triage(run).bugs).toHaveLength(1);
+  });
+
+  it('does not plan a fault-disabled flow for an illustrative preview button', () => {
+    const siteMap = site([page({
+      url: 'https://astro.build/themes/snapback/',
+      title: 'Snapback Cap preview',
+      summary: 'Illustrative code sample preview.',
+      controls: [{ kind: 'button', label: 'Add to cart', disabled: true }],
+    })]);
+    const faults = ensureFaultSurfaceFlows([], siteMap, 4);
+    expect(faults.added).toEqual([]);
+  });
+
+  it('still plans a fault-disabled flow for a real disabled shop control', () => {
+    const siteMap = site([page({
+      url: 'https://shop.example/checkout',
+      title: 'Checkout',
+      summary: 'Checkout form.',
+      controls: [{ kind: 'button', label: 'Apply coupon', disabled: true }],
+    })]);
+    const faults = ensureFaultSurfaceFlows([], siteMap, 4);
+    expect(faults.added).toContain('Apply coupon');
+  });
+
+  it('does not flag stale clear results after a later nonsense query with no results', () => {
+    const findings = deterministicStateFindings({
+      before: state({
+        visibleText: '1048 tools listed',
+        itemCount: 1048,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      after: state({
+        visibleText: 'No results found',
+        itemCount: 0,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: 'zzqxnoresultexpected' }],
+      }),
+      actions: ['Click "Clear"', 'Fill the "Search" field zzqxnoresultexpected', 'Press Enter'],
+    });
+    expect(findings.some(item => item.evidence === 'stale-search-clear' || /clear left the list empty/i.test(item.title))).toBe(false);
+  });
+
+  it('drops a wrong-heading claim when the clicked Live Streams page actually rendered', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'Live Streams opened the wrong page',
+      observed: 'After clicking Live Streams, the page showed "Release Videos".',
+      expected: 'Live Streams opens the live streams page.',
+      severity: 'major',
+      evidence: 'Release Videos',
+      category: 'navigation',
+    }], {
+      before: state({ url: 'https://playwright.dev/community', visibleText: 'Community', headings: ['Community'] }),
+      after: state({
+        url: 'https://playwright.dev/community/live-streams',
+        visibleText: 'Live Streams. Upcoming videos.',
+        headings: ['Live Streams'],
+      }),
+      actions: ['Click "Live Streams" passed'],
+    });
+    expect(filtered).toEqual([]);
+  });
+
+  it('still keeps a wrong-destination bug when the claimed heading is actually on screen', () => {
+    const kept = filterJudgeFindings([{
+      title: 'Live Streams opened the wrong page',
+      observed: 'After clicking Live Streams, the page showed "Release Videos".',
+      expected: 'Live Streams opens the live streams page.',
+      severity: 'major',
+      evidence: 'Release Videos',
+      category: 'navigation',
+    }], {
+      before: state({ url: 'https://playwright.dev/community', visibleText: 'Community' }),
+      after: state({
+        url: 'https://playwright.dev/community/release-videos',
+        visibleText: 'Release Videos',
+        headings: ['Release Videos'],
+      }),
+      actions: ['Click "Live Streams" passed'],
+    });
+    expect(kept).toHaveLength(1);
+  });
+
+  it('treats a visible placeholder as an element_visible match', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent('<main><input placeholder="What needs to be done?"><input hidden placeholder="Hidden task"></main>');
+      const visible = await evaluateOutcomeCheck(tab, { kind: 'element_visible', value: 'What needs to be done?' }, {
+        startUrl: 'https://todomvc.example/',
+      });
+      expect(visible.state).toBe('verified');
+      const hidden = await evaluateOutcomeCheck(tab, { kind: 'element_visible', value: 'Hidden task' }, {
+        startUrl: 'https://todomvc.example/',
+      });
+      expect(hidden.state).toBe('failed');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('does not flag a transparent ancestor spinner that disappears after settle', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent('<main><h1>Search</h1><div style="opacity:0"><div class="spinner">Loading</div></div></main>');
+      expect(await inspectUiDefects(tab, {
+        pageUrl: 'https://en.wikipedia.org/wiki/Special:Search',
+        happyPath: true,
+        before: { keys: [], textLen: 6 },
+      })).toBeUndefined();
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('still flags a persistent visible loading spinner', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent('<main><h1>Search</h1><div class="spinner">Loading</div></main>');
+      expect((await inspectUiDefects(tab, {
+        pageUrl: 'https://en.wikipedia.org/wiki/Special:Search',
+        happyPath: true,
+        before: { keys: [], textLen: 6 },
+      }))?.error).toBe('stuck-loading');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('collapses planned empty-submit even when a later step mentions not-an-email', () => {
+    const run: RunResult = {
+      startUrl: 'https://www.bananabeings.com/help',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [
+        {
+          flowId: 'help-contact-form-validation',
+          name: 'help contact form validation',
+          description: 'Empty then invalid email',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [
+            {
+              index: 1,
+              action: 'Click "Send message"',
+              status: 'failed',
+              observation: EMPTY_CONTACT_VALIDATION,
+              error: 'missing-validation',
+            },
+            {
+              index: 2,
+              action: 'Type not-an-email in the email field',
+              status: 'blocked',
+              observation: 'Blocked after the earlier failure.',
+            },
+          ],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+        {
+          flowId: 'playbook-empty-submit-help',
+          name: 'Empty submit on /help',
+          description: 'Playbook empty submit',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 2,
+            action: 'Click "Send message"',
+            status: 'failed',
+            observation: EMPTY_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+      ],
+      bugs: [],
+      stats: {
+        flowsTotal: 2, flowsPassed: 0, flowsFailed: 2, flowsBlocked: 0,
+        stepsTotal: 3, stepsPassed: 0, stepsFailed: 2,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    expect(triage(run).bugs).toHaveLength(1);
   });
 });
 

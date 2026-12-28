@@ -600,8 +600,31 @@ async function seesValidation(page: Page): Promise<boolean> {
 }
 
 async function countNamed(page: Page, name: string): Promise<number> {
-  const exact = page.getByText(name, { exact: false });
-  return exact.count().catch(() => 0);
+  if (!name.trim()) return 0;
+  const locators = [
+    page.getByText(name, { exact: false }),
+    page.getByPlaceholder(name, { exact: false }),
+    page.getByLabel(name, { exact: false }),
+    page.getByRole('textbox', { name }),
+    page.getByRole('searchbox', { name }),
+  ];
+  const seen = new Set<string>();
+  let visible = 0;
+  for (const locator of locators) {
+    const count = await locator.count().catch(() => 0);
+    for (let i = 0; i < count; i++) {
+      const item = locator.nth(i);
+      if (!(await item.isVisible().catch(() => false))) continue;
+      const key = await item.evaluate(el => {
+        const html = el as HTMLElement;
+        return `${html.tagName}:${html.id}:${(html.getAttribute('placeholder') || '')}:${(html.textContent || '').slice(0, 40)}`;
+      }).catch(() => `${name}:${i}:${visible}`);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      visible += 1;
+    }
+  }
+  return visible;
 }
 
 function includesText(signal: string, value: string): boolean {

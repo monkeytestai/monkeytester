@@ -176,6 +176,7 @@ function collapseAndScore(run: RunResult): RunResult {
   const byHttp = new Map<string, BugReport>();
   const byAxe = new Map<string, BugReport>();
   const byEmptySubmit = new Map<string, BugReport>();
+  const byRawMarkup = new Map<string, BugReport>();
 
   for (const flow of run.flows){
     flow.steps = flow.steps.map(step => ({
@@ -222,10 +223,12 @@ function collapseAndScore(run: RunResult): RunResult {
       );
       const httpKey = http ? httpFailureKey(http) : undefined;
       const emptyKey = emptySubmitIdentity(bug, flow, step);
+      const markupKey = rawMarkupIdentity(bug, flow, step);
       const collapseKey = validationCollapseKey(bug, flow, step);
       const existing = (httpKey && byHttp.get(httpKey))
         || byFingerprint.get(collapseKey)
-        || (emptyKey && byEmptySubmit.get(emptyKey));
+        || (emptyKey && byEmptySubmit.get(emptyKey))
+        || (markupKey && byRawMarkup.get(markupKey));
 
       if (existing){
         mergeEvidence(existing, step);
@@ -256,6 +259,7 @@ function collapseAndScore(run: RunResult): RunResult {
         }
         byFingerprint.set(collapseKey, bug);
         if (emptyKey) byEmptySubmit.set(emptyKey, bug);
+        if (markupKey) byRawMarkup.set(markupKey, bug);
         bugs.push(bug);
         flow.bugIds.push(bug.id);
       }
@@ -477,7 +481,7 @@ function validationCollapseKey(bug: BugReport, flow: FlowResult, step: StepResul
 }
 
 function emptySubmitIdentity(bug: BugReport, flow: FlowResult, step: StepResult): string | undefined {
-  const blob = `${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed} ${flow.steps.map(item => item.action).join(' ')}`;
+  const blob = `${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed}`;
   if (/\bnot-an-email\b|malformed email/i.test(blob)) return undefined;
   if (!/empty[- ]submit|empty contact form|leave the form fields empty|no client-side validation|no validation message was shown/i.test(blob)) {
     return undefined;
@@ -491,6 +495,20 @@ function emptySubmitIdentity(bug: BugReport, flow: FlowResult, step: StepResult)
     route = raw.replace(/\?.*$/, '');
   }
   return `empty-submit|${route}`;
+}
+
+function rawMarkupIdentity(bug: BugReport, flow: FlowResult, step: StepResult): string | undefined {
+  const blob = `${step.error || ''} ${step.observation || ''} ${bug.observed} ${bug.title}`;
+  if (step.error !== 'raw-markup' && !/\braw-markup\b|unrendered|raw markup/i.test(blob)) return undefined;
+  const raw = bug.page_url || flow.startUrl;
+  let route = raw;
+  try {
+    const url = new URL(raw);
+    route = `${url.origin}${url.pathname.replace(/\/$/, '') || '/'}`;
+  } catch {
+    route = raw.replace(/\?.*$/, '');
+  }
+  return `raw-markup|${route}`;
 }
 
 function dedupeConsecutiveOpens(steps: string[]): string[] {

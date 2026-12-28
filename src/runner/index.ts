@@ -55,6 +55,7 @@ import {
   settleSPA,
   skeletonForLLM,
   stepAsksForBrowserBack,
+  stepAsksToSubmitSearch,
   type ResolvedAction,
 } from './actions.js';
 import { captureElementRing, installPageNameHelper, locateActionTarget } from './locate.js';
@@ -1065,7 +1066,26 @@ async function runFlow(
           const history = await page.evaluate(() => window.history.length).catch(() => 1);
           if (history <= 1) {
             const back = page.getByRole('button', { name: /^(back|previous|prev)$/i }).first();
-            if (await back.count().catch(() => 0)) await back.click({ timeout: opts.stepTimeoutMs });
+            if (await back.count().catch(() => 0)) {
+              await back.click({ timeout: opts.stepTimeoutMs });
+            } else {
+              const blockedObs = 'No in-flow history entry exists for Back. The outcome is inconclusive.';
+              const screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'skipped');
+              const result: StepResult = {
+                index: stepIndex,
+                action: step.action,
+                expectation: step.expectation,
+                status: 'skipped',
+                observation: blockedObs,
+                error: 'locator-unresolved',
+                tool: 'goto',
+                durationMs: Date.now() - stepStart,
+                screenshotPath,
+              };
+              steps.push(result);
+              opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+              continue;
+            }
           } else {
             await page.goBack({ timeout: opts.stepTimeoutMs });
           }
@@ -1081,6 +1101,24 @@ async function runFlow(
         const bodyText = await page.locator('body').innerText().catch(() => '');
         const priorBlocked = steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step));
         const landed = safePageUrl(page) || '';
+        if (!reload && /about:blank/i.test(landed)) {
+          const blockedObs = 'Back landed on about:blank because this tab had no in-flow history. The outcome is inconclusive.';
+          const screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'skipped');
+          const result: StepResult = {
+            index: stepIndex,
+            action: step.action,
+            expectation: step.expectation,
+            status: 'skipped',
+            observation: blockedObs,
+            error: 'locator-unresolved',
+            tool: 'goto',
+            durationMs: Date.now() - stepStart,
+            screenshotPath,
+          };
+          steps.push(result);
+          opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+          continue;
+        }
         if (!reload && (/chrome-error/i.test(landed) || /\b(something went wrong|application error|uncaught)\b/i.test(bodyText))) {
           throw new Error(`Browser Back landed on a broken page: ${landed}`);
         }
@@ -1262,6 +1300,15 @@ async function runFlow(
         if (authNeg) llmFallbacks.used += 1;
       }
       resolved = groundFillAction(drafted, skeleton);
+      if (stepAsksToSubmitSearch(step.action) && resolved.tool === 'fill') {
+        resolved = {
+          tool: 'press',
+          locator: resolved.locator,
+          target: resolved.target,
+          value: 'Enter',
+          rationale: 'Submit the search with Enter.',
+        };
+      }
       if (resolved.tool === 'fill' && step.value !== undefined) {
         resolved = { ...resolved, value: step.value, preserveValue: true };
       } else if (resolved.tool === 'fill' && fillAsksToClear(step.action)) {

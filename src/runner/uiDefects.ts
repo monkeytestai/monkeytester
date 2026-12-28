@@ -136,7 +136,11 @@ function stuckFromSnaps(before: LoadingSnap, after: LoadingSnap): UiDefect | und
 async function stuckLoadingDefect(page: Page, ctx: UiDefectContext): Promise<UiDefect | undefined> {
   if (!ctx.before) return undefined;
   const after = await snapshotLoading(page);
-  return stuckFromSnaps(ctx.before, after);
+  const first = stuckFromSnaps(ctx.before, after);
+  if (!first) return undefined;
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const settled = await snapshotLoading(page);
+  return stuckFromSnaps(ctx.before, settled);
 }
 
 async function rawMarkupDefect(page: Page): Promise<UiDefect | undefined> {
@@ -217,8 +221,16 @@ function readLoadingSnap(): LoadingSnap {
   function shown(el: Element): boolean {
     const html = el as HTMLElement;
     if (html.hidden) return false;
-    const style = window.getComputedStyle(html);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    if (typeof html.checkVisibility === 'function') {
+      if (!html.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    } else {
+      let node: HTMLElement | null = html;
+      while (node) {
+        const style = window.getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+        node = node.parentElement;
+      }
+    }
     const rect = html.getBoundingClientRect();
     return rect.width >= 2 && rect.height >= 2;
   }
@@ -291,7 +303,7 @@ function readLoadingSnap(): LoadingSnap {
 
 function readRawMarkup(): string {
   const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'KBD', 'SAMP']);
-  const tag = /<\/?[a-zA-Z][a-zA-Z0-9]*(?:\s[^>]*)?>?/i;
+  const tag = /<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^>]*)?>/i;
   const escaped = /&lt;\/?[a-z][a-z0-9]*(?:\s[^&]*?)?&gt;/i;
   const fence = /```/;
   const bold = /\*\*[^*]+\*\*/;
@@ -314,11 +326,28 @@ function readRawMarkup(): string {
     const inner = raw.replace(/^<\/?/, '').replace(/\/?>$/, '').trim().split(/\s+/)[0] || '';
     if (!inner) return false;
     if (/^(id|slug|token|name|email|uuid|key|value|path|url|user|item|type|hash|code)$/i.test(inner)) return true;
+    if (/\*$/.test(inner) || /-\*$/.test(raw) || /<\s*[a-z][\w]*-\*\s*>/i.test(surrounding)) return true;
+    if (/^[a-z][\w]*-[\w*-]+$/i.test(inner) && /\b(element|custom element|registers?|component)s?\b/i.test(surrounding)) return true;
     if (/^[A-Z][A-Za-z0-9]+$/.test(inner)) return true;
     if (new RegExp(`(?:^|[^\\w])[\\w.-]*<${inner}>@`, 'i').test(surrounding)) return true;
     if (/https?:\/\/[^\s]+\/<[a-z0-9]+>/i.test(surrounding)) return true;
     if (/<(?:code|pre|kbd|samp)\b[^>]*>[\s\S]{0,80}<\/(?:code|pre|kbd|samp)>/i.test(surrounding)) return true;
     return false;
+  };
+
+  const firstReportableTag = (
+    text: string,
+    pattern: RegExp,
+    inChat: boolean,
+    ignore: (raw: string, surrounding: string) => boolean,
+  ): string => {
+    const finder = new RegExp(pattern.source, 'gi');
+    let match = finder.exec(text);
+    while (match) {
+      if (/[a-z]/i.test(match[0]) && (inChat || !ignore(match[0], text))) return match[0];
+      match = finder.exec(text);
+    }
+    return '';
   };
 
   const looksLikeFrameworkSample = (text: string): boolean => {
@@ -383,10 +412,8 @@ function readRawMarkup(): string {
         node = walker.nextNode();
         continue;
       }
-      const tagged = text.match(tag);
-      if (tagged && /[a-z]/i.test(tagged[0]) && (inChat || !isPlaceholderTag(tagged[0], text))) {
-        return tagged[0].slice(0, 40);
-      }
+      const tagged = firstReportableTag(text, tag, inChat, isPlaceholderTag);
+      if (tagged) return tagged.slice(0, 40);
       const entity = text.match(escaped);
       if (entity) return entity[0].slice(0, 40);
       const leakedMustache = !coded ? firstUndocumentedTemplate(text, mustache) : '';
