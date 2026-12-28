@@ -365,6 +365,7 @@ function money(n: number) {
         >{{ item.label }}</button>
       </div>
       <div class="bench-fp-chart" role="img" :aria-label="fpMode === 'raw' ? 'Raw false-positive rate dropped from 64.6 percent on 0.7.3 to 3.8 percent on 0.7.4' : 'Engine-only false-positive rate dropped from 50.0 percent on 0.7.3 to 1.9 percent on 0.7.4'">
+        <div class="bench-fp-gate-caption"><span>10% gate</span></div>
         <div class="bench-fp-row">
           <div class="bench-fp-meta">
             <strong>0.7.3</strong>
@@ -385,7 +386,7 @@ function money(n: number) {
             <span class="bench-fp-gate" title="10% gate"></span>
           </div>
         </div>
-        <p class="bench-fp-scale"><span>0%</span><span>10% gate</span><span>70%</span></p>
+        <p class="bench-fp-scale"><span>0%</span><span>70%</span></p>
       </div>
       <p class="bench-note">0.7.4 deduplicated {{ fpMode === 'raw' ? 'raw' : 'engine-only' }} rate: {{ fpChart.dedup }}. Deduplicated 0.7.3 rates were not published, so this chart compares the raw and engine-only totals.</p>
     </section>
@@ -803,6 +804,10 @@ function money(n: number) {
   margin: 0 0 0.6rem;
   font-size: 0.92rem;
 }
+.bench-copy code,
+.bench-note code {
+  white-space: nowrap;
+}
 .bench-panel h3 {
   margin: 0 0 0.4rem;
   font-size: 1.15rem;
@@ -898,17 +903,36 @@ function money(n: number) {
 .dark .bench-fp-fill.after { background: #4ade80; }
 .bench-fp-gate {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: -2px;
+  bottom: -2px;
   left: 14.285%;
   width: 2px;
-  background: var(--vp-c-text-1);
-  opacity: 0.55;
+  background: #18181b;
+  box-shadow: 0 0 0 1px #fff;
+  z-index: 1;
+}
+.dark .bench-fp-gate {
+  background: #fbf7f0;
+  box-shadow: 0 0 0 1px #18181b;
+}
+.bench-fp-gate-caption {
+  position: relative;
+  height: 1.15rem;
+  margin: 0;
+}
+.bench-fp-gate-caption span {
+  position: absolute;
+  left: 14.285%;
+  transform: translateX(-20%);
+  white-space: nowrap;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--vp-c-text-1);
 }
 .bench-fp-scale {
   display: flex;
   justify-content: space-between;
-  margin: 0;
+  margin: 0.15rem 0 0;
   color: var(--vp-c-text-2);
   font-size: 0.78rem;
 }
