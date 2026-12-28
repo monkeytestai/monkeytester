@@ -11,7 +11,7 @@
 
 import type { Page } from 'playwright';
 import { isSameCrawlSite } from '../explorer/queue.js';
-import { isThirdPartyClientNoise } from '../checks/party.js';
+import { isBackgroundPrefetchOrTelemetry, isThirdPartyClientNoise } from '../checks/party.js';
 import type { NetworkFailureEvidence } from '../types.js';
 import type { ActionOutcome } from './actions.js';
 import { flushStepEvents } from './evidence.js';
@@ -103,7 +103,12 @@ export async function applyUiDefects(
   ctx: UiDefectContext,
 ): Promise<ActionOutcome> {
   if (outcome.status !== 'passed' && outcome.status !== 'skipped') return outcome;
-  if (outcome.status === 'skipped' && (outcome.error === 'locator-unresolved' || outcome.error === 'sensitive-submit' || outcome.error === 'oauth-navigation')) {
+  if (outcome.status === 'skipped' && (
+    outcome.error === 'locator-unresolved'
+    || outcome.error === 'sensitive-submit'
+    || outcome.error === 'oauth-navigation'
+    || /contact_submit_blocked|request_blocked|inconclusive/i.test(outcome.observation || '')
+  )) {
     return outcome;
   }
   await flushStepEvents(page);
@@ -168,14 +173,18 @@ export function isUnhandledActionClientError(item: NetworkFailureEvidence, pageU
   if (!item.url || !pageUrl) return false;
   if (!isSameCrawlSite(item.url, pageUrl)) return false;
   if (isThirdPartyClientNoise(item.url, pageUrl, item.status)) return false;
+  if (isBackgroundPrefetchOrTelemetry(item.url, pageUrl)) return false;
   const type = (item.resourceType || '').toLowerCase();
   if (type && type !== 'xhr' && type !== 'fetch' && type !== 'document') return false;
   const status = item.status ?? 0;
   if (status < 400 || status >= 500) return false;
   if (SKIP_CLIENT_STATUS.has(status)) return false;
+  if (status === 403 && type !== 'document') return false;
   if (/favicon\.ico|apple-touch-icon/i.test(item.url)) return false;
   return true;
 }
+
+export { isBackgroundPrefetchOrTelemetry };
 
 const REJECTION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|doesn't exist|does not exist|must be|please enter|try again|unable to|could not|couldn't|went wrong|rejected|denied)\b/i;
 
@@ -245,7 +254,15 @@ function readLoadingSnap(): LoadingSnap {
     const cls = `${el.getAttribute('class') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-testid') || ''}`.toLowerCase();
     const role = (el.getAttribute('role') || '').toLowerCase();
     const busy = el.getAttribute('aria-busy') === 'true' || el.getAttribute('data-loading') === 'true';
-    const progress = role === 'progressbar';
+    const determinate = role === 'progressbar' && (
+      el.hasAttribute('aria-valuenow')
+      || el.hasAttribute('aria-valuemax')
+      || /\b\d+\s*(?:of|\/)\s*\d+\b/i.test(text)
+      || /\b\d+\s*%/.test(text)
+      || /\bdone\b/i.test(text)
+    );
+    if (determinate && !busy) continue;
+    const progress = role === 'progressbar' && !determinate;
     const named = /\b(spinner|loader|loading|typing)\b/.test(cls);
     const spoken = /^(loading|please wait|typing)\b/i.test(text) || /\btyping[.…]*$/i.test(text) || /^[.…·•]{1,6}$/.test(text);
     if (!busy && !progress && !named && !spoken) continue;

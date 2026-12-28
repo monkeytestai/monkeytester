@@ -55,6 +55,21 @@ export function isThirdPartyClientNoise(
   return status === 401 || status === 403 || status === 429;
 }
 
+/** RSC prefetches, router preloads, auth-page prefetches, and telemetry. */
+export function isBackgroundPrefetchOrTelemetry(requestUrl: string, pageUrl: string): boolean {
+  if (!requestUrl) return false;
+  if (/cdn-cgi\/rum|cdn-cgi\/beacon|[?&]_rsc=|next-router-prefetch|purpose=prefetch/i.test(requestUrl)) return true;
+  try {
+    const request = new URL(requestUrl, pageUrl);
+    const page = new URL(pageUrl);
+    if (request.searchParams.has('_rsc')) return true;
+    if (request.pathname !== page.pathname && /\/(?:login|log-in|signin|sign-in|signup|sign-up|checkout)\/?$/i.test(request.pathname)) {
+      return true;
+    }
+  } catch { /* keep */ }
+  return false;
+}
+
 export function isCrossOriginFrameSrc(frameSrc: string, pageUrl: string): boolean {
   if (!frameSrc || frameSrc === 'about:blank' || frameSrc.startsWith('javascript:')) return false;
   try {

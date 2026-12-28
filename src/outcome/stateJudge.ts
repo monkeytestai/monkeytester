@@ -101,7 +101,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
       evidence: 'reload-persistence',
       category: 'interaction',
     });
-  } else if (/\breload\b/.test(actions) && beforeLog.length >= 8 && !afterLog.includes(beforeLog.slice(0, 24)) && !VALIDATION.test(afterText)) {
+  } else if (performedReloadOrBack(actions) && pageHasChat(input.before) && beforeLog.length >= 8 && !afterLog.includes(beforeLog.slice(0, 24)) && !VALIDATION.test(afterText)) {
     findings.push({
       title: 'Chat messages disappeared after reload',
       observed: 'Messages that were visible in the chat log before reload were gone afterwards.',
@@ -258,9 +258,14 @@ export function filterJudgeFindings(
     if (/about:blank/i.test(`${blob}\n${input.after.url}`)) return false;
     if (/\bexactly \d+ items?\b/i.test(blob) && !/\b(NaN|Infinity|negative|total)\b/i.test(blob)) return false;
     if (!finding.evidence.trim() || !finding.observed.trim()) return false;
-    if (/\b(401|403)\b/.test(blob) && /youtube|vimeo|google-analytics|googletagmanager|cdn-cgi\/rum|plausible|segment|mixpanel|doubleclick|recaptcha/i.test(blob)) {
+    if (/\b(401|403)\b/.test(blob) && /youtube|vimeo|google-analytics|googletagmanager|cdn-cgi\/rum|plausible|segment|mixpanel|doubleclick|recaptcha|_rsc=|prefetch/i.test(blob)) {
       return false;
     }
+    if (/\b(contact_submit_blocked|request_blocked|inconclusive)\b/i.test(`${blob}\n${(input.deterministicErrors || []).join('\n')}`)) {
+      return false;
+    }
+    if (hallucinatedPersistenceClaim(finding, input)) return false;
+    if (searchRelevanceFromTitleOnly(finding, input)) return false;
     return true;
   }), input.deterministicErrors);
 }
@@ -276,6 +281,8 @@ export async function judgeStateDelta(llm: LLM | undefined, input: StateJudgeInp
 Never report a working validation error (for example rejecting an invalid promo code with a clear error message).
 Never report speculative missing features.
 Never guess exact item counts unless they contradict observed math or state.
+Never claim chat, cart, or form persistence disappeared unless the last action was a reload or Back and that feature was actually present before it.
+Never report irrelevant search results just because a card title lacks the query substring. Check visible category, tags, description, and metadata, or open a result. Stylized product names whose category or description matches the query are not bugs. Flag search relevance only when results clearly contradict the query (wrong category, error, or garbage).
 If nothing is clearly broken, return {"bugs":[]}.${input.context?.trim() ? `\n${applicationContextBlock(input.context)}\nA charter-stated business invariant may explain why an observed DOM, network, or UI state is a defect. Never report a bug from the charter alone.` : ''}`,
       prompt: `Actions:\n${input.actions.join('\n') || '(none)'}
 
@@ -457,9 +464,52 @@ function numericInfinityHit(text: string, state: CompactPageState): RegExpMatchA
   return null;
 }
 
+function lastActionLine(actions: string[]): string {
+  return (actions[actions.length - 1] || '').toLowerCase();
+}
+
+function performedReloadOrBack(actions: string): boolean {
+  return /\b(reload|go back|went back|back to the previous)\b/.test(actions);
+}
+
+function pageHasChat(state: CompactPageState): boolean {
+  const blob = `${state.visibleText} ${state.headings.join(' ')} ${state.controls.map(item => item.label).join(' ')} ${state.inputs.map(item => `${item.label || ''} ${item.name || ''}`).join(' ')}`;
+  return /\b(chat|assistant|conversation|type a message)\b/i.test(blob);
+}
+
+function hallucinatedPersistenceClaim(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}\n${finding.category}`;
+  if (!/\b(reload|persist|disappeared|vanished|lost after)\b/i.test(blob)) return false;
+  const actions = input.actions.join('\n').toLowerCase();
+  if (!performedReloadOrBack(actions)) return true;
+  if (/\bchat\b/i.test(blob) && !pageHasChat(input.before)) return true;
+  if (/\bcart\b/i.test(blob) && cartCountFromText(`${input.before.visibleText} ${input.before.counts.join(' ')}`) === undefined) return true;
+  return false;
+}
+
+function searchRelevanceFromTitleOnly(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  if (!/\b(irrelevant|unrelated|does not match|not related|wrong (?:product|result)|search relevance)\b/i.test(blob)) return false;
+  const actions = input.actions.join('\n');
+  if (!/\b(search|query|fill the)\b/i.test(actions)) return false;
+  const quoted = [...actions.matchAll(/["“]([^"”]{2,40})["”]/g)].map(match => match[1].trim()).filter(Boolean);
+  const filled = actions.match(/\b(?:search(?:ed|ing)?|query|fill(?:ed)?)\b[^.\n]{0,40}\b([a-z0-9][\w-]{1,30})\b/i);
+  const term = (quoted.find(item => !/^(search|submit|enter|free)$/i.test(item)) || filled?.[1] || '').toLowerCase();
+  if (!term) return false;
+  const hay = `${input.after.visibleText}\n${input.after.headings.join('\n')}\n${input.after.alerts.join('\n')}`.toLowerCase();
+  if (hay.includes(term)) return true;
+  return false;
+}
+
 function staleSearchAfterClear(input: StateJudgeInput): boolean {
   const actions = input.actions.join('\n').toLowerCase();
+  const last = lastActionLine(input.actions);
   if (!/\b(search|press enter|fill the)\b/.test(actions)) return false;
+  // A later filter/category/tab click is a new filter, not a stale clear.
+  if (/\bclick\b/.test(last) && !/\b(clear|reset)\b/.test(last)) return false;
+  if (/\b(clear|reset)\b/.test(last) === false && !/\b(press enter|fill the)\b/.test(last) && /\bclick\b/.test(actions) && /\bclear\b/.test(actions)) {
+    return false;
+  }
   const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
   if (isExplicitEmptySearchResult(afterText, input.after.url)) return false;
   const search = input.after.inputs.find(item =>
@@ -476,6 +526,8 @@ function staleSearchAfterClear(input: StateJudgeInput): boolean {
   if (!query && /(?:special:search|\/search\b)/i.test(input.after.url) && !/\bclear\b/.test(actions)) {
     return false;
   }
+  // Judge Clear from the state immediately after Clear, not a later filter.
+  if (/\bclear\b/.test(actions) && !/\b(clear|reset|press enter|fill the)\b/.test(last)) return false;
   const beforeCount = input.before.itemCount ?? countFromState(input.before);
   const afterCount = input.after.itemCount ?? countFromState(input.after);
   if (beforeCount !== undefined && afterCount !== undefined && beforeCount > 0 && afterCount > 0 && afterCount < beforeCount) {

@@ -182,9 +182,12 @@ function collapseAndScore(run: RunResult): RunResult {
       label: humanStepLabel(step),
     }));
 
+    if (flow.status === 'inconclusive' || flow.status === 'blocked') continue;
+
     for (const step of flow.steps){
 
       if (step.status !== 'failed') continue;
+      if (/contact_submit_blocked|request_blocked|outcome is inconclusive/i.test(`${step.error || ''}\n${step.observation || ''}`)) continue;
       if (isOwnAutomationBug({
         severity: 'major',
         title: step.observation || step.action,

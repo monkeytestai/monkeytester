@@ -174,7 +174,7 @@ function readCompactDom(): Omit<CompactPageState, 'hints' | 'consoleErrors' | 'n
   const itemNodes = Array.from(document.querySelectorAll('li, article, [role="listitem"], [class*="card" i], [class*="item" i], tbody tr'))
     .filter(shown);
   const itemCount = itemNodes.length > 0 ? itemNodes.length : undefined;
-  const log = document.querySelector('[role="log"], [aria-live="polite"], [class*="message-log" i], [class*="chat" i]');
+  const log = document.querySelector('[role="log"], [class*="message-log" i], [class*="chat" i], [data-testid*="chat" i]');
   const messageLog = log ? textOf(log).slice(0, 1200) : '';
 
   return {

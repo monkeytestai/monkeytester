@@ -209,7 +209,7 @@ function optional(flow: TestFlow | undefined): TestFlow[] {
 
 function emptySubmitFlow(page: SiteMapPage): TestFlow | undefined {
   if (!hasVisibleEditableInput(page)) return undefined;
-  const form = firstMutableForm(page);
+  const form = firstFormSubmit(page);
   if (!form?.submitLabel) return undefined;
   return flow({
     id: `${PLAYBOOK_PREFIX}empty-submit-${slug(page.url)}`,
@@ -576,15 +576,36 @@ function pageHasPaymentFields(page: SiteMapPage): boolean {
 }
 
 function firstMutableForm(page: SiteMapPage): SiteMapForm | undefined {
-  const form = (page.forms ?? []).find(item => !isSearchBox(page.url, item) && Boolean(item.submitLabel));
+  const form = firstFormSubmit(page);
   if (form) return form;
   const submit = stepSubmitLabel(page);
   if (!submit) return undefined;
   return { action: page.url, method: 'post', fields: pageInputs(page).map(fieldLabel).filter(Boolean), submitLabel: submit };
 }
 
+/** Empty-submit may only click a real form submit control, never a nav link. */
+function firstFormSubmit(page: SiteMapPage): SiteMapForm | undefined {
+  const form = (page.forms ?? []).find(item => !isSearchBox(page.url, item) && Boolean(item.submitLabel) && isFormSubmitLabel(page, item.submitLabel || ''));
+  return form;
+}
+
+function isFormSubmitLabel(page: SiteMapPage, label: string): boolean {
+  const wanted = label.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!wanted) return false;
+  const controls = page.controls ?? [];
+  if (controls.length === 0) return true;
+  const matching = controls.filter(control => control.label.replace(/\s+/g, ' ').trim().toLowerCase() === wanted);
+  if (matching.length === 0) return true;
+  return matching.some(control => control.kind === 'button');
+}
+
 function stepSubmitLabel(page: SiteMapPage): string | undefined {
-  return controlLabels(page).find(label => STEP_SUBMIT.test(label) && !BACK_STEP.test(label));
+  const buttons = (page.controls ?? [])
+    .filter(control => !control.disabled && control.kind === 'button')
+    .map(control => control.label.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const pool = buttons.length > 0 ? buttons : controlLabels(page);
+  return pool.find(label => STEP_SUBMIT.test(label) && !BACK_STEP.test(label));
 }
 
 function hasWizardAdvance(page: SiteMapPage): boolean {

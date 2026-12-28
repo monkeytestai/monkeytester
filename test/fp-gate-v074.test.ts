@@ -17,16 +17,19 @@ import {
 } from '../src/budget.js';
 import { filterThirdPartyAxeViolations, runAxe } from '../src/checks/axe.js';
 import { isReportableRequest } from '../src/checks/http.js';
-import { isCrossOriginFrameSrc, isThirdPartyClientNoise } from '../src/checks/party.js';
+import { isBackgroundPrefetchOrTelemetry, isCrossOriginFrameSrc, isThirdPartyClientNoise } from '../src/checks/party.js';
 import { enqueueLinks, isTemplatedListingPath, routeTemplateKey } from '../src/explorer/queue.js';
 import { evaluateOutcomeCheck, groundOutcomeCheck, snapPage } from '../src/outcome/check.js';
 import {
   cartCountFromText,
   deterministicStateFindings,
+  filterJudgeFindings,
   isExplicitEmptySearchResult,
 } from '../src/outcome/stateJudge.js';
 import { buildPlaybookFlows } from '../src/planner/playbooks.js';
-import { inspectUiDefects } from '../src/runner/uiDefects.js';
+import { inspectUiDefects, isUnhandledActionClientError } from '../src/runner/uiDefects.js';
+import { triage } from '../src/triager/index.js';
+import type { RunResult } from '../src/types.js';
 import type { CompactPageState } from '../src/explorer/observe.js';
 import type { SiteMap, SiteMapPage } from '../src/types.js';
 import type { Result } from 'axe-core';
@@ -552,3 +555,268 @@ describe('6. timeouts, template routes, and graceful finalization', () => {
     expect(queue.length).toBeGreaterThan(0);
   });
 });
+
+describe('round 2. determinate progress bars and empty-submit targets', () => {
+  it('does not treat a determinate checklist progressbar as a stuck spinner', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent(`
+        <p>Checklist</p>
+        <div role="progressbar" class="progress-track mt-3" aria-valuenow="0" aria-valuemax="16" style="width:120px;height:8px">0 of 16 done · 0%</div>
+        <form><input name="email" /><button type="submit">Subscribe</button></form>
+      `);
+      const hit = await inspectUiDefects(tab, {
+        pageUrl: 'https://checkops.com/tech',
+        before: { keys: [], textLen: 0 },
+        happyPath: true,
+      });
+      expect(hit?.error).not.toBe('stuck-loading');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('still flags an indeterminate progressbar that appeared and stayed', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent(`
+        <p>Ready</p>
+        <div role="progressbar" aria-busy="true" style="width:24px;height:24px">Loading</div>
+      `);
+      const hit = await inspectUiDefects(tab, {
+        pageUrl: 'https://shop.example/search',
+        before: { keys: [], textLen: 0 },
+        happyPath: true,
+      });
+      expect(hit?.error).toBe('stuck-loading');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('does not plan empty-submit against a navigation link', () => {
+    const flows = buildPlaybookFlows(site([
+      page({
+        url: 'https://checkops.com/tech',
+        title: 'Tech',
+        forms: [{ method: 'get', fields: ['q'], submitLabel: 'Docs', inputs: [{ type: 'text', label: 'Email', name: 'email' }] }],
+        inputs: [{ type: 'text', label: 'Email', name: 'email' }],
+        controls: [{ kind: 'link', label: 'Docs' }, { kind: 'link', label: 'Continue' }],
+      }),
+    ]), { depth: 'standard' });
+    expect(flows.some(flow => /empty submit/i.test(flow.name))).toBe(false);
+  });
+
+  it('still plans empty-submit against a real form submit button', () => {
+    const flows = buildPlaybookFlows(site([
+      page({
+        url: 'https://checkops.com/subscribe',
+        forms: [{ method: 'post', fields: ['email'], submitLabel: 'Subscribe', inputs: [{ type: 'email', label: 'Email', name: 'email' }] }],
+        inputs: [{ type: 'email', label: 'Email', name: 'email' }],
+        controls: [{ kind: 'button', label: 'Subscribe' }],
+      }),
+    ]), { depth: 'standard' });
+    expect(flows.some(flow => /empty submit/i.test(flow.name))).toBe(true);
+  });
+});
+
+describe('round 2. stale search after a later filter click', () => {
+  it('does not treat a later Free or category filter as stale clear results', () => {
+    const afterClear = deterministicStateFindings({
+      before: state({
+        visibleText: '0 of 1048 tools',
+        itemCount: 0,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      after: state({
+        visibleText: '1048 tools listed here with names and categories',
+        itemCount: 1048,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      actions: ['Fill the "Search" field zzqxnomatch', 'Press Enter', 'Click "Clear filters"'],
+    });
+    expect(afterClear.some(item => item.evidence === 'stale-search-clear')).toBe(false);
+
+    const laterFilter = deterministicStateFindings({
+      before: state({
+        visibleText: '1048 tools listed here with names and categories',
+        itemCount: 1048,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      after: state({
+        visibleText: '757 of 1048 tools',
+        itemCount: 757,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      actions: [
+        'Fill the "Search" field zzqxnomatch',
+        'Press Enter',
+        'Click "Clear filters"',
+        'Click "Free"',
+      ],
+    });
+    expect(laterFilter.some(item => item.evidence === 'stale-search-clear')).toBe(false);
+  });
+
+  it('still flags a cleared search that keeps the previous filtered hits', () => {
+    const stale = deterministicStateFindings({
+      before: state({
+        visibleText: 'Alpha Beta Gamma Delta',
+        itemCount: 4,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      after: state({
+        visibleText: 'Alpha',
+        itemCount: 1,
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      actions: ['Fill the "Search" field Alpha', 'Press Enter', 'Fill the "Search" field', 'Press Enter'],
+    });
+    expect(stale.some(item => item.evidence === 'stale-search-clear')).toBe(true);
+  });
+});
+
+describe('round 2. hallucinated persistence claims', () => {
+  it('rejects a chat-reload claim when the step was a navigation click and no chat existed', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'Chat messages disappeared after reload',
+      observed: 'Messages that were visible in the chat log before reload were gone afterwards.',
+      expected: 'Reload keeps saved chat messages.',
+      severity: 'major',
+      evidence: 'chat-reload',
+      category: 'interaction',
+    }], {
+      before: state({ visibleText: 'Nessus vulnerability scanner', headings: ['Nessus'] }),
+      after: state({ visibleText: 'Nessus vulnerability scanner', headings: ['Nessus'] }),
+      actions: ['Click "Nessus"'],
+    });
+    expect(filtered).toEqual([]);
+
+    const noReload = deterministicStateFindings({
+      before: state({ visibleText: 'Tools directory', messageLog: 'hello there friend' }),
+      after: state({ visibleText: 'Nessus', messageLog: '' }),
+      actions: ['Click "Nessus"'],
+    });
+    expect(noReload.some(item => /chat messages disappeared/i.test(item.title))).toBe(false);
+  });
+
+  it('still flags chat messages that vanish after a real reload', () => {
+    const findings = deterministicStateFindings({
+      before: state({
+        visibleText: 'Support chat. Type a message',
+        messageLog: 'hello there friend',
+        controls: [{ kind: 'button', label: 'Send' }],
+      }),
+      after: state({
+        visibleText: 'Support chat. Type a message',
+        messageLog: '',
+        controls: [{ kind: 'button', label: 'Send' }],
+      }),
+      actions: ['Reload the page'],
+    });
+    expect(findings.some(item => /chat messages disappeared/i.test(item.title))).toBe(true);
+  });
+});
+
+describe('round 2. search relevance uses metadata, not card title alone', () => {
+  it('does not file irrelevant-search when the result metadata matches the query', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'Search returned irrelevant products',
+      observed: 'Searching vest returned Stay In and Still Moving, whose titles do not contain vest.',
+      expected: 'Results match the query.',
+      severity: 'major',
+      evidence: 'Stay In, Still Moving',
+      category: 'search',
+    }], {
+      before: state({ visibleText: 'Shop' }),
+      after: state({
+        visibleText: 'Stay In. Fit: Vest. A men\'s sport vest. Still Moving. Fit: Vest. A women\'s sport vest.',
+      }),
+      actions: ['Fill the "Search" field vest', 'Press Enter'],
+    });
+    expect(filtered).toEqual([]);
+  });
+
+  it('still keeps a search-relevance bug when results clearly contradict the query', () => {
+    const kept = filterJudgeFindings([{
+      title: 'Search returned irrelevant products',
+      observed: 'Searching vest returned unrelated cookware with no vest category or description.',
+      expected: 'Results match the query.',
+      severity: 'major',
+      evidence: 'Saucepan, Skillet',
+      category: 'search',
+    }], {
+      before: state({ visibleText: 'Shop' }),
+      after: state({ visibleText: 'Saucepan. Stainless skillet. Cookware sale.' }),
+      actions: ['Fill the "Search" field vest', 'Press Enter'],
+    });
+    expect(kept.some(item => /irrelevant/i.test(item.title))).toBe(true);
+  });
+});
+
+describe('round 2. inconclusive guards and background 403s', () => {
+  it('does not treat background RUM or RSC prefetch 403s as an opening failure', () => {
+    const pageUrl = 'https://www.bananabeings.com/help';
+    expect(isBackgroundPrefetchOrTelemetry('https://www.bananabeings.com/cdn-cgi/rum', pageUrl)).toBe(true);
+    expect(isBackgroundPrefetchOrTelemetry('https://www.bananabeings.com/login?_rsc=abc', pageUrl)).toBe(true);
+    expect(isUnhandledActionClientError(
+      { url: 'https://www.bananabeings.com/cdn-cgi/rum', status: 403, resourceType: 'fetch' },
+      pageUrl,
+    )).toBe(false);
+    expect(isUnhandledActionClientError(
+      { url: 'https://www.bananabeings.com/login?_rsc=abc', status: 403, resourceType: 'fetch' },
+      pageUrl,
+    )).toBe(false);
+    expect(isReportableRequest(
+      { url: 'https://www.bananabeings.com/login?_rsc=1', status: 403, resourceType: 'fetch' },
+      pageUrl,
+    )).toBe(false);
+  });
+
+  it('still reports a first-party document 404 and a first-party API 500', () => {
+    expect(isReportableRequest(
+      { url: 'https://www.bananabeings.com/missing', status: 404, resourceType: 'document' },
+      'https://www.bananabeings.com/help',
+    )).toBe(true);
+    expect(isReportableRequest(
+      { url: 'https://www.bananabeings.com/api/contact', status: 500, resourceType: 'fetch' },
+      'https://www.bananabeings.com/help',
+    )).toBe(true);
+  });
+
+  it('does not file a bug from an inconclusive contact_submit_blocked flow', () => {
+    const run: RunResult = {
+      startUrl: 'https://www.bananabeings.com/help',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [{
+        flowId: 'help-contact',
+        name: 'Help contact form validation',
+        description: 'Empty submit',
+        kind: 'edge_case',
+        startUrl: 'https://www.bananabeings.com/help',
+        status: 'inconclusive',
+        outcome_reason: 'contact_submit_blocked',
+        steps: [{
+          index: 1,
+          action: 'Click "Send message"',
+          status: 'failed',
+          observation: 'Blocked contact. The message was not sent. The outcome is inconclusive (contact_submit_blocked).',
+          error: 'sensitive-submit',
+        }],
+        bugIds: [],
+        severityIfFails: 'major',
+      }],
+      bugs: [],
+      stats: {
+        flowsTotal: 1, flowsPassed: 0, flowsFailed: 0, flowsBlocked: 0, flowsInconclusive: 1,
+        stepsTotal: 1, stepsPassed: 0, stepsFailed: 1,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    expect(triage(run).bugs).toEqual([]);
+  });
+});
+

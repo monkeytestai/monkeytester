@@ -331,7 +331,10 @@ async function explorePage(
         defect?.observation,
         findings[0] ? `${findings[0].title}: ${findings[0].observed}` : '',
       ].filter(Boolean).join(' ');
-      const status = outcome.status === 'failed' || defect || findings.length > 0 ? 'failed' as const : outcome.status;
+      const guarded = outcome.status === 'skipped' && /contact_submit_blocked|request_blocked|inconclusive|deny-list/i.test(outcome.observation);
+      const status = guarded
+        ? 'skipped' as const
+        : outcome.status === 'failed' || defect || findings.length > 0 ? 'failed' as const : outcome.status;
       const screenshotPath = await saveExploratoryShot(page, opts.screenshotsDir, flow.id, turn, status);
       const recordedAction = describeAction(action, secretFill);
       const storedValue = storedExploratoryValue(action, secretFill);
