@@ -187,7 +187,7 @@ function collapseAndScore(run: RunResult): RunResult {
     for (const step of flow.steps){
 
       if (step.status !== 'failed') continue;
-      if (/contact_submit_blocked|request_blocked|outcome is inconclusive/i.test(`${step.error || ''}\n${step.observation || ''}`)) continue;
+      if (/contact_submit_blocked|request_blocked|outcome is inconclusive|read-only guard|mutating-method/i.test(`${step.error || ''}\n${step.observation || ''}`)) continue;
       if (isOwnAutomationBug({
         severity: 'major',
         title: step.observation || step.action,

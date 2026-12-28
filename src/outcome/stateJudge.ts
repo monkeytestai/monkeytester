@@ -12,7 +12,7 @@ import type { LLM } from '../llm/index.js';
 import type { CompactPageState } from '../explorer/observe.js';
 import { visibleTextDiff } from '../explorer/observe.js';
 import { applicationContextBlock } from '../context.js';
-import { isThirdPartyClientNoise } from '../checks/party.js';
+import { isBackgroundPrefetchOrTelemetry, isThirdPartyClientNoise } from '../checks/party.js';
 
 export interface StateJudgeInput {
   before: CompactPageState;
@@ -226,7 +226,9 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     if (!/\b(5\d\d|403|401)\b/.test(item)) return false;
     const url = item.match(/https?:\/\/\S+/)?.[0] || '';
     const status = Number((item.match(/\b(401|403|5\d\d)\b/) || [])[1]);
-    if (url && isThirdPartyClientNoise(url, input.after.url || input.before.url, status)) return false;
+    const pageUrl = input.after.url || input.before.url;
+    if (url && isThirdPartyClientNoise(url, pageUrl, status)) return false;
+    if (url && (status === 401 || status === 403) && isBackgroundPrefetchOrTelemetry(url, pageUrl)) return false;
     return /\b(5\d\d|403)\b/.test(item);
   });
   if (http && /\b(click|submit|fill|happy)\b/.test(actions) && !VALIDATION.test(afterText)) {

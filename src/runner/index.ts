@@ -98,7 +98,7 @@ import {
   netEvidenceFor,
   settleActionBrowserError,
 } from './browserError.js';
-import { installDialogPolicy, installSubmissionGuards, isContactSubmitBlock, refreshFormActions, setStepIntent, submissionPolicy, type SensitiveKind } from './sensitive.js';
+import { installDialogPolicy, installSubmissionGuards, isContactSubmitBlock, isGuardBlockPageText, refreshFormActions, setStepIntent, submissionPolicy, type SensitiveKind } from './sensitive.js';
 import { openFencedContext } from '../auth/browser.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
 import { captureDisabled, redactValue, rememberPageSecrets, secretNeedles } from '../auth/redact.js';
@@ -109,7 +109,8 @@ import { adoptAttached, scrubModel, withSensitiveSinks } from '../auth/secrets.j
 import { withCancelledOutcome } from '../outcome.js';
 import { UNPROXIED_HOSTED_EGRESS, UNPROXIED_HOSTED_WARNING } from '../auth/proxy.js';
 import { observePage } from '../explorer/observe.js';
-import { deterministicStateFindings } from '../outcome/stateJudge.js';
+import { deterministicStateFindings, filterJudgeFindings } from '../outcome/stateJudge.js';
+import { isBackgroundPrefetchOrTelemetry } from '../checks/party.js';
 import { isPlaybookFlowId } from '../planner/playbooks.js';
 import { isBrowserClosedError } from '../budget.js';
 import { exploratoryEnabled, runExploratoryPhase } from './exploratory.js';
@@ -1067,6 +1068,46 @@ async function runFlow(
           }
         }
         await settleSPA(page);
+        const bodyText = await page.locator('body').innerText().catch(() => '');
+        const priorBlocked = steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step));
+        const landed = safePageUrl(page) || '';
+        const guardPage = isGuardBlockPageText(bodyText) || isGuardBlockPageText(landed);
+        if (guardPage || (priorBlocked && /\/api\/contact\b/i.test(landed))) {
+          const blockedObs = 'Reload landed on a read-only guard block page after a blocked submit. The outcome is inconclusive (request_blocked).';
+          const screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'skipped');
+          const result: StepResult = {
+            index: stepIndex,
+            action: step.action,
+            expectation: step.expectation,
+            status: 'skipped',
+            observation: blockedObs,
+            error: 'request_blocked',
+            tool: 'goto',
+            durationMs: Date.now() - stepStart,
+            screenshotPath,
+            consoleErrors: evidence.consoleByStep.get(stepIndex),
+            networkFailures: evidence.networkByStep.get(stepIndex),
+          };
+          steps.push(result);
+          traceSteps.push(serializeTraceStep({
+            index: stepIndex,
+            action: step.action,
+            tool: 'goto',
+            locator: { strategy: 'css', target: page.url() },
+            urlAfter: safePageUrl(page),
+            startedAt,
+            durationMs: result.durationMs,
+            status: 'skipped',
+            observation: blockedObs,
+            error: 'request_blocked',
+            screenshotPath,
+            consoleErrors: result.consoleErrors,
+            networkFailures: result.networkFailures,
+            resolution: 'recorded',
+          }));
+          opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+          continue;
+        }
         const observation = reload ? 'Reloaded the page.' : 'Went back to the previous page.';
         const screenshotPath = await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'passed');
         const result: StepResult = {
@@ -1100,6 +1141,20 @@ async function runFlow(
         opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        const priorBlocked = steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step));
+        if (priorBlocked || isGuardBlockPageText(msg)) {
+          const blockedObs = `Reload was blocked by the read-only guard after a blocked submit. The outcome is inconclusive (request_blocked).`;
+          const result: StepResult = {
+            index: stepIndex,
+            action: step.action,
+            status: 'skipped',
+            observation: blockedObs,
+            error: 'request_blocked',
+            screenshotPath: await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, 'skipped'),
+          };
+          steps.push(result);
+          continue;
+        }
         flowFailed = true;
         firstFailureReason = firstFailureReason || msg;
         const result: StepResult = {
@@ -1389,16 +1444,31 @@ async function runFlow(
   // still attributed to that step before the context closes.
   if (opts.failOn5xx) await flushStepEvents(page);
 
-  if (!flowFailed && !halted && isPlaybookFlowId(flow.id)) {
+  if (!flowFailed && !halted && isPlaybookFlowId(flow.id) && !steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step))) {
     try {
       const after = await observePage(page, {
         consoleErrors: steps.flatMap(step => (step.consoleErrors || []).map(item => item.message)),
-        networkErrors: steps.flatMap(step => (step.networkFailures || []).map(item => `${item.method || 'GET'} ${item.url} ${item.status || ''}`.trim())),
+        networkErrors: steps.flatMap(step => (step.networkFailures || []).map(item => `${item.method || 'GET'} ${item.url} ${item.status || ''}`.trim()))
+          .filter(line => {
+            const url = line.match(/https?:\/\/\S+/)?.[0] || '';
+            const status = Number((line.match(/\b(\d{3})\b/) || [])[1] || 0);
+            const pageUrl = safePageUrl(page) || flow.startUrl;
+            if ((status === 401 || status === 403) && url && isBackgroundPrefetchOrTelemetry(url, pageUrl)) return false;
+            return true;
+          }),
       });
       const before = (/search/i.test(flow.id) && stepBeforeObserve) ? stepBeforeObserve : (playbookBefore || stepBeforeObserve || await observePage(page));
       const lastActions = flow.steps.map(step => step.action).join(' ');
-      const findings = deterministicStateFindings({
+      const findings = filterJudgeFindings(deterministicStateFindings({
         before: /wizard/i.test(flow.id) && wizardFilled ? wizardFilled : (/reload/i.test(lastActions) && stepBeforeObserve ? stepBeforeObserve : before),
+        after,
+        actions: [
+          ...flow.steps.map(step => `${step.action} ${step.value || ''}`),
+          ...steps.map(step => `${step.action} ${step.status}`),
+        ],
+        deterministicErrors: steps.filter(step => step.status === 'failed' || step.status === 'skipped').map(step => `${step.status} ${step.error || step.observation}`),
+      }), {
+        before: (/search/i.test(flow.id) && stepBeforeObserve) ? stepBeforeObserve : (playbookBefore || stepBeforeObserve || before),
         after,
         actions: [
           ...flow.steps.map(step => `${step.action} ${step.value || ''}`),

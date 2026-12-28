@@ -29,6 +29,12 @@ import {
 import { buildPlaybookFlows } from '../src/planner/playbooks.js';
 import { inspectUiDefects, isUnhandledActionClientError } from '../src/runner/uiDefects.js';
 import { triage } from '../src/triager/index.js';
+import {
+  contactMissingValidationObservation,
+  EMPTY_CONTACT_VALIDATION,
+  INVALID_EMAIL_CONTACT_VALIDATION,
+  isGuardBlockPageText,
+} from '../src/runner/sensitive.js';
 import type { RunResult } from '../src/types.js';
 import type { CompactPageState } from '../src/explorer/observe.js';
 import type { SiteMap, SiteMapPage } from '../src/types.js';
@@ -817,6 +823,91 @@ describe('round 2. inconclusive guards and background 403s', () => {
       },
     };
     expect(triage(run).bugs).toEqual([]);
+  });
+});
+
+describe('round 3. background 403s, guard reloads, and invalid-email copy', () => {
+  it('does not file a happy-path 403 for checkout RSC prefetch or RUM when search rendered', () => {
+    const findings = deterministicStateFindings({
+      before: state({
+        url: 'https://www.bananabeings.com/',
+        visibleText: 'Shop home',
+      }),
+      after: state({
+        url: 'https://www.bananabeings.com/search?q=zzqx',
+        visibleText: '0 tees for "zzqx"',
+        networkErrors: [
+          'GET https://www.bananabeings.com/checkout?_rsc=abc 403',
+          'POST https://www.bananabeings.com/cdn-cgi/rum 403',
+        ],
+      }),
+      actions: ['Search a visible list item', 'Fill the "Search" field', 'Press Enter'],
+    });
+    expect(findings.some(item => item.category === 'http')).toBe(false);
+  });
+
+  it('still files a happy-path first-party API 500', () => {
+    const findings = deterministicStateFindings({
+      before: state({ url: 'https://shop.example/cart', visibleText: 'Cart' }),
+      after: state({
+        url: 'https://shop.example/cart',
+        visibleText: 'Cart',
+        networkErrors: ['POST https://shop.example/api/cart 500'],
+      }),
+      actions: ['Click "Add" happy path'],
+    });
+    expect(findings.some(item => item.category === 'http')).toBe(true);
+  });
+
+  it('does not file a bug when reload lands on a read-only guard page after contact_submit_blocked', () => {
+    const run: RunResult = {
+      startUrl: 'https://www.bananabeings.com/help',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [{
+        flowId: 'playbook-reload-help',
+        name: 'Reload persistence on /help',
+        description: 'Reload after contact submit',
+        kind: 'happy_path',
+        startUrl: 'https://www.bananabeings.com/help',
+        status: 'failed',
+        steps: [
+          {
+            index: 1,
+            action: 'Click "Send message"',
+            status: 'skipped',
+            observation: 'Refused to submit a contact form. The message was not sent. The outcome is inconclusive (contact_submit_blocked).',
+            error: 'sensitive-submit',
+          },
+          {
+            index: 2,
+            action: 'Reload the page',
+            status: 'failed',
+            observation: 'Blocked by fp-gate-v1 read-only guard (mutating-method)',
+            error: 'http-403',
+          },
+        ],
+        bugIds: [],
+        severityIfFails: 'major',
+      }],
+      bugs: [],
+      stats: {
+        flowsTotal: 1, flowsPassed: 0, flowsFailed: 1, flowsBlocked: 0,
+        stepsTotal: 2, stepsPassed: 0, stepsFailed: 1,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    const triaged = triage(run);
+    expect(triaged.bugs).toEqual([]);
+    expect(triaged.flows[0].status).toBe('inconclusive');
+  });
+
+  it('describes an invalid-email contact submit as malformed email, not an empty form', () => {
+    expect(contactMissingValidationObservation('Invalid email on /help Fill the "Email" field not-an-email')).toBe(INVALID_EMAIL_CONTACT_VALIDATION);
+    expect(INVALID_EMAIL_CONTACT_VALIDATION).toMatch(/malformed email|not-an-email/i);
+    expect(INVALID_EMAIL_CONTACT_VALIDATION).not.toMatch(/empty contact form/i);
+    expect(contactMissingValidationObservation('Empty submit on /help')).toBe(EMPTY_CONTACT_VALIDATION);
+    expect(isGuardBlockPageText('Blocked by fp-gate-v1 read-only guard (mutating-method)')).toBe(true);
   });
 });
 

@@ -291,6 +291,13 @@ export function contactBlockObservation(detail: string): string {
 export const EMPTY_CONTACT_VALIDATION =
   'Empty contact form was submitted with no client-side validation (request blocked by monkeytester; nothing sent).';
 
+export const INVALID_EMAIL_CONTACT_VALIDATION =
+  'Contact form was submitted with a malformed email (not-an-email) and showed no client-side validation (request blocked by monkeytester; nothing sent).';
+
+export function isGuardBlockPageText(text: string): boolean {
+  return /blocked by .{0,120}read-only guard|read-only guard \(mutating-method\)|mutating-method/i.test(text || '');
+}
+
 /** The flow or step is checking that an empty submit shows a validation message. */
 export function expectsValidationMessage(text: string | undefined): boolean {
   const value = text || '';
@@ -319,7 +326,7 @@ export function contactAbortOutcome(page: Page, prior?: string): ContactAbortOut
     if (expectsValidationMessage(intents.get(page))) {
       return {
         status: 'failed',
-        observation: EMPTY_CONTACT_VALIDATION,
+        observation: contactValidationObservation(page),
         error: 'missing-validation',
       };
     }
@@ -337,6 +344,15 @@ export function contactAbortOutcome(page: Page, prior?: string): ContactAbortOut
     };
   }
   return undefined;
+}
+
+export function contactMissingValidationObservation(intent: string): string {
+  if (/not-an-email|invalid[- ]email|malformed email/i.test(intent || '')) return INVALID_EMAIL_CONTACT_VALIDATION;
+  return EMPTY_CONTACT_VALIDATION;
+}
+
+function contactValidationObservation(page: Page): string {
+  return contactMissingValidationObservation(intents.get(page) || '');
 }
 
 /** A step the runner skipped because a contact message would have been sent. */
