@@ -229,6 +229,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     const pageUrl = input.after.url || input.before.url;
     if (url && isThirdPartyClientNoise(url, pageUrl, status)) return false;
     if (url && (status === 401 || status === 403) && isBackgroundPrefetchOrTelemetry(url, pageUrl)) return false;
+    if (status === 403 && /read-only guard|mutating-method|request_blocked/i.test(`${item}\n${afterText}`)) return false;
     return /\b(5\d\d|403)\b/.test(item);
   });
   if (http && /\b(click|submit|fill|happy)\b/.test(actions) && !VALIDATION.test(afterText)) {
@@ -270,6 +271,9 @@ export function filterJudgeFindings(
     if (searchRelevanceFromTitleOnly(finding, input)) return false;
     if (blamesSkippedStep(finding, input)) return false;
     if (clickLandedOnActualTarget(finding, input)) return false;
+    if (navigationClaimContradictedByUrl(finding, input)) return false;
+    if (informationalDemoDisclaimer(finding, input)) return false;
+    if (uiErrorFromReadOnlyGuard(finding, input)) return false;
     return true;
   }), input.deterministicErrors);
 }
@@ -287,6 +291,9 @@ Never report speculative missing features.
 Never guess exact item counts unless they contradict observed math or state.
 Never claim chat, cart, or form persistence disappeared unless the last action was a reload or Back and that feature was actually present before it.
 Never report irrelevant search results just because a card title lacks the query substring. Check visible category, tags, description, and metadata, or open a result. Stylized product names whose category or description matches the query are not bugs. Flag search relevance only when results clearly contradict the query (wrong category, error, or garbage).
+Never file informational footer copy or explicit demo/sandbox mode disclaimers (for example "Demo shop", "Bug mode", environment notices) as a bug when there is no crash, broken UI, or functional failure.
+Trust the recorded after URL. If the URL changed and matches the clicked link href, do not claim the page stayed put or failed to navigate.
+If a UI error followed a read-only guard 403 on a mutating request, that outcome is inconclusive, not a site bug.
 If nothing is clearly broken, return {"bugs":[]}.${input.context?.trim() ? `\n${applicationContextBlock(input.context)}\nA charter-stated business invariant may explain why an observed DOM, network, or UI state is a defect. Never report a bug from the charter alone.` : ''}`,
       prompt: `Actions:\n${input.actions.join('\n') || '(none)'}
 
@@ -636,13 +643,65 @@ function blamesSkippedStep(finding: StateJudgeFinding, input: StateJudgeInput): 
 
 function clickLandedOnActualTarget(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
   const blob = `${finding.title}\n${finding.observed}\n${finding.expected}`;
-  if (!/did not open|didn't open|stayed on|wrong (?:card|page|article)|does not match/i.test(blob)) return false;
-  const href = input.actions.join('\n').match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1];
+  if (!/did not open|didn't open|stayed on|wrong (?:card|page|article)|does not match|did not navigate|still on/i.test(blob)) return false;
+  const href = clickedHref(input);
   if (!href) return false;
-  try {
-    const path = href.startsWith('http') ? new URL(href).pathname.replace(/\/$/, '') : href.replace(/\/$/, '');
-    return Boolean(path && path !== '/' && input.after.url.includes(path));
-  } catch {
+  return destinationMatches(input.after.url, href);
+}
+
+function navigationClaimContradictedByUrl(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  if (!/stayed on|did not navigate|didn't navigate|still on|did not leave|url (?:did not|didn't) change|navigation fail|failed to navigate/i.test(blob)) {
     return false;
+  }
+  if (sameRecordedUrl(input.before.url, input.after.url)) return false;
+  const href = clickedHref(input);
+  if (href && destinationMatches(input.after.url, href)) return true;
+  return Boolean(input.after.url && input.before.url && input.after.url !== input.before.url);
+}
+
+function informationalDemoDisclaimer(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  const page = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
+  const disclaimer = /demo shop|bug mode|sandbox mode|demo (?:site|environment|notice)|trying a website/i;
+  if (!disclaimer.test(blob) && !disclaimer.test(page)) return false;
+  if (/\b(crash|pageerror|uncaught|NaN|Infinity|5\d\d|broken link|did not navigate|stayed on)\b/i.test(blob)) return false;
+  return /debug|disclaimer|leaked|footer|demo shop|bug mode|sandbox|informational|environment/i.test(blob);
+}
+
+function uiErrorFromReadOnlyGuard(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}\n${(input.deterministicErrors || []).join('\n')}\n${(input.after.networkErrors || []).join('\n')}\n${input.after.visibleText}`;
+  if (!/read-only guard|mutating-method|request_blocked/i.test(blob)) return false;
+  return /\b(403|refresh failed|failed before a response|ui error|error message)\b/i.test(blob);
+}
+
+function clickedHref(input: StateJudgeInput): string {
+  const blob = input.actions.join('\n');
+  return blob.match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || blob.match(/Actual: "[^"]+" \((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || '';
+}
+
+function destinationMatches(url: string, href: string): boolean {
+  try {
+    const landed = new URL(url);
+    const target = href.startsWith('http') ? new URL(href) : new URL(href, url);
+    const landedPath = landed.pathname.replace(/\/$/, '') || '/';
+    const targetPath = target.pathname.replace(/\/$/, '') || '/';
+    return landed.origin === target.origin && landedPath === targetPath;
+  } catch {
+    return url.includes(href);
+  }
+}
+
+function sameRecordedUrl(a: string, b: string): boolean {
+  try {
+    const left = new URL(a);
+    const right = new URL(b);
+    return left.origin === right.origin
+      && (left.pathname.replace(/\/$/, '') || '/') === (right.pathname.replace(/\/$/, '') || '/')
+      && left.search === right.search;
+  } catch {
+    return a === b;
   }
 }

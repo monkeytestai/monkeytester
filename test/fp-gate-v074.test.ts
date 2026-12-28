@@ -16,7 +16,9 @@ import {
   resolveRunBudgetMs,
 } from '../src/budget.js';
 import { filterThirdPartyAxeViolations, runAxe } from '../src/checks/axe.js';
-import { isReportableRequest } from '../src/checks/http.js';
+import { executePageChecks } from '../src/checks/execute.js';
+import { isBrokenStatus, isReportableRequest } from '../src/checks/http.js';
+import { buildPageCheckFlows } from '../src/checks/plan.js';
 import { isBackgroundPrefetchOrTelemetry, isCrossOriginFrameSrc, isThirdPartyClientNoise } from '../src/checks/party.js';
 import { enqueueLinks, isTemplatedListingPath, routeTemplateKey } from '../src/explorer/queue.js';
 import { evaluateOutcomeCheck, groundOutcomeCheck, snapPage } from '../src/outcome/check.js';
@@ -1191,4 +1193,202 @@ describe('round 4. remaining engine false positives', () => {
     expect(triaged.bugs).toHaveLength(2);
   });
 });
+
+describe('round 5. remaining engine guardrails', () => {
+  it('suppresses a stayed-on navigation claim when the recorded URL matches the clicked href', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'All (21) did not navigate',
+      observed: 'After clicking All (21), the URL stayed on the AI Testing Tools category.',
+      expected: 'All (21) opens https://monkeytest.ai/blog/.',
+      severity: 'major',
+      evidence: 'https://monkeytest.ai/blog/category/ai-testing-tools/',
+      category: 'navigation',
+    }], {
+      before: state({
+        url: 'https://monkeytest.ai/blog/category/ai-testing-tools/',
+        visibleText: 'AI Testing Tools',
+      }),
+      after: state({
+        url: 'https://monkeytest.ai/blog/',
+        visibleText: 'Blog All (21)',
+      }),
+      actions: [
+        'Click "All (21)" passed',
+        'Clicked text:All (21). Actual: "All (21)" (https://monkeytest.ai/blog/).',
+      ],
+    });
+    expect(filtered).toEqual([]);
+  });
+
+  it('still keeps a navigation bug when the click stayed on the same URL', () => {
+    const kept = filterJudgeFindings([{
+      title: 'All (21) did not navigate',
+      observed: 'After clicking All (21), the URL stayed on the AI Testing Tools category.',
+      expected: 'All (21) opens the blog index.',
+      severity: 'major',
+      evidence: 'https://monkeytest.ai/blog/category/ai-testing-tools/',
+      category: 'navigation',
+    }], {
+      before: state({
+        url: 'https://monkeytest.ai/blog/category/ai-testing-tools/',
+        visibleText: 'AI Testing Tools',
+      }),
+      after: state({
+        url: 'https://monkeytest.ai/blog/category/ai-testing-tools/',
+        visibleText: 'AI Testing Tools',
+      }),
+      actions: ['Click "All (21)" passed'],
+    });
+    expect(kept).toHaveLength(1);
+  });
+
+  it('retries a status-less link probe and does not file working 200 links as broken', async () => {
+    expect(isBrokenStatus(undefined)).toBe(false);
+    expect(isBrokenStatus(200)).toBe(false);
+    expect(isBrokenStatus(404)).toBe(true);
+
+    let flakyHits = 0;
+    const site = await listen((req, res) => {
+      const url = req.url || '/';
+      if (url.startsWith('/flaky')) {
+        flakyHits += 1;
+        if (flakyHits === 1) {
+          req.socket.destroy();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<main><h1>Flaky recovered</h1></main>');
+        return;
+      }
+      if (url.startsWith('/dead')) {
+        req.socket.destroy();
+        return;
+      }
+      if (url.startsWith('/missing')) {
+        res.writeHead(404, { 'content-type': 'text/html' });
+        res.end('<main><h1>Missing</h1></main>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<main><h1>Home</h1><a href="/flaky">Flaky</a><a href="/dead">Dead</a><a href="/ok">OK</a></main>');
+    });
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const flows = buildPageCheckFlows(siteFor(`${site.origin}/`), 4).flows.filter(flow => flow.id === 'check-http');
+      const results = await executePageChecks(browser, flows, {
+        screenshotsDir: '/tmp/fp-gate-r5-http',
+        headless: true,
+        stepTimeoutMs: 8_000,
+      });
+      const step = results[0]?.steps[0];
+      expect(step?.status).toBe('passed');
+      expect(step?.observation || '').not.toMatch(/request failed|failed\./i);
+      expect(flakyHits).toBeGreaterThanOrEqual(2);
+    } finally {
+      await browser.close();
+      await site.close();
+    }
+  });
+
+  it('still files a broken-link bug when the probe returns HTTP 404', async () => {
+    const site = await listen((req, res) => {
+      const url = req.url || '/';
+      if (url.startsWith('/missing')) {
+        res.writeHead(404, { 'content-type': 'text/html' });
+        res.end('<main><h1>Missing</h1></main>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<main><h1>Home</h1><a href="/missing">Missing</a></main>');
+    });
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const flows = buildPageCheckFlows(siteFor(`${site.origin}/`), 4).flows.filter(flow => flow.id === 'check-http');
+      const results = await executePageChecks(browser, flows, {
+        screenshotsDir: '/tmp/fp-gate-r5-http-404',
+        headless: true,
+        stepTimeoutMs: 8_000,
+      });
+      const step = results[0]?.steps[0];
+      expect(step?.status).toBe('failed');
+      expect(step?.error).toMatch(/http-404/);
+    } finally {
+      await browser.close();
+      await site.close();
+    }
+  });
+
+  it('does not file a footer demo or Bug mode disclaimer as leaked debug text', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'Leaked debug label in the footer',
+      observed: 'The footer showed "Demo shop for trying a website... Bug mode: buggy."',
+      expected: 'Production pages do not leak debug labels.',
+      severity: 'minor',
+      evidence: 'Bug mode: buggy',
+      category: 'ui',
+    }], {
+      before: state({ url: 'https://www.bananabeings.com/help', visibleText: 'Help' }),
+      after: state({
+        url: 'https://www.bananabeings.com/help',
+        visibleText: 'Help. Demo shop for trying a website. Bug mode: buggy.',
+      }),
+      actions: ['Go back passed'],
+    });
+    expect(filtered).toEqual([]);
+  });
+
+  it('still keeps a real functional failure even when a demo disclaimer is on the page', () => {
+    const kept = filterJudgeFindings([{
+      title: 'Checkout crashed after Place order',
+      observed: 'Place order raised an uncaught page error and the cart total became NaN.',
+      expected: 'Checkout completes or shows a clear validation error.',
+      severity: 'critical',
+      evidence: 'NaN',
+      category: 'numeric-corruption',
+    }], {
+      before: state({ visibleText: 'Cart Demo shop for trying a website. Bug mode: buggy.' }),
+      after: state({ visibleText: 'Cart total NaN. Demo shop for trying a website. Bug mode: buggy.' }),
+      actions: ['Click "Place order" passed'],
+    });
+    expect(kept).toHaveLength(1);
+  });
+
+  it('drops a UI error that followed a read-only proxy 403', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'Refresh failed on the Nessus tool page',
+      observed: 'The page showed "Refresh failed before a response came back" after POST /api/tools/nessus/refresh returned 403.',
+      expected: 'Refresh succeeds or shows a real API error.',
+      severity: 'major',
+      evidence: 'POST /api/tools/nessus/refresh 403',
+      category: 'http',
+    }], {
+      before: state({ url: 'https://checkops.example/tools/nessus', visibleText: 'Nessus' }),
+      after: state({
+        url: 'https://checkops.example/tools/nessus',
+        visibleText: 'Refresh failed before a response came back. Blocked by fp-gate-v1 read-only guard (mutating-method).',
+        networkErrors: ['POST https://checkops.example/api/tools/nessus/refresh 403 read-only guard'],
+      }),
+      actions: ['Click "Refresh" passed'],
+      deterministicErrors: ['POST https://checkops.example/api/tools/nessus/refresh 403 read-only guard'],
+    });
+    expect(filtered).toEqual([]);
+  });
+
+  it('still keeps a real non-guard 500 API error', () => {
+    const findings = deterministicStateFindings({
+      before: state({ url: 'https://checkops.example/tools/nessus', visibleText: 'Nessus' }),
+      after: state({
+        url: 'https://checkops.example/tools/nessus',
+        visibleText: 'Nessus',
+        networkErrors: ['POST https://checkops.example/api/tools/nessus/refresh 500'],
+      }),
+      actions: ['Click "Refresh"'],
+    });
+    expect(findings.some(item => item.category === 'http')).toBe(true);
+  });
+});
+
+function siteFor(url: string): SiteMap {
+  return site([page({ url, title: 'Home' })]);
+}
 

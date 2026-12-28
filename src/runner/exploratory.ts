@@ -19,7 +19,7 @@ import { isUnsafeSignedInAction, isUnsafeSignedInControl, isUnsafeSignedInPath }
 import { captureLocator, executeAction, isBrowserBackShortcut, settleSPA, stepAsksForBrowserBack, type ResolvedAction } from './actions.js';
 import { locateActionTarget } from './locate.js';
 import { inspectUiDefects, snapshotFeedback, snapshotLoading } from './uiDefects.js';
-import { blockSensitiveClick, sensitiveKindFromText } from './sensitive.js';
+import { blockSensitiveClick, isGuardBlockPageText, sensitiveKindFromText } from './sensitive.js';
 import { judgeStateDelta, type StateJudgeFinding } from '../outcome/stateJudge.js';
 import { isThirdPartyClientNoise } from '../checks/party.js';
 import { openFencedContext } from '../auth/browser.js';
@@ -257,14 +257,29 @@ async function explorePage(
   installDialogPolicy(page);
   const consoleErrors: string[] = [];
   const networkErrors: string[] = [];
+  const guardBlocks: string[] = [];
+  const pendingBodies: Promise<void>[] = [];
   page.on('pageerror', err => { consoleErrors.push(err.message); });
   page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
   page.on('response', response => {
     const status = response.status();
-    if (status >= 400) {
-      const line = `${response.request().method()} ${response.url()} ${status}`;
-      networkErrors.push(line);
+    if (status < 400) return;
+    const method = response.request().method();
+    const line = `${method} ${response.url()} ${status}`;
+    if (status === 403) {
+      pendingBodies.push(response.text().then(body => {
+        const headerBlob = Object.values(response.headers()).join(' ');
+        if (isGuardBlockPageText(body) || isGuardBlockPageText(headerBlob) || isGuardBlockPageText(line)) {
+          guardBlocks.push(`${line} read-only guard`);
+          return;
+        }
+        networkErrors.push(line);
+      }).catch(() => {
+        networkErrors.push(line);
+      }));
+      return;
     }
+    networkErrors.push(line);
   });
 
   const steps: StepResult[] = [];
@@ -300,15 +315,20 @@ async function explorePage(
       const feedback = await snapshotFeedback(page);
       const secretFill = await fillTargetsSecret(page, action, before);
       const locator = await locatorForExploratoryAction(page, action);
+      const guardBefore = guardBlocks.length;
       const outcome = await executeExploratoryAction(page, action, opts.stepTimeoutMs ?? 15_000);
       await settleSPA(page);
+      await Promise.all(pendingBodies.splice(0)).catch(() => {});
       const pageUrl = (() => { try { return page.url(); } catch { return pageInfo.url; } })();
+      const stepGuards = guardBlocks.slice(guardBefore);
       const relevantNetwork = networkErrors.filter(line => {
         const url = line.match(/https?:\/\/\S+/)?.[0] || '';
         const status = Number((line.match(/\b(\d{3})\b/) || [])[1] || 0);
+        if (status === 403 && stepGuards.length > 0) return false;
         return !url || !isThirdPartyClientNoise(url, pageUrl, status);
       });
       const after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
+      const guardCaused = stepGuards.length > 0 || isGuardBlockPageText(after.visibleText);
       const defect = await inspectUiDefects(page, {
         pageUrl: after.url,
         before: loading,
@@ -320,24 +340,36 @@ async function explorePage(
         ? await judgeStateDelta(opts.llm, {
           before,
           after,
-          actions: [...history.filter(line => !/\bskipped\b/i.test(line)), `${describeAction(action)} ${outcome.status}`],
+          actions: [
+            ...history.filter(line => !/\bskipped\b/i.test(line)),
+            `${describeAction(action)} ${outcome.status}`,
+            outcome.observation,
+          ],
           deterministicErrors: [
             ...(defect ? [defect.error, defect.observation] : []),
             ...consoleErrors,
-            ...networkErrors,
+            ...relevantNetwork,
+            ...stepGuards,
           ],
           context: opts.context,
         })
         : [];
-      const observation = [
-        outcome.observation,
-        defect?.observation,
-        findings[0] ? `${findings[0].title}: ${findings[0].observed}` : '',
-      ].filter(Boolean).join(' ');
-      const guarded = outcome.status === 'skipped' && /contact_submit_blocked|request_blocked|inconclusive|deny-list|does not match the intended/i.test(outcome.observation);
+      const realServerError = relevantNetwork.some(line => /\b5\d\d\b/.test(line));
+      const uiFromGuard = guardCaused && !realServerError && (
+        findings.length > 0
+        || /refresh failed|failed before a response|read-only guard|mutating-method/i.test(`${after.visibleText}\n${outcome.observation}`)
+      );
+      const guarded = (outcome.status === 'skipped' && /contact_submit_blocked|request_blocked|inconclusive|deny-list|does not match the intended/i.test(outcome.observation))
+        || uiFromGuard;
       const status = outcome.status === 'skipped' || guarded
         ? 'skipped' as const
         : outcome.status === 'failed' || defect || findings.length > 0 ? 'failed' as const : outcome.status;
+      const observation = [
+        outcome.observation,
+        defect?.observation,
+        findings[0] && !guarded ? `${findings[0].title}: ${findings[0].observed}` : '',
+        guarded && guardCaused ? 'A mutating request was blocked by the read-only guard. The outcome is inconclusive (request_blocked).' : '',
+      ].filter(Boolean).join(' ');
       const screenshotPath = await saveExploratoryShot(page, opts.screenshotsDir, flow.id, turn, status);
       const recordedAction = describeAction(action, secretFill);
       const storedValue = storedExploratoryValue(action, secretFill);

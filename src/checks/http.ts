@@ -151,7 +151,7 @@ export function linkEvidence(links: BrokenLink[]): NetworkFailureEvidence[] {
 }
 
 export function isBrokenStatus(status: number | undefined): boolean {
-  if (status === undefined) return true;
+  if (status === undefined) return false;
   if (status < 400) return false;
   return !SKIP_STATUS.has(status);
 }
