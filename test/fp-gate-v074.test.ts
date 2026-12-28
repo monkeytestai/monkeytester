@@ -28,6 +28,12 @@ import {
 } from '../src/outcome/stateJudge.js';
 import { buildPlaybookFlows } from '../src/planner/playbooks.js';
 import { inspectUiDefects, isUnhandledActionClientError } from '../src/runner/uiDefects.js';
+import {
+  clickTargetMatchesIntent,
+  executeAction,
+  isBrowserBackShortcut,
+  stepAsksForBrowserBack,
+} from '../src/runner/actions.js';
 import { triage } from '../src/triager/index.js';
 import {
   contactMissingValidationObservation,
@@ -908,6 +914,281 @@ describe('round 3. background 403s, guard reloads, and invalid-email copy', () =
     expect(INVALID_EMAIL_CONTACT_VALIDATION).not.toMatch(/empty contact form/i);
     expect(contactMissingValidationObservation('Empty submit on /help')).toBe(EMPTY_CONTACT_VALIDATION);
     expect(isGuardBlockPageText('Blocked by fp-gate-v1 read-only guard (mutating-method)')).toBe(true);
+  });
+});
+
+describe('round 4. remaining engine false positives', () => {
+  it('treats Alt/Meta+ArrowLeft as browser Back and restores the previous URL', async () => {
+    expect(isBrowserBackShortcut('Alt+ArrowLeft')).toBe(true);
+    expect(isBrowserBackShortcut('Meta+ArrowLeft')).toBe(true);
+    expect(isBrowserBackShortcut('Alt+Left')).toBe(true);
+    expect(stepAsksForBrowserBack('Press Alt+ArrowLeft to go back')).toBe(true);
+
+    const site = await listen((req, res) => {
+      const url = req.url || '/';
+      res.setHeader('content-type', 'text/html');
+      if (url.startsWith('/shop?o=casual')) {
+        res.end('<main><h1>Casual</h1><a href="/shop?g=men&c=vest">Men Vest</a></main>');
+        return;
+      }
+      res.end('<main><h1>Men · Vest</h1><a href="/shop?o=casual">Casual</a></main>');
+    });
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.goto(`${site.origin}/shop?g=men&c=vest`);
+      await tab.goto(`${site.origin}/shop?o=casual`);
+      const outcome = await executeAction(tab, { tool: 'press', value: 'Alt+ArrowLeft' }, 5_000, {
+        intent: 'Press Alt+ArrowLeft',
+      });
+      expect(outcome.status).toBe('passed');
+      expect(tab.url()).toContain('/shop?g=men&c=vest');
+    } finally {
+      await browser.close();
+      await site.close();
+    }
+  });
+
+  it('still reports Back when history navigation lands on a broken page', async () => {
+    const site = await listen((req, res) => {
+      const url = req.url || '/';
+      res.setHeader('content-type', 'text/html');
+      if (url.startsWith('/broken')) {
+        res.end('<main><h1>Application error</h1><p>Something went wrong</p></main>');
+        return;
+      }
+      res.end('<main><h1>Shop</h1><a href="/broken">Broken</a></main>');
+    });
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.goto(`${site.origin}/broken`);
+      await tab.goto(`${site.origin}/shop`);
+      const outcome = await executeAction(tab, { tool: 'press', value: 'Alt+ArrowLeft' }, 5_000, {
+        intent: 'Press Alt+ArrowLeft',
+      });
+      expect(outcome.status).toBe('failed');
+      expect(outcome.observation).toMatch(/broken page|Application error|Something went wrong/i);
+    } finally {
+      await browser.close();
+      await site.close();
+    }
+  });
+
+  it('ignores merge-tag examples in backticks and checklist prose', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent(`<main><article><h1>Newsletter checklist</h1><p>Set safe default fallbacks for every personalization merge tag (e.g., \`Hi {{ first_name | default: 'there' }}\`)</p></article></main>`);
+      expect(await inspectUiDefects(tab, {
+        pageUrl: 'https://checkops.example/tech/newsletter-email-campaign-launch-checklist',
+        happyPath: true,
+      })).toBeUndefined();
+
+      await tab.setContent('<main><p>Example merge tag: Hi {{ first_name | default: \'there\' }}</p></main>');
+      expect(await inspectUiDefects(tab, { pageUrl: 'https://checkops.example/docs', happyPath: true })).toBeUndefined();
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('still flags unrendered merge tags in headings and buttons', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent('<main><h1>Hello {{ first_name }}</h1><button>Save ${amount}</button></main>');
+      expect((await inspectUiDefects(tab, { pageUrl: 'https://shop.example/account', happyPath: true }))?.error).toBe('raw-markup');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('does not blame a skipped step after a later click navigated successfully', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'Gorilla Testing card did not open',
+      observed: 'Step 3 was skipped and the page stayed on /blog/.',
+      expected: 'The Gorilla Testing card opens its article.',
+      severity: 'major',
+      evidence: '/blog/',
+      category: 'navigation',
+    }], {
+      before: state({ url: 'https://monkeytest.ai/blog/', visibleText: 'Blog' }),
+      after: state({ url: 'https://monkeytest.ai/blog/category/testing-guides/', visibleText: 'Testing Guides' }),
+      actions: [
+        'Click the Gorilla Testing card skipped',
+        'Click "Testing Guides" passed',
+      ],
+    });
+    expect(filtered).toEqual([]);
+  });
+
+  it('still keeps a navigation bug when the executed click stayed put', () => {
+    const kept = filterJudgeFindings([{
+      title: 'Testing Guides did not open',
+      observed: 'The page stayed on /blog/ after clicking Testing Guides.',
+      expected: 'Testing Guides opens the category page.',
+      severity: 'major',
+      evidence: '/blog/',
+      category: 'navigation',
+    }], {
+      before: state({ url: 'https://monkeytest.ai/blog/', visibleText: 'Blog' }),
+      after: state({ url: 'https://monkeytest.ai/blog/', visibleText: 'Blog' }),
+      actions: ['Click "Testing Guides" passed'],
+    });
+    expect(kept).toHaveLength(1);
+  });
+
+  it('marks a CSS click inconclusive when the resolved card does not match the planned label', async () => {
+    expect(clickTargetMatchesIntent(
+      { text: 'MonkeyTest vs. Handwritten Playwright Scripts', href: '/blog/monkeytest-vs-playwright-scripts/' },
+      'Gorilla Testing',
+    )).toBe(false);
+    expect(clickTargetMatchesIntent(
+      { text: 'Testing Guides', href: '/blog/category/testing-guides/' },
+      'Testing Guides',
+    )).toBe(true);
+
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent(`
+        <main>
+          <article><a href="/blog/gorilla-testing/">Gorilla Testing</a></article>
+          <article><a href="/blog/monkeytest-vs-playwright-scripts/">MonkeyTest vs. Handwritten Playwright Scripts</a></article>
+        </main>
+      `);
+      const outcome = await executeAction(tab, {
+        tool: 'click',
+        locator: 'css',
+        target: 'article:nth-of-type(2) > a',
+      }, 5_000, { intent: 'Click the "Gorilla Testing" card' });
+      expect(outcome.status).toBe('skipped');
+      expect(outcome.observation).toMatch(/does not match the intended "Gorilla Testing"/i);
+      expect(outcome.observation).toMatch(/MonkeyTest vs\. Handwritten Playwright Scripts/);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('treats a successful click as matching the actually opened href, not a stale planned label', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.goto('data:text/html,<main><h1>MonkeyTest vs. Handwritten Playwright Scripts</h1></main>');
+      const landed = tab.url();
+      const verdict = await evaluateOutcomeCheck(tab, { kind: 'text_visible', value: 'Gorilla Testing' }, {
+        startUrl: 'https://monkeytest.ai/blog/',
+        before: { url: 'https://monkeytest.ai/blog/', signal: 'Blog' },
+        lastAction: `Click the "Gorilla Testing" card Clicked css:article:nth-of-type(2) > a. Actual: "MonkeyTest vs. Handwritten Playwright Scripts" (${landed}).`,
+      });
+      expect(verdict.state).not.toBe('failed');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('deduplicates the same empty-submit defect across a planned flow and a playbook', () => {
+    const run: RunResult = {
+      startUrl: 'https://www.bananabeings.com/help',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [
+        {
+          flowId: 'help-contact-empty-submit',
+          name: 'Empty submit on /help',
+          description: 'Submit the help form empty',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 2,
+            action: 'Click "Send message"',
+            status: 'failed',
+            observation: EMPTY_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+        {
+          flowId: 'playbook-empty-submit-help',
+          name: 'Empty submit on /help',
+          description: 'Playbook empty submit',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 1,
+            action: 'Leave the form fields empty',
+            status: 'failed',
+            observation: 'No validation message was shown.',
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+      ],
+      bugs: [],
+      stats: {
+        flowsTotal: 2, flowsPassed: 0, flowsFailed: 2, flowsBlocked: 0,
+        stepsTotal: 2, stepsPassed: 0, stepsFailed: 2,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    const triaged = triage(run);
+    expect(triaged.bugs).toHaveLength(1);
+  });
+
+  it('keeps invalid-email and empty-submit as distinct defects on the same form', () => {
+    const run: RunResult = {
+      startUrl: 'https://www.bananabeings.com/help',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [
+        {
+          flowId: 'help-contact-empty-submit',
+          name: 'Empty submit on /help',
+          description: 'Submit the help form empty',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 2,
+            action: 'Click "Send message"',
+            status: 'failed',
+            observation: EMPTY_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+        {
+          flowId: 'playbook-invalid-email-help',
+          name: 'Invalid email on /help',
+          description: 'Malformed email',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 1,
+            action: 'Fill the "Email" field not-an-email',
+            status: 'failed',
+            observation: INVALID_EMAIL_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+      ],
+      bugs: [],
+      stats: {
+        flowsTotal: 2, flowsPassed: 0, flowsFailed: 2, flowsBlocked: 0,
+        stepsTotal: 2, stepsPassed: 0, stepsFailed: 2,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    const triaged = triage(run);
+    expect(triaged.bugs).toHaveLength(2);
   });
 });
 

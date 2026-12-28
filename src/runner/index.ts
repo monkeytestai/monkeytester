@@ -54,6 +54,7 @@ import {
   resolveAction,
   settleSPA,
   skeletonForLLM,
+  stepAsksForBrowserBack,
   type ResolvedAction,
 } from './actions.js';
 import { captureElementRing, installPageNameHelper, locateActionTarget } from './locate.js';
@@ -1047,7 +1048,7 @@ async function runFlow(
       continue;
     }
 
-    if (/^go back to the previous page$/i.test(step.action.trim()) || /^reload the page$/i.test(step.action.trim())) {
+    if (/^go back to the previous page$/i.test(step.action.trim()) || /^reload the page$/i.test(step.action.trim()) || stepAsksForBrowserBack(step.action)) {
       const reload = /^reload/i.test(step.action.trim());
       try {
         if (reload) {
@@ -1059,6 +1060,8 @@ async function runFlow(
           }, undefined, { timeout: 1_500 }).catch(() => {});
         }
         else {
+          const beforeBack = safePageUrl(page) || '';
+          const beforeText = await page.locator('body').innerText().catch(() => '');
           const history = await page.evaluate(() => window.history.length).catch(() => 1);
           if (history <= 1) {
             const back = page.getByRole('button', { name: /^(back|previous|prev)$/i }).first();
@@ -1066,11 +1069,21 @@ async function runFlow(
           } else {
             await page.goBack({ timeout: opts.stepTimeoutMs });
           }
+          await settleSPA(page);
+          const afterBack = safePageUrl(page) || '';
+          const afterText = await page.locator('body').innerText().catch(() => '');
+          if (history > 1 && afterBack && beforeBack && afterBack === beforeBack
+            && afterText.replace(/\s+/g, ' ').trim() === beforeText.replace(/\s+/g, ' ').trim()) {
+            throw new Error(`Browser Back stayed on ${afterBack}.`);
+          }
         }
         await settleSPA(page);
         const bodyText = await page.locator('body').innerText().catch(() => '');
         const priorBlocked = steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step));
         const landed = safePageUrl(page) || '';
+        if (!reload && (/chrome-error/i.test(landed) || /\b(something went wrong|application error|uncaught)\b/i.test(bodyText))) {
+          throw new Error(`Browser Back landed on a broken page: ${landed}`);
+        }
         const guardPage = isGuardBlockPageText(bodyText) || isGuardBlockPageText(landed);
         if (guardPage || (priorBlocked && /\/api\/contact\b/i.test(landed))) {
           const blockedObs = 'Reload landed on a read-only guard block page after a blocked submit. The outcome is inconclusive (request_blocked).';
@@ -1485,8 +1498,9 @@ async function runFlow(
         }).filter(item => item.category === 'dead-control'));
       }
       if (findings[0]) {
-        const last = [...steps].reverse().find(step => step.index > 0) || steps[steps.length - 1];
-        if (last && last.status !== 'failed') {
+        const last = [...steps].reverse().find(step => step.index > 0 && step.status === 'passed')
+          || [...steps].reverse().find(step => step.index > 0);
+        if (last && last.status === 'passed') {
           last.status = 'failed';
           last.observation = `${last.observation} ${findings[0].title}: ${findings[0].observed}`.trim();
           last.error = findings[0].category;
@@ -1498,7 +1512,8 @@ async function runFlow(
   }
 
   if (opts.strictOracles && !flowFailed && !halted) {
-    const last = [...steps].reverse().find(step => step.index > 0 && (step.status === 'passed' || step.status === 'skipped'));
+    const last = [...steps].reverse().find(step => step.index > 0 && step.status === 'passed')
+      || [...steps].reverse().find(step => step.index > 0 && step.status === 'skipped');
     if (last) {
       const found = await inspectUiDefects(page, {
         pageUrl: safePageUrl(page) || flow.startUrl,
@@ -1536,8 +1551,8 @@ async function runFlow(
       consoleErrors: steps.flatMap(step => step.consoleErrors ?? []),
       networkFailures,
       guardCaused: Boolean(guardedReason) || steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step)),
-      navigationError: [...steps].reverse().find(step => step.error)?.error,
-      lastAction: [...flow.steps].reverse().find(step => step.action)?.action,
+      navigationError: [...steps].reverse().find(step => step.status === 'failed' && step.error)?.error,
+      lastAction: lastExecutedAction(steps, flow.steps),
     });
     verdict = passSignedOutVisit(verdict, flow, landedNow, navStatus, flowSuggestions);
     const unfinished = steps.some(step => step.index > 0 && (step.status === 'skipped' || step.status === 'blocked'));
@@ -1937,6 +1952,12 @@ async function wizardTargetVisible(page: Page, target: 'email' | 'dates' | 'back
     if (want === 'end') return !Array.from(document.querySelectorAll('button, [role="button"]')).some(el => shown(el) && /^(continue|next)$/i.test((el.textContent || '').trim()));
     return dates.length >= 2 || email || back;
   }, target).catch(() => false);
+}
+
+function lastExecutedAction(steps: StepResult[], planned: TestStep[]): string | undefined {
+  const passed = [...steps].reverse().find(step => step.index > 0 && step.status === 'passed');
+  if (passed) return `${passed.action} ${passed.observation || ''}`.trim();
+  return [...planned].reverse().find(step => step.action)?.action;
 }
 
 async function fillEmptyWizardFields(page: Page, opts: { skipEmail?: boolean; force?: boolean } = {}): Promise<void> {

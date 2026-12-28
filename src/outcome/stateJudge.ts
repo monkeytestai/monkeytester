@@ -268,6 +268,8 @@ export function filterJudgeFindings(
     }
     if (hallucinatedPersistenceClaim(finding, input)) return false;
     if (searchRelevanceFromTitleOnly(finding, input)) return false;
+    if (blamesSkippedStep(finding, input)) return false;
+    if (clickLandedOnActualTarget(finding, input)) return false;
     return true;
   }), input.deterministicErrors);
 }
@@ -620,4 +622,27 @@ function summarise(state: CompactPageState): Record<string, unknown> {
     consoleErrors: state.consoleErrors,
     networkErrors: state.networkErrors,
   };
+}
+
+function blamesSkippedStep(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const actions = input.actions.join('\n');
+  if (!/\bskipped\b/i.test(actions)) return false;
+  const last = lastActionLine(input.actions);
+  if (!/\bpassed\b/i.test(last)) return false;
+  if (input.after.url === input.before.url) return false;
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}`;
+  return /stayed on|did not (?:open|navigate|leave)|skipped step|page stayed/i.test(blob);
+}
+
+function clickLandedOnActualTarget(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}`;
+  if (!/did not open|didn't open|stayed on|wrong (?:card|page|article)|does not match/i.test(blob)) return false;
+  const href = input.actions.join('\n').match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1];
+  if (!href) return false;
+  try {
+    const path = href.startsWith('http') ? new URL(href).pathname.replace(/\/$/, '') : href.replace(/\/$/, '');
+    return Boolean(path && path !== '/' && input.after.url.includes(path));
+  } catch {
+    return false;
+  }
 }

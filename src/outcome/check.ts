@@ -525,7 +525,29 @@ export function softenOutcomeVerdict(
       observation: `${verdict.observation} The page changed after the action, so this text check is inconclusive rather than a confirmed bug.`,
     };
   }
+  const actualHref = actualClickedHref(ctx.lastAction);
+  if (navigated && actualHref && destinationMatchesHref(now.url, actualHref) && verdict.state === 'failed') {
+    return {
+      state: 'unverifiable',
+      observation: `The click opened ${now.url}, which matches the actually clicked control. A planned-label mismatch is inconclusive rather than a confirmed bug.`,
+    };
+  }
   return verdict;
+}
+
+function actualClickedHref(lastAction: string | undefined): string {
+  const match = (lastAction || '').match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/);
+  return match?.[1] || '';
+}
+
+function destinationMatchesHref(url: string, href: string): boolean {
+  try {
+    const landed = new URL(url);
+    const target = href.startsWith('http') ? new URL(href) : new URL(href, url);
+    return landed.pathname.replace(/\/$/, '') === target.pathname.replace(/\/$/, '');
+  } catch {
+    return url.includes(href);
+  }
 }
 
 function observable(before: PageSnap | undefined, now: PageSnap): CheckVerdict {

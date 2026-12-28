@@ -175,6 +175,7 @@ function collapseAndScore(run: RunResult): RunResult {
   const byFingerprint = new Map<string, BugReport>();
   const byHttp = new Map<string, BugReport>();
   const byAxe = new Map<string, BugReport>();
+  const byEmptySubmit = new Map<string, BugReport>();
 
   for (const flow of run.flows){
     flow.steps = flow.steps.map(step => ({
@@ -220,7 +221,10 @@ function collapseAndScore(run: RunResult): RunResult {
         step.networkFailures,
       );
       const httpKey = http ? httpFailureKey(http) : undefined;
-      const existing = (httpKey && byHttp.get(httpKey)) || byFingerprint.get(bug.fingerprint);
+      const emptyKey = emptySubmitIdentity(bug, flow, step);
+      const existing = (httpKey && byHttp.get(httpKey))
+        || byFingerprint.get(bug.fingerprint)
+        || (emptyKey && byEmptySubmit.get(emptyKey));
 
       if (existing){
         mergeEvidence(existing, step);
@@ -250,6 +254,7 @@ function collapseAndScore(run: RunResult): RunResult {
           byHttp.set(httpKey, bug);
         }
         byFingerprint.set(bug.fingerprint, bug);
+        if (emptyKey) byEmptySubmit.set(emptyKey, bug);
         bugs.push(bug);
         flow.bugIds.push(bug.id);
       }
@@ -456,6 +461,23 @@ function isHttpTarget(target: string | undefined): target is string {
  * also start with `Open <startUrl>`. The same open must not appear twice
  * in a row.
  */
+function emptySubmitIdentity(bug: BugReport, flow: FlowResult, step: StepResult): string | undefined {
+  const blob = `${flow.flowId} ${flow.name} ${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed} ${bug.title}`;
+  if (/invalid[- ]email|malformed email|not-an-email/i.test(blob)) return undefined;
+  if (!/empty[- ]submit|empty contact form|leave the form fields empty|no client-side validation|no validation message was shown/i.test(blob)) {
+    return undefined;
+  }
+  const raw = bug.page_url || flow.startUrl;
+  let route = raw;
+  try {
+    const url = new URL(raw);
+    route = `${url.origin}${url.pathname.replace(/\/$/, '') || '/'}`;
+  } catch {
+    route = raw.replace(/\?.*$/, '');
+  }
+  return `empty-submit|${route}`;
+}
+
 function dedupeConsecutiveOpens(steps: string[]): string[] {
   const out: string[] = [];
   for (const step of steps) {

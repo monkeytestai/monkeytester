@@ -327,6 +327,30 @@ function readRawMarkup(): string {
     return components.length >= 1 && /component|jsx|astro|react|vue|svelte/i.test(text);
   };
 
+  const tokenInsideBackticks = (text: string, token: string): boolean => {
+    const spans = text.match(/`[^`]+`/g) || [];
+    return spans.some(span => span.includes(token));
+  };
+
+  const documentedTemplateExample = (text: string, token: string): boolean => {
+    if (tokenInsideBackticks(text, token)) return true;
+    if (/\|?\s*default\s*:/i.test(token)) return true;
+    const at = text.indexOf(token);
+    const window = at >= 0 ? text.slice(Math.max(0, at - 80), at + token.length + 24) : text;
+    return /\b(?:e\.g\.|eg,|example|merge tags?|personalization|fallback)\b/i.test(window);
+  };
+
+  const firstUndocumentedTemplate = (text: string, pattern: RegExp): string => {
+    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+    const finder = new RegExp(pattern.source, flags);
+    let match = finder.exec(text);
+    while (match) {
+      if (!documentedTemplateExample(text, match[0])) return match[0];
+      match = finder.exec(text);
+    }
+    return '';
+  };
+
   for (const root of roots) {
     if (!root) continue;
     const inChat = Boolean(root.closest('[role="log"], .chat, .message, [class*="assistant" i]'));
@@ -365,8 +389,10 @@ function readRawMarkup(): string {
       }
       const entity = text.match(escaped);
       if (entity) return entity[0].slice(0, 40);
-      if (!coded && mustache.test(text)) return (text.match(mustache) || ['{{'])[0].slice(0, 40);
-      if (!coded && interp.test(text)) return (text.match(interp) || ['${'])[0].slice(0, 40);
+      const leakedMustache = !coded ? firstUndocumentedTemplate(text, mustache) : '';
+      if (leakedMustache) return leakedMustache.slice(0, 40);
+      const leakedInterp = !coded ? firstUndocumentedTemplate(text, interp) : '';
+      if (leakedInterp) return leakedInterp.slice(0, 40);
       if (!coded && /\[object Object\]/.test(text)) return '[object Object]';
       if (!coded && /^(undefined|null)$/i.test(text) && parent.closest('h1, h2, h3, header, nav, button, [role="button"], .price, .total, [class*="price"], [class*="total"]')) {
         return text;

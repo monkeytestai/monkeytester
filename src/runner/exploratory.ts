@@ -16,7 +16,7 @@ import type { FlowResult, SiteMap, SiteMapPage, StepResult, TestFlow } from '../
 import { compactStateForPrompt, observePage, type CompactPageState } from '../explorer/observe.js';
 import { isHighInteractionPage, playbookPromptRules, extractOnPageHints } from '../planner/playbooks.js';
 import { isUnsafeSignedInAction, isUnsafeSignedInControl, isUnsafeSignedInPath } from '../planner/signedInSafety.js';
-import { captureLocator, executeAction, settleSPA, type ResolvedAction } from './actions.js';
+import { captureLocator, executeAction, isBrowserBackShortcut, settleSPA, stepAsksForBrowserBack, type ResolvedAction } from './actions.js';
 import { locateActionTarget } from './locate.js';
 import { inspectUiDefects, snapshotFeedback, snapshotLoading } from './uiDefects.js';
 import { blockSensitiveClick, sensitiveKindFromText } from './sensitive.js';
@@ -315,24 +315,27 @@ async function explorePage(
         beforeFeedback: feedback,
         happyPath: action.tool !== 'fill',
       });
-      const findings = await judgeStateDelta(opts.llm, {
-        before,
-        after,
-        actions: [...history, describeAction(action)],
-        deterministicErrors: [
-          ...(defect ? [defect.error, defect.observation] : []),
-          ...consoleErrors,
-          ...networkErrors,
-        ],
-        context: opts.context,
-      });
+      const executed = outcome.status !== 'skipped';
+      const findings = executed
+        ? await judgeStateDelta(opts.llm, {
+          before,
+          after,
+          actions: [...history.filter(line => !/\bskipped\b/i.test(line)), `${describeAction(action)} ${outcome.status}`],
+          deterministicErrors: [
+            ...(defect ? [defect.error, defect.observation] : []),
+            ...consoleErrors,
+            ...networkErrors,
+          ],
+          context: opts.context,
+        })
+        : [];
       const observation = [
         outcome.observation,
         defect?.observation,
         findings[0] ? `${findings[0].title}: ${findings[0].observed}` : '',
       ].filter(Boolean).join(' ');
-      const guarded = outcome.status === 'skipped' && /contact_submit_blocked|request_blocked|inconclusive|deny-list/i.test(outcome.observation);
-      const status = guarded
+      const guarded = outcome.status === 'skipped' && /contact_submit_blocked|request_blocked|inconclusive|deny-list|does not match the intended/i.test(outcome.observation);
+      const status = outcome.status === 'skipped' || guarded
         ? 'skipped' as const
         : outcome.status === 'failed' || defect || findings.length > 0 ? 'failed' as const : outcome.status;
       const screenshotPath = await saveExploratoryShot(page, opts.screenshotsDir, flow.id, turn, status);
@@ -354,7 +357,7 @@ async function explorePage(
         error: result.error,
         resolution: 'recorded',
       }));
-      history.push(recordedAction);
+      history.push(`${recordedAction} ${status}`);
       if (status === 'failed') {
         failed = true;
         failureReason = result.error || observation;
@@ -407,7 +410,7 @@ async function executeExploratoryAction(
   action: ExploratoryAction,
   timeoutMs: number,
 ): Promise<{ status: 'passed' | 'failed' | 'skipped'; observation: string }> {
-  if (action.tool === 'back') {
+  if (action.tool === 'back' || (action.tool === 'press' && (isBrowserBackShortcut(action.value) || stepAsksForBrowserBack(`${action.target || ''} ${action.value || ''} ${action.rationale || ''}`)))) {
     const history = await page.evaluate(() => window.history.length).catch(() => 1);
     if (history <= 1) {
       const back = page.getByRole('button', { name: /^(back|previous|prev)$/i }).first();
@@ -417,8 +420,23 @@ async function executeExploratoryAction(
       }
       return { status: 'skipped', observation: 'No prior same-origin history and no visible Back button.' };
     }
-    await page.goBack({ timeout: timeoutMs }).catch(() => {});
-    return { status: 'passed', observation: 'Went back to the previous page.' };
+    const before = (() => { try { return page.url(); } catch { return ''; } })();
+    const beforeText = await page.locator('body').innerText().catch(() => '');
+    try {
+      await page.goBack({ timeout: timeoutMs });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { status: 'failed', observation: `Browser Back failed: ${message}` };
+    }
+    const after = (() => { try { return page.url(); } catch { return ''; } })();
+    const afterText = await page.locator('body').innerText().catch(() => '');
+    if (after && before && after === before && afterText.replace(/\s+/g, ' ').trim() === beforeText.replace(/\s+/g, ' ').trim()) {
+      return { status: 'failed', observation: `Browser Back stayed on ${after}.` };
+    }
+    if (/chrome-error/i.test(after) || /\b(something went wrong|application error|uncaught)\b/i.test(afterText)) {
+      return { status: 'failed', observation: `Browser Back landed on a broken page: ${after}.` };
+    }
+    return { status: 'passed', observation: `Went back to ${after || 'the previous page'}.` };
   }
   if (action.tool === 'reload') {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
