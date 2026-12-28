@@ -36,4 +36,4 @@ Do not infer the deployed version from an npm tag.
 
 ## Accuracy
 
-The false-positive gate is a rate under 10% on a fixed 10-site set. That measurement is not recorded. A 0% note on two sites is not the gate. See [Quality methodology](/guides/quality).
+The frozen 10-site protocol in [Quality methodology](/guides/quality) still has no recorded `CURRENT_ADJUDICATION`. A 0% note on two sites is not that gate. The separate `fp-gate-v1` real-world audit on `0.7.4` is reported as aggregate rates on [Benchmarks](/benchmarks): engine-only FP 1.9% (1/52). Third-party site details stay private.

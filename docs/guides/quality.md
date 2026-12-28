@@ -1,8 +1,10 @@
 # Quality methodology
 
-The accuracy gate is a false-positive rate **under 10%** on a frozen 10-site set. **That gate has not been run.** Nothing in this repository is a passing score.
+The accuracy gate is a false-positive rate **under 10%** on a frozen 10-site set. The in-repo protocol record for that frozen roster is still empty: `CURRENT_ADJUDICATION` is `null`.
 
-`src/audit/adjudication.ts` is the protocol (`fixed-10-2026-11-08`). It does not fetch the sites. `CURRENT_ADJUDICATION` is `null`.
+A separate real-world 10-site audit, `fp-gate-v1`, was run on `@monkeytestai/monkeytester@0.7.4` and is reported on [Benchmarks](/benchmarks) as aggregate rates only: raw FP **3.8%** (2/53), engine-only FP **1.9%** (1/52), 10/10 sites completed, 0 timeouts, 16/16 known-defect recall, **$0.24** total. Third-party hosts and their findings stay private. That audit is not a `CURRENT_ADJUDICATION` row for the frozen roster on this page.
+
+`src/audit/adjudication.ts` is the protocol (`fixed-10-2026-11-08`). It does not fetch the sites.
 
 ## The ten slots
 
