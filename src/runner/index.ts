@@ -111,6 +111,7 @@ import { UNPROXIED_HOSTED_EGRESS, UNPROXIED_HOSTED_WARNING } from '../auth/proxy
 import { observePage } from '../explorer/observe.js';
 import { deterministicStateFindings } from '../outcome/stateJudge.js';
 import { isPlaybookFlowId } from '../planner/playbooks.js';
+import { isBrowserClosedError } from '../budget.js';
 import { exploratoryEnabled, runExploratoryPhase } from './exploratory.js';
 import { probeLoginEmailCase } from '../auth/caseProbe.js';
 import type { SiteMap } from '../types.js';
@@ -394,6 +395,16 @@ async function runPlanScoped(
 
       const flow = plan.flows[fi];
       if (isPageCheckFlowId(flow.id)) continue;
+      if (opts.deadlineAt && Date.now() >= opts.deadlineAt) {
+        const skipped = {
+          ...skippedFlowResult(flow, 'budget_exhausted: the run finished its time budget before this flow.'),
+          status: 'blocked' as const,
+          outcome_reason: 'budget_exhausted' as const,
+          outcome_detail: 'This flow was not run because the run finished its time budget. This is not a site bug.',
+        };
+        flows.push(skipped);
+        continue;
+      }
 
       // auth_required flows aren't currently runnable — record a neat
       // "blocked: needs credentials" entry instead of erroring out.
@@ -543,7 +554,7 @@ async function runPlanScoped(
     }
 
   } catch (err) {
-    if (!opts.signal?.aborted) throw err;
+    if (!opts.signal?.aborted && !isBrowserClosedError(err)) throw err;
   } finally {
     opts.signal?.removeEventListener('abort', stop);
     await browser.close().catch(() => {});
@@ -1038,7 +1049,14 @@ async function runFlow(
     if (/^go back to the previous page$/i.test(step.action.trim()) || /^reload the page$/i.test(step.action.trim())) {
       const reload = /^reload/i.test(step.action.trim());
       try {
-        if (reload) await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.stepTimeoutMs });
+        if (reload) {
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.stepTimeoutMs });
+          await page.waitForLoadState('networkidle', { timeout: 1_500 }).catch(() => {});
+          await page.waitForFunction(() => {
+            const text = document.body?.innerText || '';
+            return /\b(?:cart|bag|basket)\s*\(?\s*\d+/i.test(text) || text.replace(/\s+/g, '').length > 20;
+          }, undefined, { timeout: 1_500 }).catch(() => {});
+        }
         else {
           const history = await page.evaluate(() => window.history.length).catch(() => 1);
           if (history <= 1) {
@@ -1377,7 +1395,7 @@ async function runFlow(
         consoleErrors: steps.flatMap(step => (step.consoleErrors || []).map(item => item.message)),
         networkErrors: steps.flatMap(step => (step.networkFailures || []).map(item => `${item.method || 'GET'} ${item.url} ${item.status || ''}`.trim())),
       });
-      const before = playbookBefore || stepBeforeObserve || await observePage(page);
+      const before = (/search/i.test(flow.id) && stepBeforeObserve) ? stepBeforeObserve : (playbookBefore || stepBeforeObserve || await observePage(page));
       const lastActions = flow.steps.map(step => step.action).join(' ');
       const findings = deterministicStateFindings({
         before: /wizard/i.test(flow.id) && wizardFilled ? wizardFilled : (/reload/i.test(lastActions) && stepBeforeObserve ? stepBeforeObserve : before),

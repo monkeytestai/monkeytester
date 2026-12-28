@@ -23,6 +23,50 @@ export function registrableDomain(hostname: string): string {
   return lastTwo;
 }
 
+const THIRD_PARTY_EMBED_HOST = /(?:^|\.)(?:youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|player\.vimeo\.com|doubleclick\.net|google\.com|recaptcha\.net|hcaptcha\.com|stripe\.com|intercom\.io|intercomcdn\.com|twitter\.com|x\.com|platform\.twitter\.com)$/i;
+
+const ANALYTICS_OR_TELEMETRY = /cdn-cgi\/rum|cdn-cgi\/beacon|google-analytics\.com|analytics\.google\.com|googletagmanager\.com|plausible\.io|segment\.(?:io|com)|mixpanel\.com|hotjar\.|clarity\.ms|posthog\.com|fullstory\.com|amplitude\.com/i;
+
+/**
+ * True when a 401/403 (or a video-embed bot challenge) came from another
+ * site, analytics, or a third-party player. First-party 4xx/5xx stay bugs.
+ */
+export function isThirdPartyClientNoise(
+  requestUrl: string,
+  pageUrl: string,
+  status?: number,
+): boolean {
+  if (!requestUrl) return false;
+  if (ANALYTICS_OR_TELEMETRY.test(requestUrl)) {
+    return status === undefined || status === 401 || status === 403 || status === 429 || status >= 400;
+  }
+  let source: URL;
+  let page: URL;
+  try {
+    source = new URL(requestUrl, pageUrl);
+    page = new URL(pageUrl);
+  } catch {
+    return false;
+  }
+  const thirdParty = registrableDomain(source.hostname) !== registrableDomain(page.hostname)
+    || THIRD_PARTY_EMBED_HOST.test(source.hostname);
+  if (!thirdParty) return false;
+  if (status === undefined) return true;
+  return status === 401 || status === 403 || status === 429;
+}
+
+export function isCrossOriginFrameSrc(frameSrc: string, pageUrl: string): boolean {
+  if (!frameSrc || frameSrc === 'about:blank' || frameSrc.startsWith('javascript:')) return false;
+  try {
+    const frame = new URL(frameSrc, pageUrl);
+    const page = new URL(pageUrl);
+    if (frame.origin === page.origin) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isDifferentRegistrableDomain(sourceUrl: string, pageUrl: string): boolean {
   let source: URL;
   let page: URL;

@@ -145,7 +145,7 @@ export type { PageCheckPlan, PageCheckSpec } from './checks/plan.js';
 export { MODEL_PRICES, estimateCostUsd, priceForModel } from './llm/prices.js';
 export type { ModelPrice, TokenCostStep } from './llm/prices.js';
 
-export { plannerBudgetMs, executionReserveMs, CHECK_EXECUTION_RESERVE_MS } from './budget.js';
+export { plannerBudgetMs, executionReserveMs, CHECK_EXECUTION_RESERVE_MS, DEFAULT_RUN_BUDGET_MS, REPORT_FINALIZE_RESERVE_MS } from './budget.js';
 
 export { extractOnPageHints, buildPlaybookFlows, isHighInteractionPage, isPlaybookFlowId } from './planner/playbooks.js';
 export { observePage, compactStateForPrompt } from './explorer/observe.js';

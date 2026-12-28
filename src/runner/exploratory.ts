@@ -21,6 +21,7 @@ import { locateActionTarget } from './locate.js';
 import { inspectUiDefects, snapshotFeedback, snapshotLoading } from './uiDefects.js';
 import { blockSensitiveClick, sensitiveKindFromText } from './sensitive.js';
 import { judgeStateDelta, type StateJudgeFinding } from '../outcome/stateJudge.js';
+import { isThirdPartyClientNoise } from '../checks/party.js';
 import { openFencedContext } from '../auth/browser.js';
 import { installDialogPolicy, installSubmissionGuards } from './sensitive.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
@@ -260,7 +261,10 @@ async function explorePage(
   page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
   page.on('response', response => {
     const status = response.status();
-    if (status >= 400) networkErrors.push(`${response.request().method()} ${response.url()} ${status}`);
+    if (status >= 400) {
+      const line = `${response.request().method()} ${response.url()} ${status}`;
+      networkErrors.push(line);
+    }
   });
 
   const steps: StepResult[] = [];
@@ -298,7 +302,13 @@ async function explorePage(
       const locator = await locatorForExploratoryAction(page, action);
       const outcome = await executeExploratoryAction(page, action, opts.stepTimeoutMs ?? 15_000);
       await settleSPA(page);
-      const after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...networkErrors] });
+      const pageUrl = (() => { try { return page.url(); } catch { return pageInfo.url; } })();
+      const relevantNetwork = networkErrors.filter(line => {
+        const url = line.match(/https?:\/\/\S+/)?.[0] || '';
+        const status = Number((line.match(/\b(\d{3})\b/) || [])[1] || 0);
+        return !url || !isThirdPartyClientNoise(url, pageUrl, status);
+      });
+      const after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
       const defect = await inspectUiDefects(page, {
         pageUrl: after.url,
         before: loading,
@@ -409,6 +419,11 @@ async function executeExploratoryAction(
   }
   if (action.tool === 'reload') {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.waitForLoadState('networkidle', { timeout: 1_500 }).catch(() => {});
+    await page.waitForFunction(() => {
+      const text = document.body?.innerText || '';
+      return /\b(?:cart|bag|basket)\s*\(?\s*\d+/i.test(text) || text.replace(/\s+/g, '').length > 20;
+    }, undefined, { timeout: 1_500 }).catch(() => {});
     return { status: 'passed', observation: 'Reloaded the page.' };
   }
   if (action.tool === 'goto' && action.target) {

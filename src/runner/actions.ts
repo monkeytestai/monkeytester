@@ -1147,7 +1147,7 @@ async function linkHref(locator: Locator): Promise<string> {
  * for the URL or the visible text to change, then returns.
  */
 async function waitForClickEffect(page: Page, beforeUrl: string, destination: string, timeoutMs: number): Promise<boolean> {
-  const limit = destination ? Math.min(Math.max(timeoutMs, 1_000), 4_000) : 800;
+  const limit = destination ? Math.min(Math.max(timeoutMs, 1_000), 4_000) : 1_500;
   const beforeText = destination
     ? ''
     : await page.evaluate(() => (document.body?.innerText || '').slice(0, 500)).catch(() => '');
@@ -1168,7 +1168,8 @@ async function waitForClickEffect(page: Page, beforeUrl: string, destination: st
     }).catch(() => {});
   }
   await page.waitForLoadState('domcontentloaded', { timeout: 1_000 }).catch(() => {});
-  return urlHasPath(safePageUrl(page), destination);
+  await page.waitForLoadState('load', { timeout: 800 }).catch(() => {});
+  return destination ? urlHasPath(safePageUrl(page), destination) : safePageUrl(page) !== beforeUrl;
 }
 
 export async function settleSPA(page: Page): Promise<void> {

@@ -63,6 +63,8 @@ import {
   canonicalPageUrl,
   crawledPageUrl,
   enqueueLinks,
+  isTemplatedListingPath,
+  routeTemplateKey,
   FORM_SURFACE_PATH_SOURCE,
   FORM_SURFACE_TEXT_SOURCE,
   isFormSurfaceLink,
@@ -90,6 +92,11 @@ export interface ExploreOptions {
   maxPages?: number;
   /** Per-page navigation timeout in ms. Default 20_000. */
   pageTimeoutMs?: number;
+  /**
+   * Epoch ms. The crawl stops taking new pages after this so planning and
+   * flow execution still have budget. Additive.
+   */
+  deadlineAt?: number;
   /** Whether to launch the browser headless. Default true. */
   headless?: boolean;
   /**
@@ -157,7 +164,8 @@ async function exploreScoped(
   const headless    = opts.headless ?? true;
   const events      = opts.events ?? noopBus();
 
-  const visited = new Set<string>();
+    const visited = new Set<string>();
+    const templateSeen = new Map<string, number>();
   const signedIn = Boolean(opts.storageState);
   const charter = opts.context?.trim() || undefined;
   let contextVisited = 0;
@@ -257,10 +265,11 @@ async function exploreScoped(
       listed.slice(0, room).map(item => ({ url: item.url, fromSitemap: item.fromSitemap })),
       authUrlsQueued,
       AUTH_LINK_BUDGET,
-      { signedIn },
+      { signedIn, templateSeen },
     );
 
     while (queue.length > 0 && pages.length < maxPages && !opts.signal?.aborted){
+      if (opts.deadlineAt && Date.now() >= opts.deadlineAt) break;
 
       const index = pickNextCrawlUrl(queue, {
         pagesVisited: pages.length,
@@ -306,6 +315,19 @@ async function exploreScoped(
           // A redirect landed on a page already recorded (root → /?mode=signin).
           // Do not spend another page slot on it.
           continue;
+        }
+        const landedTemplate = routeTemplateKey(identity);
+        let landedPath = '';
+        let landedSearch = '';
+        try {
+          const parsed = new URL(identity);
+          landedPath = parsed.pathname;
+          landedSearch = parsed.search;
+        } catch { /* keep */ }
+        if (landedTemplate && isTemplatedListingPath(landedPath, landedSearch)) {
+          const seen = templateSeen.get(landedTemplate) ?? 0;
+          if (seen >= 2) continue;
+          templateSeen.set(landedTemplate, seen + 1);
         }
 
         const skeleton = redactValue(await scrapePageSkeleton(page), secretNeedles(opts.storageState));
@@ -435,7 +457,7 @@ async function exploreScoped(
         // Keep following links from an auth wall. Auth URLs have their own
         // budget so a sign-in page can still reach signup and forgot-password
         // without filling the whole crawl with account screens.
-        authUrlsQueued = enqueueLinks(queue, visited, outbound, authUrlsQueued, AUTH_LINK_BUDGET, { signedIn });
+        authUrlsQueued = enqueueLinks(queue, visited, outbound, authUrlsQueued, AUTH_LINK_BUDGET, { signedIn, templateSeen });
         for (const link of outbound) {
           if (sameCrawlPage(link.url, sm.url)) continue;
           for (const existing of pages) {

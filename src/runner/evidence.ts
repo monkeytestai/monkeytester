@@ -9,7 +9,7 @@
  */
 
 import type { ConsoleMessage, Page, Request, Response } from 'playwright';
-import { isDifferentRegistrableDomain, scriptUrlFromError } from '../checks/party.js';
+import { isDifferentRegistrableDomain, isThirdPartyClientNoise, scriptUrlFromError } from '../checks/party.js';
 import type { ConsoleErrorEvidence, NetworkFailureEvidence, Suggestion } from '../types.js';
 import { captureDisabled, secretsFor } from '../auth/redact.js';
 import { partySourceUrl, reportSignedInConsole, reportSignedInNetwork, signedInConsoleEvidence } from '../checks/consoleReport.js';
@@ -206,7 +206,7 @@ export function oracleFromEvidence(
     };
   }
 
-  const serverError = network.find(item => isActionServerError(item));
+  const serverError = network.find(item => isActionServerError(item) && !(pageUrl && item.url && isThirdPartyClientNoise(item.url, pageUrl, item.status) && (item.status || 0) < 500));
   if (serverError?.status) {
     return {
       error: `http-${serverError.status}`,

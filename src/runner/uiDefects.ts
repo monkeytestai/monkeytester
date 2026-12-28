@@ -11,6 +11,7 @@
 
 import type { Page } from 'playwright';
 import { isSameCrawlSite } from '../explorer/queue.js';
+import { isThirdPartyClientNoise } from '../checks/party.js';
 import type { NetworkFailureEvidence } from '../types.js';
 import type { ActionOutcome } from './actions.js';
 import { flushStepEvents } from './evidence.js';
@@ -166,6 +167,7 @@ async function unhandledClientErrorDefect(page: Page, ctx: UiDefectContext): Pro
 export function isUnhandledActionClientError(item: NetworkFailureEvidence, pageUrl: string): boolean {
   if (!item.url || !pageUrl) return false;
   if (!isSameCrawlSite(item.url, pageUrl)) return false;
+  if (isThirdPartyClientNoise(item.url, pageUrl, item.status)) return false;
   const type = (item.resourceType || '').toLowerCase();
   if (type && type !== 'xhr' && type !== 'fetch' && type !== 'document') return false;
   const status = item.status ?? 0;
@@ -272,12 +274,42 @@ function readLoadingSnap(): LoadingSnap {
 
 function readRawMarkup(): string {
   const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'KBD', 'SAMP']);
-  const tag = /<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>?/i;
+  const tag = /<\/?[a-zA-Z][a-zA-Z0-9]*(?:\s[^>]*)?>?/i;
   const escaped = /&lt;\/?[a-z][a-z0-9]*(?:\s[^&]*?)?&gt;/i;
   const fence = /```/;
   const bold = /\*\*[^*]+\*\*/;
-  const prose = Array.from(document.querySelectorAll('article, main, [role="log"], [role="article"], .message, .chat, .comment, p, li, blockquote, pre, code'));
+  const mustache = /\{\{[^}]{1,80}\}\}/;
+  const interp = /\$\{[^}]{1,80}\}/;
+  const prose = Array.from(document.querySelectorAll('article, main, [role="log"], [role="article"], .message, .chat, .comment, p, li, blockquote, pre, code, h1, h2, h3, header, nav, button, [role="button"]'));
   const roots = prose.length > 0 ? prose : [document.body || document.documentElement];
+
+  const inCodeSurface = (el: Element | null): boolean => {
+    if (!el) return false;
+    return Boolean(el.closest([
+      'code', 'pre', 'kbd', 'samp',
+      '.highlight', '.astro-code',
+      '[class*="prism"]', '[class*="shiki"]', '[class*="hljs"]',
+      '[class*="highlight"]', '[class*="code-block"]', '[class*="codeblock"]',
+    ].join(', ')));
+  };
+
+  const isPlaceholderTag = (raw: string, surrounding: string): boolean => {
+    const inner = raw.replace(/^<\/?/, '').replace(/\/?>$/, '').trim().split(/\s+/)[0] || '';
+    if (!inner) return false;
+    if (/^(id|slug|token|name|email|uuid|key|value|path|url|user|item|type|hash|code)$/i.test(inner)) return true;
+    if (/^[A-Z][A-Za-z0-9]+$/.test(inner)) return true;
+    if (new RegExp(`(?:^|[^\\w])[\\w.-]*<${inner}>@`, 'i').test(surrounding)) return true;
+    if (/https?:\/\/[^\s]+\/<[a-z0-9]+>/i.test(surrounding)) return true;
+    if (/<(?:code|pre|kbd|samp)\b[^>]*>[\s\S]{0,80}<\/(?:code|pre|kbd|samp)>/i.test(surrounding)) return true;
+    return false;
+  };
+
+  const looksLikeFrameworkSample = (text: string): boolean => {
+    if (/\{[\s]*[A-Za-z_$][\w.$]*[\s]*\}/.test(text) && /<\/?[A-Za-z]/.test(text)) return true;
+    const components = text.match(/<[A-Z][A-Za-z0-9]+>/g) || [];
+    return components.length >= 1 && /component|jsx|astro|react|vue|svelte/i.test(text);
+  };
+
   for (const root of roots) {
     if (!root) continue;
     const inChat = Boolean(root.closest('[role="log"], .chat, .message, [class*="assistant" i]'));
@@ -289,7 +321,7 @@ function readRawMarkup(): string {
         node = walker.nextNode();
         continue;
       }
-      const coded = Boolean(parent.closest('code, pre'));
+      const coded = inCodeSurface(parent);
       if (!inChat && (skip.has(parent.tagName) || parent.closest('script, style, textarea, kbd, samp') || coded)) {
         node = walker.nextNode();
         continue;
@@ -304,10 +336,24 @@ function readRawMarkup(): string {
         continue;
       }
       const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      const tagsInText = text.match(new RegExp(tag.source, 'gi')) || [];
+      const onlyPlaceholders = tagsInText.length > 0 && tagsInText.every(item => isPlaceholderTag(item, text));
+      if (!inChat && (looksLikeFrameworkSample(text) || onlyPlaceholders)) {
+        node = walker.nextNode();
+        continue;
+      }
       const tagged = text.match(tag);
-      if (tagged && /[a-z]/i.test(tagged[0])) return tagged[0].slice(0, 40);
+      if (tagged && /[a-z]/i.test(tagged[0]) && (inChat || !isPlaceholderTag(tagged[0], text))) {
+        return tagged[0].slice(0, 40);
+      }
       const entity = text.match(escaped);
       if (entity) return entity[0].slice(0, 40);
+      if (!coded && mustache.test(text)) return (text.match(mustache) || ['{{'])[0].slice(0, 40);
+      if (!coded && interp.test(text)) return (text.match(interp) || ['${'])[0].slice(0, 40);
+      if (!coded && /\[object Object\]/.test(text)) return '[object Object]';
+      if (!coded && /^(undefined|null)$/i.test(text) && parent.closest('h1, h2, h3, header, nav, button, [role="button"], .price, .total, [class*="price"], [class*="total"]')) {
+        return text;
+      }
       if ((inChat || coded) && fence.test(text) && text.length < 400) return '```';
       if (inChat && bold.test(text) && text.length < 400) return '**';
       if (!coded && fence.test(text) && text.length < 400) return '```';
@@ -321,10 +367,15 @@ function readNumericCorruption(): string {
   const text = (document.body?.innerText || '').replace(/\s+/g, ' ');
   const nan = text.match(/\$?\bNaN\b/);
   if (nan) return nan[0];
-  const inf = text.match(/(?:^|[^\w])(-?\$?\bInfinity\b)/);
-  if (inf && /price|total|amount|qty|quantity|cart|cost|sum|subtotal|\$/i.test(text)) {
-    return inf[1] || 'Infinity';
+  const numericContext = /(?:[$€£₹]\s*-?Infinity\b|\b(?:total|subtotal|price|qty|quantity|cart|discount|count|amount|cost|sum)\b[^.\n]{0,24}-?Infinity\b|-?Infinity\s*%|\b(?:total|subtotal|price|qty|quantity)\b)/i;
+  const metricNodes = Array.from(document.querySelectorAll('td, th, [class*="price" i], [class*="total" i], [class*="qty" i], [class*="badge" i], [class*="metric" i], [data-price], [data-total]'));
+  for (const el of metricNodes) {
+    const value = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (/^-?\$?Infinity$/.test(value) || /(?:[$€£₹]\s*)-?Infinity\b/.test(value)) return value.slice(0, 40);
   }
+  const infNear = text.match(/(?:[$€£₹]\s*-?Infinity\b|\b(?:total|subtotal|price|qty|quantity|cart|discount|count|amount)\b\s*[:\-]?\s*-?\$?Infinity\b|-?Infinity\s*%)/i);
+  if (infNear) return infNear[0];
+  if (/^-?Infinity$/.test(text.trim()) && numericContext.test(text)) return text.trim();
   const qty = text.match(/\b(?:qty|quantity)\s*[:\-]?\s*(-\d+)\b/i);
   if (qty) return qty[0];
 

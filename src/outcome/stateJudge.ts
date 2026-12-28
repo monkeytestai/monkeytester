@@ -12,6 +12,7 @@ import type { LLM } from '../llm/index.js';
 import type { CompactPageState } from '../explorer/observe.js';
 import { visibleTextDiff } from '../explorer/observe.js';
 import { applicationContextBlock } from '../context.js';
+import { isThirdPartyClientNoise } from '../checks/party.js';
 
 export interface StateJudgeInput {
   before: CompactPageState;
@@ -31,8 +32,9 @@ export interface StateJudgeFinding {
   category: string;
 }
 
-const VALIDATION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|must be|please enter|try again|unable to|rejected|denied|malformed|valid email|enter a valid)\b/i;
-const EMPTY_LIST = /\b(no results|no items|nothing found|0 results|empty|your cart is empty)\b/i;
+const VALIDATION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|must be|please enter|please fill|fill out this field|try again|unable to|rejected|denied|malformed|valid email|enter a valid)\b/i;
+const EMPTY_LIST = /\b(no results|no items|nothing found|0 results|0\s+\w+\s+for|empty|your cart is empty|no matches|did not match)\b/i;
+const CART_COUNT = /\b(?:cart|bag|basket)\s*\(?\s*(\d+)\s*\)?/i;
 const SUCCESS = /\b(thank you|thanks|success|submitted|confirmed|order placed|booking confirmed|message sent)\b/i;
 const PERSIST_TOKEN = /monkeytester persistence probe/i;
 const ZERO_STAY = /\b(0\s*nights?|\$0(?:\.00)?|total\s*\$?0(?:\.00)?)\b/i;
@@ -55,7 +57,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
   const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
   const beforeText = `${input.before.visibleText}\n${input.before.alerts.join('\n')}`;
 
-  const nan = afterText.match(/\$?\bNaN\b/) || afterText.match(/\bInfinity\b/);
+  const nan = afterText.match(/\$?\bNaN\b/) || numericInfinityHit(afterText, input.after);
   if (nan) {
     findings.push({
       title: 'Visible total or quantity is not a number',
@@ -81,7 +83,16 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
 
   const beforeLog = (input.before.messageLog || '').trim();
   const afterLog = (input.after.messageLog || '').trim();
-  if (/\breload\b/.test(actions) && PERSIST_TOKEN.test(beforeText) && !PERSIST_TOKEN.test(afterText) && !VALIDATION.test(afterText)) {
+  if (/\breload\b/.test(actions) && cartStateLost(input.before, input.after) && !VALIDATION.test(afterText)) {
+    findings.push({
+      title: 'Cart contents lost after reload',
+      observed: 'The cart count that was visible before reload was gone afterwards.',
+      expected: 'Reload keeps the cart count, or the page explains why it was cleared.',
+      severity: 'major',
+      evidence: 'cart-reload-persistence',
+      category: 'interaction',
+    });
+  } else if (/\breload\b/.test(actions) && PERSIST_TOKEN.test(beforeText) && !PERSIST_TOKEN.test(afterText) && !VALIDATION.test(afterText)) {
     findings.push({
       title: 'Created state disappeared after reload',
       observed: 'A value created on the page was gone after reload, with no error message.',
@@ -211,7 +222,13 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
   const discount = discountWentWrong(input.before, input.after, actions);
   if (discount) findings.push(discount);
 
-  const http = (input.after.networkErrors || []).find(item => /\b(5\d\d|403)\b/.test(item));
+  const http = (input.after.networkErrors || []).find(item => {
+    if (!/\b(5\d\d|403|401)\b/.test(item)) return false;
+    const url = item.match(/https?:\/\/\S+/)?.[0] || '';
+    const status = Number((item.match(/\b(401|403|5\d\d)\b/) || [])[1]);
+    if (url && isThirdPartyClientNoise(url, input.after.url || input.before.url, status)) return false;
+    return /\b(5\d\d|403)\b/.test(item);
+  });
   if (http && /\b(click|submit|fill|happy)\b/.test(actions) && !VALIDATION.test(afterText)) {
     findings.push({
       title: 'Happy-path action failed with an HTTP error',
@@ -241,6 +258,9 @@ export function filterJudgeFindings(
     if (/about:blank/i.test(`${blob}\n${input.after.url}`)) return false;
     if (/\bexactly \d+ items?\b/i.test(blob) && !/\b(NaN|Infinity|negative|total)\b/i.test(blob)) return false;
     if (!finding.evidence.trim() || !finding.observed.trim()) return false;
+    if (/\b(401|403)\b/.test(blob) && /youtube|vimeo|google-analytics|googletagmanager|cdn-cgi\/rum|plausible|segment|mixpanel|doubleclick|recaptcha/i.test(blob)) {
+      return false;
+    }
     return true;
   }), input.deterministicErrors);
 }
@@ -402,14 +422,58 @@ function wipedWizardLabels(before: CompactPageState, after: CompactPageState): s
   return wiped;
 }
 
+export function isExplicitEmptySearchResult(text: string, url = ''): boolean {
+  if (EMPTY_LIST.test(text)) return true;
+  if (/\b0\s+(?:results?|tees?|items?|products?|matches)\b/i.test(text)) return true;
+  let decoded = url;
+  try { decoded = decodeURIComponent(url); } catch { /* keep */ }
+  if (/special:search/i.test(decoded) && /(?:\?|&)search=(?:&|$)/i.test(decoded)) return true;
+  if (/\/search\b/i.test(url) && /[?&]q=$/i.test(url)) return true;
+  return false;
+}
+
+export function cartCountFromText(text: string): number | undefined {
+  const match = text.match(CART_COUNT);
+  if (!match) return undefined;
+  return Number(match[1]);
+}
+
+function cartStateLost(before: CompactPageState, after: CompactPageState): boolean {
+  const beforeCount = cartCountFromText(`${before.visibleText} ${before.counts.join(' ')}`);
+  if (beforeCount === undefined || beforeCount < 1) return false;
+  const afterBlob = `${after.visibleText} ${after.counts.join(' ')}`;
+  const afterCount = cartCountFromText(afterBlob);
+  if (afterCount !== undefined && afterCount >= 1) return false;
+  if (CART_COUNT.test(afterBlob) && /[1-9]/.test(afterBlob.match(CART_COUNT)?.[1] || '')) return false;
+  return afterCount === 0 || afterCount === undefined;
+}
+
+function numericInfinityHit(text: string, state: CompactPageState): RegExpMatchArray | null {
+  const labeled = text.match(/(?:[$€£₹]\s*-?Infinity\b|\b(?:total|subtotal|price|qty|quantity|cart|discount|count|amount)\b\s*[:\-]?\s*-?\$?Infinity\b|-?Infinity\s*%)/i);
+  if (labeled) return labeled;
+  const totals = (state.totals || []).join(' ');
+  const fromTotals = totals.match(/-?Infinity\b/);
+  if (fromTotals) return fromTotals;
+  return null;
+}
+
 function staleSearchAfterClear(input: StateJudgeInput): boolean {
   const actions = input.actions.join('\n').toLowerCase();
   if (!/\b(search|press enter|fill the)\b/.test(actions)) return false;
+  const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
+  if (isExplicitEmptySearchResult(afterText, input.after.url)) return false;
   const search = input.after.inputs.find(item =>
     (item.type || '') === 'search' || /\b(search|query|filter|q)\b/i.test(`${item.label || ''} ${item.name || ''}`),
   );
-  if (!search || (search.value || '').trim()) return false;
+  const query = (search?.value || '').trim();
+  // A submitted query that correctly returns zero hits is not a stale clear.
+  if (query) return false;
+  if (!search) return false;
   if (/\bclear filters?\b/.test(actions) && !restoredListBroken(input.before, input.after) && listsMatch(input.before, input.after)) {
+    return false;
+  }
+  // Empty-query submit that landed on a dedicated search page is valid.
+  if (!query && /(?:special:search|\/search\b)/i.test(input.after.url) && !/\bclear\b/.test(actions)) {
     return false;
   }
   const beforeCount = input.before.itemCount ?? countFromState(input.before);
@@ -457,7 +521,21 @@ function createdItemMissing(input: StateJudgeInput, afterText: string): boolean 
   return !/qa created item/i.test(`${afterText}\n${input.after.messageLog || ''}\n${values}`);
 }
 
+function fillStepSkipped(input: StateJudgeInput): boolean {
+  const blob = `${input.actions.join('\n')}\n${(input.deterministicErrors || []).join('\n')}`.toLowerCase();
+  return /\bfill\b/.test(blob) && /\b(skipped|unresolved|could not interpret|locator-unresolved|did not change|still empty)\b/.test(blob);
+}
+
+function nativeConstraintBlocked(input: StateJudgeInput, afterText: string): boolean {
+  if (VALIDATION.test(afterText)) return true;
+  if (/please fill out this field|constraint validation|:invalid|validationMessage/i.test(afterText)) return true;
+  if (input.after.alerts.some(item => VALIDATION.test(item) || /please fill out this field/i.test(item))) return true;
+  return false;
+}
+
 function malformedEmailAccepted(input: StateJudgeInput, afterText: string): boolean {
+  if (fillStepSkipped(input)) return false;
+  if (nativeConstraintBlocked(input, afterText)) return false;
   if (VALIDATION.test(afterText)) return false;
   if (SUCCESS.test(afterText)) return true;
   return false;

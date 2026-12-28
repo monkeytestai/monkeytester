@@ -21,7 +21,7 @@ import { attachRunOutcome, CANCELLED_DETAIL, countCapturedScreenshots, countPubl
 import { plannerFallbackNotes } from './planner/index.js';
 import { withHostedEgressNotice } from './auth/proxy.js';
 import { BASIC_PRESET } from './depth.js';
-import { plannerBudgetMs } from './budget.js';
+import { crawlPhaseDeadlineAt, flowPhaseDeadlineAt, plannerBudgetMs, resolveRunBudgetMs } from './budget.js';
 import { verifyBugs, type VerifyOptions, type VerifyReport } from './verify/index.js';
 import { EventBus, noopBus } from './events.js';
 import { bindAuthProvider, type AuthBindInput } from './auth/bind.js';
@@ -47,7 +47,7 @@ import {
   type ResolvedApplicationContext,
 } from './context.js';
 
-export { plannerBudgetMs, executionReserveMs, CHECK_EXECUTION_RESERVE_MS } from './budget.js';
+export { plannerBudgetMs, executionReserveMs, CHECK_EXECUTION_RESERVE_MS, DEFAULT_RUN_BUDGET_MS, REPORT_FINALIZE_RESERVE_MS } from './budget.js';
 
 export interface MonkeyConfig {
   llm: MonkeyLLMConfig;
@@ -316,8 +316,10 @@ export class Monkey {
 
     const events = opts.events ?? noopBus();
     const charter = this.resolveCharter(opts);
-    const budgetMs = opts.run.totalBudgetMs;
-    const deadlineAt = opts.run.deadlineAt ?? (budgetMs ? Date.now() + budgetMs : undefined);
+    const budgetMs = resolveRunBudgetMs(opts.run.totalBudgetMs);
+    const deadlineAt = opts.run.deadlineAt ?? (Date.now() + budgetMs);
+    const crawlDeadlineAt = crawlPhaseDeadlineAt({ deadlineAt, totalBudgetMs: budgetMs });
+    const runDeadlineAt = flowPhaseDeadlineAt(deadlineAt, budgetMs);
     if (opts.signal?.aborted) {
       return { siteMap: cancelledSiteMap(startUrl), plan: cancelledPlan(startUrl), run: withCancelledOutcome(emptyRun(startUrl)) };
     }
@@ -342,6 +344,7 @@ export class Monkey {
       events,
       signal: opts.signal ?? opts.explore?.signal,
       pageTimeoutMs: opts.explore?.pageTimeoutMs ?? (budgetMs ? BASIC_PRESET.pageTimeoutMs : undefined),
+      deadlineAt: opts.explore?.deadlineAt ?? crawlDeadlineAt,
       context: opts.explore?.context ?? charter?.text,
       ...gate.browser,
     });
@@ -422,7 +425,7 @@ export class Monkey {
       rawRun = await runPlan(testPlan, this.runnerLLM, {
         ...opts.run,
         events,
-        deadlineAt,
+        deadlineAt: runDeadlineAt,
         signal: opts.signal ?? opts.run.signal,
         inbox: opts.run.inbox ?? this.inbox,
         strictOracles: opts.run.strictOracles ?? this.strictOracles,
