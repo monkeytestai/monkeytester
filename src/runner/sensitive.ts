@@ -37,6 +37,8 @@ export interface SubmissionPolicy {
    * values. Hidden fields do not count. Cleared after the action.
    */
   contactEmpty?: boolean;
+  /** Submit-time classification from live form values / POST body. */
+  contactSubmitKind?: 'empty-submit' | 'invalid-email';
   /**
    * Empty-state playbook on a page with no card fields. Payment wording
    * may run so an unhandled 4xx/5xx on the empty submit is observed.
@@ -361,7 +363,36 @@ export function intentFilledMalformedEmail(intent: string): boolean {
 }
 
 function contactValidationObservation(page: Page): string {
+  const kind = policies.get(page)?.contactSubmitKind;
+  if (kind === 'invalid-email') return INVALID_EMAIL_CONTACT_VALIDATION;
+  if (kind === 'empty-submit') return EMPTY_CONTACT_VALIDATION;
   return contactMissingValidationObservation(intents.get(page) || '');
+}
+
+export async function classifyContactSubmit(page: Page, body?: string | null): Promise<'empty-submit' | 'invalid-email'> {
+  const live = await page.evaluate(() => {
+    const fields = Array.from(document.querySelectorAll('input, textarea')) as HTMLInputElement[];
+    const email = fields.find(el => (el.type || '').toLowerCase() === 'email' || /email/i.test(`${el.name || ''} ${el.id || ''} ${el.getAttribute('aria-label') || ''}`));
+    return (email?.value || '').trim();
+  }).catch(() => '');
+  return classifyContactEmail(live || contactEmailFromBody(body));
+}
+
+export function classifyContactSubmitFromBody(body?: string | null): 'empty-submit' | 'invalid-email' {
+  return classifyContactEmail(contactEmailFromBody(body));
+}
+
+function classifyContactEmail(email: string): 'empty-submit' | 'invalid-email' {
+  if (email && (/\bnot-an-email\b/i.test(email) || !email.includes('@'))) return 'invalid-email';
+  return 'empty-submit';
+}
+
+function contactEmailFromBody(body: string | null | undefined): string {
+  if (!body) return '';
+  let text = body;
+  try { text = decodeURIComponent(body.replace(/\+/g, ' ')); } catch { /* keep */ }
+  const match = text.match(/(?:^|[&\n])(?:email|e-mail)=([^&\n]*)/i);
+  return (match?.[1] || '').trim();
 }
 
 /** A step the runner skipped because a contact message would have been sent. */
@@ -536,7 +567,9 @@ export async function blockSensitiveRequest(route: Route, page: Page): Promise<b
     contactActionUrls: contactActions.get(page),
     chatComposer: chatComposerPages.get(page) === true,
   })) {
-    const empty = policy.contactEmpty === true || !submissionHasPayload(body);
+    const kind = policy.contactSubmitKind || classifyContactSubmitFromBody(body);
+    policy.contactSubmitKind = kind;
+    const empty = kind === 'empty-submit' || kind === 'invalid-email' || policy.contactEmpty === true || !submissionHasPayload(body);
     policy.blocked = empty ? `contact-empty ${url}` : `contact ${url}`;
     await route.abort('blockedbyclient').catch(() => {});
     return true;
@@ -624,8 +657,9 @@ async function contactClickRefusal(
   if (chatComposerPages.get(page) || isChatComposer(signals)) return undefined;
   if (!isContactSubmit(signals)) return undefined;
   const filled = await controlFormFilled(page, control?.locator);
+  const policy = policies.get(page);
+  if (policy) policy.contactSubmitKind = await classifyContactSubmit(page);
   if (!filled) {
-    const policy = policies.get(page);
     if (policy) policy.contactEmpty = true;
     return undefined;
   }

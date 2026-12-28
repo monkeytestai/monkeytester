@@ -274,6 +274,7 @@ export function filterJudgeFindings(
     if (navigationClaimContradictedByUrl(finding, input)) return false;
     if (informationalDemoDisclaimer(finding, input)) return false;
     if (uiErrorFromReadOnlyGuard(finding, input)) return false;
+    if (backStaleContentHallucination(finding, input)) return false;
     return true;
   }), input.deterministicErrors);
 }
@@ -709,6 +710,25 @@ function observationDestination(input: StateJudgeInput): string {
     || blob.match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
     || blob.match(/\b(?:urlAfter|landed on|navigated to|opened)\s+(https?:\/\/\S+)/i)?.[1]
     || '';
+}
+
+function backStaleContentHallucination(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  if (!/stale content|still shows|still displays|previous page|article body|← all articles|all articles/i.test(blob)) return false;
+  if (!currentStepIsBack(input.actions) && !/\b(go back|went back|back to the previous)\b/i.test(input.actions.join('\n'))) return false;
+  if (sameRecordedUrl(input.before.url, input.after.url)) return false;
+  const beforeText = `${input.before.visibleText}\n${input.before.headings.join('\n')}`.replace(/\s+/g, ' ').trim();
+  const afterText = `${input.after.visibleText}\n${input.after.headings.join('\n')}`.replace(/\s+/g, ' ').trim();
+  if (!afterText || afterText === beforeText) return false;
+  const markers = claimedStaleMarkers(blob);
+  if (markers.length === 0) return true;
+  return markers.every(marker => !afterText.toLowerCase().includes(marker.toLowerCase()));
+}
+
+function claimedStaleMarkers(blob: string): string[] {
+  const quoted = [...blob.matchAll(/["“]([^"”]{3,80})["”]/g)].map(match => match[1].trim());
+  const extras = ['← All articles', 'All articles'].filter(item => blob.toLowerCase().includes(item.toLowerCase()));
+  return [...quoted, ...extras];
 }
 
 function informationalDemoDisclaimer(finding: StateJudgeFinding, input: StateJudgeInput): boolean {

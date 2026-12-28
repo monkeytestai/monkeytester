@@ -328,8 +328,21 @@ async function explorePage(
         if (status === 403 && stepGuards.length > 0) return false;
         return !url || !isThirdPartyClientNoise(url, pageUrl, status);
       });
+      if (action.tool === 'back' || stepAsksForBrowserBack(`${action.target || ''} ${action.value || ''} ${describeAction(action)}`)) {
+        await settleSPA(page);
+        await page.waitForLoadState('domcontentloaded', { timeout: 1_500 }).catch(() => {});
+      }
       const after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
       after.url = readLiveUrl(page, after.url || pageUrl);
+      if (action.tool === 'back') {
+        const settled = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
+        after.url = readLiveUrl(page, settled.url || after.url);
+        after.visibleText = settled.visibleText;
+        after.headings = settled.headings;
+        after.alerts = settled.alerts;
+        after.controls = settled.controls;
+        after.inputs = settled.inputs;
+      }
       const guardCaused = stepGuards.length > 0 || isGuardBlockPageText(after.visibleText);
       const defect = await inspectUiDefects(page, {
         pageUrl: after.url,
@@ -462,6 +475,13 @@ async function executeExploratoryAction(
       const message = err instanceof Error ? err.message : String(err);
       return { status: 'failed', observation: `Browser Back failed: ${message}` };
     }
+    await settleSPA(page);
+    await page.waitForLoadState('domcontentloaded', { timeout: 1_500 }).catch(() => {});
+    await page.waitForFunction((prior: { url: string; text: string }) => {
+      const url = location.href;
+      const text = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+      return url !== prior.url || text !== prior.text;
+    }, { url: before, text: beforeText.replace(/\s+/g, ' ').trim() }, { timeout: 1_500 }).catch(() => {});
     const after = (() => { try { return page.url(); } catch { return ''; } })();
     const afterText = await page.locator('body').innerText().catch(() => '');
     if (after && before && after === before && afterText.replace(/\s+/g, ' ').trim() === beforeText.replace(/\s+/g, ' ').trim()) {

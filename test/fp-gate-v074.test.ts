@@ -38,6 +38,7 @@ import {
 } from '../src/runner/actions.js';
 import { triage } from '../src/triager/index.js';
 import {
+  classifyContactSubmit,
   contactMissingValidationObservation,
   EMPTY_CONTACT_VALIDATION,
   INVALID_EMAIL_CONTACT_VALIDATION,
@@ -1657,6 +1658,141 @@ describe('round 7. wizard wipe scope and contact observation wording', () => {
     const triaged = triage(run);
     expect(triaged.bugs).toHaveLength(1);
     expect(triaged.bugs[0].observed).toMatch(/empty contact form/i);
+  });
+});
+
+describe('round 8. Back stale-content and submit-time contact classification', () => {
+  it('rejects a Back stale-content claim when the settled Tutorials listing replaced the article', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'Back left stale article content on screen',
+      observed: 'After Back, the page still shows the article body, byline, and "← All articles".',
+      expected: 'Back returns to the Tutorials listing.',
+      severity: 'major',
+      evidence: '← All articles',
+      category: 'navigation',
+    }], {
+      before: state({
+        url: 'https://monkeytest.ai/blog/exploratory-qa-github-actions-preview-prs/',
+        visibleText: 'Exploratory QA article body. ← All articles',
+        headings: ['Exploratory QA'],
+      }),
+      after: state({
+        url: 'https://monkeytest.ai/blog/category/tutorials/',
+        visibleText: '6 articles in Tutorials. Tutorials chip selected.',
+        headings: ['Tutorials'],
+      }),
+      actions: ['Go back to the previous page passed', 'Went back to https://monkeytest.ai/blog/category/tutorials/.'],
+    });
+    expect(filtered).toEqual([]);
+  });
+
+  it('still keeps a Back stale-content bug when the URL did not change', () => {
+    const kept = filterJudgeFindings([{
+      title: 'Back left stale article content on screen',
+      observed: 'After Back, the page still shows the article body and "← All articles".',
+      expected: 'Back returns to the Tutorials listing.',
+      severity: 'major',
+      evidence: '← All articles',
+      category: 'navigation',
+    }], {
+      before: state({
+        url: 'https://monkeytest.ai/blog/exploratory-qa-github-actions-preview-prs/',
+        visibleText: 'Exploratory QA article body. ← All articles',
+      }),
+      after: state({
+        url: 'https://monkeytest.ai/blog/exploratory-qa-github-actions-preview-prs/',
+        visibleText: 'Exploratory QA article body. ← All articles',
+      }),
+      actions: ['Go back to the previous page passed'],
+    });
+    expect(kept).toHaveLength(1);
+  });
+
+  it('classifies empty vs malformed email from live submit-time field values', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const tab = await browser.newPage();
+      await tab.setContent('<form><input type="email" name="email" value=""><textarea name="message"></textarea></form>');
+      expect(await classifyContactSubmit(tab, 'email=&message=')).toBe('empty-submit');
+      await tab.setContent('<form><input type="email" name="email" value="not-an-email"><textarea name="message">Hello</textarea></form>');
+      expect(await classifyContactSubmit(tab, 'email=not-an-email&message=Hello')).toBe('invalid-email');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('does not let upcoming not-an-email steps or flow names override an empty submit-time form', () => {
+    const run: RunResult = {
+      startUrl: 'https://www.bananabeings.com/help',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [
+        {
+          flowId: 'help-contact-form-validation',
+          name: 'help contact form validation',
+          description: 'Submit empty then later try not-an-email',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 1,
+            action: 'Click "Send message"',
+            tool: 'click',
+            status: 'failed',
+            observation: EMPTY_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+        {
+          flowId: 'playbook-empty-submit-help',
+          name: 'Empty submit on /help',
+          description: 'Playbook empty submit',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 2,
+            action: 'Click "Send message"',
+            tool: 'click',
+            status: 'failed',
+            observation: EMPTY_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+        {
+          flowId: 'playbook-invalid-email-help',
+          name: 'Invalid email on /help',
+          description: 'Malformed email',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 5,
+            action: 'Click "Send message"',
+            tool: 'click',
+            status: 'failed',
+            observation: INVALID_EMAIL_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+      ],
+      bugs: [],
+      stats: {
+        flowsTotal: 3, flowsPassed: 0, flowsFailed: 3, flowsBlocked: 0,
+        stepsTotal: 3, stepsPassed: 0, stepsFailed: 3,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    const triaged = triage(run);
+    expect(triaged.bugs).toHaveLength(2);
+    expect(triaged.bugs.filter(bug => /empty contact form/i.test(bug.observed))).toHaveLength(1);
+    expect(triaged.bugs.some(bug => /not-an-email|malformed email/i.test(bug.observed))).toBe(true);
   });
 });
 
