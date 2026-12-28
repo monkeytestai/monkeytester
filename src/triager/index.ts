@@ -222,8 +222,9 @@ function collapseAndScore(run: RunResult): RunResult {
       );
       const httpKey = http ? httpFailureKey(http) : undefined;
       const emptyKey = emptySubmitIdentity(bug, flow, step);
+      const collapseKey = validationCollapseKey(bug, flow, step);
       const existing = (httpKey && byHttp.get(httpKey))
-        || byFingerprint.get(bug.fingerprint)
+        || byFingerprint.get(collapseKey)
         || (emptyKey && byEmptySubmit.get(emptyKey));
 
       if (existing){
@@ -253,7 +254,7 @@ function collapseAndScore(run: RunResult): RunResult {
           };
           byHttp.set(httpKey, bug);
         }
-        byFingerprint.set(bug.fingerprint, bug);
+        byFingerprint.set(collapseKey, bug);
         if (emptyKey) byEmptySubmit.set(emptyKey, bug);
         bugs.push(bug);
         flow.bugIds.push(bug.id);
@@ -461,6 +462,18 @@ function isHttpTarget(target: string | undefined): target is string {
  * also start with `Open <startUrl>`. The same open must not appear twice
  * in a row.
  */
+function validationDefectKind(bug: BugReport, flow: FlowResult, step: StepResult): string {
+  const blob = `${flow.flowId} ${flow.name} ${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed} ${bug.title}`;
+  if (/invalid[- ]email|malformed email|not-an-email/i.test(blob)) return 'invalid-email';
+  if (/empty[- ]submit|empty contact form|leave the form fields empty/i.test(blob)) return 'empty-submit';
+  return '';
+}
+
+function validationCollapseKey(bug: BugReport, flow: FlowResult, step: StepResult): string {
+  const kind = validationDefectKind(bug, flow, step);
+  return kind ? `${bug.fingerprint}|${kind}` : bug.fingerprint;
+}
+
 function emptySubmitIdentity(bug: BugReport, flow: FlowResult, step: StepResult): string | undefined {
   const blob = `${flow.flowId} ${flow.name} ${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed} ${bug.title}`;
   if (/invalid[- ]email|malformed email|not-an-email/i.test(blob)) return undefined;

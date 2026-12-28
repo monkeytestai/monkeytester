@@ -646,7 +646,9 @@ function clickLandedOnActualTarget(finding: StateJudgeFinding, input: StateJudge
   if (!/did not open|didn't open|stayed on|wrong (?:card|page|article)|does not match|did not navigate|still on/i.test(blob)) return false;
   const href = clickedHref(input);
   if (!href) return false;
-  return destinationMatches(input.after.url, href);
+  const landed = landedUrl(input);
+  if (sameRecordedUrl(input.before.url, landed)) return false;
+  return destinationMatches(landed, href);
 }
 
 function navigationClaimContradictedByUrl(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
@@ -654,10 +656,28 @@ function navigationClaimContradictedByUrl(finding: StateJudgeFinding, input: Sta
   if (!/stayed on|did not navigate|didn't navigate|still on|did not leave|url (?:did not|didn't) change|navigation fail|failed to navigate/i.test(blob)) {
     return false;
   }
-  if (sameRecordedUrl(input.before.url, input.after.url)) return false;
+  const landed = landedUrl(input);
+  if (!landed || sameRecordedUrl(input.before.url, landed)) return false;
   const href = clickedHref(input);
-  if (href && destinationMatches(input.after.url, href)) return true;
-  return Boolean(input.after.url && input.before.url && input.after.url !== input.before.url);
+  if (href && destinationMatches(landed, href)) return true;
+  return Boolean(input.before.url && landed !== input.before.url);
+}
+
+function landedUrl(input: StateJudgeInput): string {
+  const observed = observationDestination(input);
+  if (observed && !sameRecordedUrl(input.before.url, observed)
+    && (!input.after.url || sameRecordedUrl(input.before.url, input.after.url))) {
+    return observed;
+  }
+  return input.after.url || observed;
+}
+
+function observationDestination(input: StateJudgeInput): string {
+  const blob = `${input.actions.join('\n')}\n${(input.deterministicErrors || []).join('\n')}`;
+  return blob.match(/Actual: "[^"]+" \((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || blob.match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || blob.match(/\b(?:urlAfter|landed on|navigated to|opened)\s+(https?:\/\/\S+)/i)?.[1]
+    || '';
 }
 
 function informationalDemoDisclaimer(finding: StateJudgeFinding, input: StateJudgeInput): boolean {

@@ -319,7 +319,8 @@ async function explorePage(
       const outcome = await executeExploratoryAction(page, action, opts.stepTimeoutMs ?? 15_000);
       await settleSPA(page);
       await Promise.all(pendingBodies.splice(0)).catch(() => {});
-      const pageUrl = (() => { try { return page.url(); } catch { return pageInfo.url; } })();
+      await settleExploratoryUrl(page, outcome.observation);
+      const pageUrl = readLiveUrl(page, pageInfo.url);
       const stepGuards = guardBlocks.slice(guardBefore);
       const relevantNetwork = networkErrors.filter(line => {
         const url = line.match(/https?:\/\/\S+/)?.[0] || '';
@@ -328,6 +329,7 @@ async function explorePage(
         return !url || !isThirdPartyClientNoise(url, pageUrl, status);
       });
       const after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
+      after.url = readLiveUrl(page, after.url || pageUrl);
       const guardCaused = stepGuards.length > 0 || isGuardBlockPageText(after.visibleText);
       const defect = await inspectUiDefects(page, {
         pageUrl: after.url,
@@ -381,7 +383,7 @@ async function explorePage(
         tool: action.tool === 'back' || action.tool === 'reload' ? 'goto' : action.tool,
         locator,
         ...(storedValue !== undefined ? { value: storedValue } : {}),
-        urlAfter: after.url,
+        urlAfter: readLiveUrl(page, after.url),
         startedAt: new Date().toISOString(),
         durationMs: 0,
         status,
@@ -633,6 +635,33 @@ function slug(url: string): string {
 
 function shortUrl(url: string): string {
   try { return new URL(url).pathname || '/'; } catch { return url; }
+}
+
+function readLiveUrl(page: Page, fallback: string): string {
+  try { return page.url() || fallback; } catch { return fallback; }
+}
+
+async function settleExploratoryUrl(page: Page, observation: string): Promise<void> {
+  const href = observation.match(/Actual: "[^"]+" \((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || observation.match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1];
+  if (!href) return;
+  const current = readLiveUrl(page, '');
+  try {
+    const target = href.startsWith('http') ? new URL(href) : new URL(href, current || 'http://127.0.0.1/');
+    const landed = current ? new URL(current) : undefined;
+    if (landed && landed.origin === target.origin && (landed.pathname.replace(/\/$/, '') || '/') === (target.pathname.replace(/\/$/, '') || '/')) {
+      return;
+    }
+  } catch { /* wait below */ }
+  await page.waitForURL(url => {
+    try {
+      const next = typeof url === 'string' ? new URL(url) : url;
+      const target = href.startsWith('http') ? new URL(href) : new URL(href, next.href);
+      return (next.pathname.replace(/\/$/, '') || '/') === (target.pathname.replace(/\/$/, '') || '/');
+    } catch {
+      return false;
+    }
+  }, { timeout: 1_500 }).catch(() => {});
 }
 
 /** Re-export hint helper so tests can observe extraction from a live page snapshot. */

@@ -1388,6 +1388,168 @@ describe('round 5. remaining engine guardrails', () => {
   });
 });
 
+describe('round 6. stale urlAfter and validation fingerprint split', () => {
+  it('suppresses a stayed-on claim when urlAfter is stale but the observation recorded the clicked href', () => {
+    const filtered = filterJudgeFindings([{
+      title: 'All articles did not navigate',
+      observed: 'After clicking ← All articles, the URL stayed on the article.',
+      expected: '← All articles opens https://monkeytest.ai/blog/.',
+      severity: 'major',
+      evidence: 'https://monkeytest.ai/blog/ai-testing-tool-buyers-guide-website-teams-2026/',
+      category: 'navigation',
+    }], {
+      before: state({
+        url: 'https://monkeytest.ai/blog/ai-testing-tool-buyers-guide-website-teams-2026/',
+        visibleText: 'Buyer guide',
+      }),
+      after: state({
+        url: 'https://monkeytest.ai/blog/ai-testing-tool-buyers-guide-website-teams-2026/',
+        visibleText: 'Buyer guide',
+      }),
+      actions: [
+        'Click "← All articles" passed',
+        'Clicked text:← All articles. Actual: "← All articles" (https://monkeytest.ai/blog/).',
+      ],
+    });
+    expect(filtered).toEqual([]);
+  });
+
+  it('still keeps a stayed-on navigation bug when urlAfter and the observation both stayed put', () => {
+    const kept = filterJudgeFindings([{
+      title: 'All articles did not navigate',
+      observed: 'After clicking ← All articles, the URL stayed on the article.',
+      expected: '← All articles opens the blog index.',
+      severity: 'major',
+      evidence: 'https://monkeytest.ai/blog/ai-testing-tool-buyers-guide-website-teams-2026/',
+      category: 'navigation',
+    }], {
+      before: state({
+        url: 'https://monkeytest.ai/blog/ai-testing-tool-buyers-guide-website-teams-2026/',
+        visibleText: 'Buyer guide',
+      }),
+      after: state({
+        url: 'https://monkeytest.ai/blog/ai-testing-tool-buyers-guide-website-teams-2026/',
+        visibleText: 'Buyer guide',
+      }),
+      actions: [
+        'Click "← All articles" passed',
+        'Clicked text:← All articles. Actual: "← All articles" (https://monkeytest.ai/blog/ai-testing-tool-buyers-guide-website-teams-2026/).',
+      ],
+    });
+    expect(kept).toHaveLength(1);
+  });
+
+  it('keeps empty-submit and invalid-email distinct when both click Send message', () => {
+    const run: RunResult = {
+      startUrl: 'https://www.bananabeings.com/help',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [
+        {
+          flowId: 'playbook-empty-submit-help',
+          name: 'Empty submit on /help',
+          description: 'Playbook empty submit',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 2,
+            action: 'Click "Send message"',
+            tool: 'click',
+            status: 'failed',
+            observation: EMPTY_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+        {
+          flowId: 'playbook-invalid-email-help',
+          name: 'Invalid email on /help',
+          description: 'Malformed email',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 5,
+            action: 'Click "Send message"',
+            tool: 'click',
+            status: 'failed',
+            observation: INVALID_EMAIL_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+      ],
+      bugs: [],
+      stats: {
+        flowsTotal: 2, flowsPassed: 0, flowsFailed: 2, flowsBlocked: 0,
+        stepsTotal: 2, stepsPassed: 0, stepsFailed: 2,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    const triaged = triage(run);
+    expect(triaged.bugs).toHaveLength(2);
+    expect(triaged.bugs.some(bug => /empty contact form/i.test(bug.observed))).toBe(true);
+    expect(triaged.bugs.some(bug => /not-an-email|malformed email/i.test(bug.observed))).toBe(true);
+  });
+
+  it('still collapses planned-flow and playbook empty-submit on the same route', () => {
+    const run: RunResult = {
+      startUrl: 'https://www.bananabeings.com/help',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [
+        {
+          flowId: 'help-contact-empty-submit',
+          name: 'Empty submit on /help',
+          description: 'Submit the help form empty',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 2,
+            action: 'Click "Send message"',
+            tool: 'click',
+            status: 'failed',
+            observation: EMPTY_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+        {
+          flowId: 'playbook-empty-submit-help',
+          name: 'Empty submit on /help',
+          description: 'Playbook empty submit',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 1,
+            action: 'Leave the form fields empty',
+            tool: 'click',
+            status: 'failed',
+            observation: 'No validation message was shown.',
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+      ],
+      bugs: [],
+      stats: {
+        flowsTotal: 2, flowsPassed: 0, flowsFailed: 2, flowsBlocked: 0,
+        stepsTotal: 2, stepsPassed: 0, stepsFailed: 2,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    const triaged = triage(run);
+    expect(triaged.bugs).toHaveLength(1);
+  });
+});
+
 function siteFor(url: string): SiteMap {
   return site([page({ url, title: 'Home' })]);
 }
