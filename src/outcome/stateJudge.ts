@@ -171,18 +171,18 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
         evidence: input.after.url,
         category: 'navigation',
       });
-    } else if (wizardStateWiped(input.before, input.after)) {
-      const wiped = wipedWizardLabels(input.before, input.after);
-      findings.push({
-        title: 'Back wiped previously entered wizard data',
-        observed: wiped.length
-          ? `After returning to the same wizard step, these fields were wiped: ${wiped.join(', ')}.`
-          : 'After returning to the same wizard step, previously entered field values were gone.',
-        expected: 'Back keeps the prior step and the values already entered.',
-        severity: 'major',
-        evidence: wiped.join(', ') || 'wizard-back-state',
-        category: 'interaction',
-      });
+    } else if (currentStepIsBack(input.actions) && wizardFormContext(input.before, input.after)) {
+      const wiped = wipedWizardLabels(input.before, input.after, input.actions);
+      if (wiped.length > 0) {
+        findings.push({
+          title: 'Back wiped previously entered wizard data',
+          observed: `After returning to the same wizard step, these fields were wiped: ${wiped.join(', ')}.`,
+          expected: 'Back keeps the prior step and the values already entered.',
+          severity: 'major',
+          evidence: wiped.join(', ') || 'wizard-back-state',
+          category: 'interaction',
+        });
+      }
     }
   }
 
@@ -419,16 +419,47 @@ function countFromState(state: CompactPageState): number | undefined {
   return undefined;
 }
 
-function wizardStateWiped(before: CompactPageState, after: CompactPageState): boolean {
-  return wipedWizardLabels(before, after).length > 0;
+function currentStepIsBack(actions: string[]): boolean {
+  const current = currentStepText(actions);
+  return /(?:\bgo back\b|\bback to the previous\b|click\s+"(?:back|previous|prev)"|click the visible back button|return to the wizard step|went back)/.test(current);
 }
 
-function wipedWizardLabels(before: CompactPageState, after: CompactPageState): string[] {
+function currentStepText(actions: string[]): string {
+  for (let i = actions.length - 1; i >= 0; i--) {
+    const line = (actions[i] || '').toLowerCase();
+    if (/\b(click|fill|press|go back|reload|goto|open|return to the wizard)\b/.test(line)) return line;
+  }
+  return lastActionLine(actions);
+}
+
+function wizardFormContext(before: CompactPageState, after: CompactPageState): boolean {
+  const inputs = [...before.inputs, ...after.inputs];
+  const searchOnly = inputs.length > 0 && inputs.every(item => isSearchField(item));
+  if (searchOnly || before.inputs.filter(item => !isSearchField(item)).length < 2) return false;
+  const blob = `${before.visibleText} ${after.visibleText} ${before.headings.join(' ')} ${after.headings.join(' ')} ${before.controls.map(item => item.label).join(' ')}`;
+  return /\b(wizard|step\s*\d|multi-?step|checkout|continue|next step)\b/i.test(blob)
+    || before.inputs.filter(item => !isSearchField(item)).length >= 2;
+}
+
+function isSearchField(item: { type?: string; label?: string; name?: string }): boolean {
+  return (item.type || '') === 'search' || /\b(search|query|^q$)\b/i.test(`${item.label || ''} ${item.name || ''}`);
+}
+
+function currentStepClearedField(actions: string[], label: string): boolean {
+  const current = currentStepText(actions);
+  if (!/\b(fill|clear|empty)\b/.test(current)) return false;
+  if (!/(?:with\s+""|with\s+''|cleared|empty)/.test(current) && !/\bwith\s+$/.test(current)) return false;
+  if (!label) return /fill/.test(current);
+  return current.includes(label.toLowerCase()) || /fill/.test(current);
+}
+
+function wipedWizardLabels(before: CompactPageState, after: CompactPageState, actions: string[] = []): string[] {
   const wiped: string[] = [];
   for (const input of before.inputs) {
     const value = (input.value || '').trim();
     if (value.length < 3) continue;
     const label = (input.label || input.name || '').trim();
+    if (currentStepClearedField(actions, label)) continue;
     const match = after.inputs.find(item => (item.label || item.name || '').trim().toLowerCase() === label.toLowerCase());
     if (match) {
       if ((match.value || '').trim() !== value) wiped.push(label || value);

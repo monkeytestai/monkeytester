@@ -463,9 +463,11 @@ function isHttpTarget(target: string | undefined): target is string {
  * in a row.
  */
 function validationDefectKind(bug: BugReport, flow: FlowResult, step: StepResult): string {
-  const blob = `${flow.flowId} ${flow.name} ${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed} ${bug.title}`;
-  if (/invalid[- ]email|malformed email|not-an-email/i.test(blob)) return 'invalid-email';
-  if (/empty[- ]submit|empty contact form|leave the form fields empty/i.test(blob)) return 'empty-submit';
+  const blob = `${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed}`;
+  if (/\bnot-an-email\b|malformed email/i.test(blob)) return 'invalid-email';
+  if (/empty[- ]submit|empty contact form|leave the form fields empty/i.test(`${blob} ${flow.steps.map(item => item.action).join(' ')}`)) {
+    return 'empty-submit';
+  }
   return '';
 }
 
@@ -475,8 +477,8 @@ function validationCollapseKey(bug: BugReport, flow: FlowResult, step: StepResul
 }
 
 function emptySubmitIdentity(bug: BugReport, flow: FlowResult, step: StepResult): string | undefined {
-  const blob = `${flow.flowId} ${flow.name} ${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed} ${bug.title}`;
-  if (/invalid[- ]email|malformed email|not-an-email/i.test(blob)) return undefined;
+  const blob = `${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed} ${flow.steps.map(item => item.action).join(' ')}`;
+  if (/\bnot-an-email\b|malformed email/i.test(blob)) return undefined;
   if (!/empty[- ]submit|empty contact form|leave the form fields empty|no client-side validation|no validation message was shown/i.test(blob)) {
     return undefined;
   }

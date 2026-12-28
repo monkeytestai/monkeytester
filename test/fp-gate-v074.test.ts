@@ -912,6 +912,7 @@ describe('round 3. background 403s, guard reloads, and invalid-email copy', () =
 
   it('describes an invalid-email contact submit as malformed email, not an empty form', () => {
     expect(contactMissingValidationObservation('Invalid email on /help Fill the "Email" field not-an-email')).toBe(INVALID_EMAIL_CONTACT_VALIDATION);
+    expect(contactMissingValidationObservation('help contact form validation invalid email\nClick "Send message"')).toBe(EMPTY_CONTACT_VALIDATION);
     expect(INVALID_EMAIL_CONTACT_VALIDATION).toMatch(/malformed email|not-an-email/i);
     expect(INVALID_EMAIL_CONTACT_VALIDATION).not.toMatch(/empty contact form/i);
     expect(contactMissingValidationObservation('Empty submit on /help')).toBe(EMPTY_CONTACT_VALIDATION);
@@ -1547,6 +1548,115 @@ describe('round 6. stale urlAfter and validation fingerprint split', () => {
     };
     const triaged = triage(run);
     expect(triaged.bugs).toHaveLength(1);
+  });
+});
+
+describe('round 7. wizard wipe scope and contact observation wording', () => {
+  it('does not treat a deliberate empty search fill as Back wiping wizard data', () => {
+    const findings = deterministicStateFindings({
+      before: state({
+        url: 'https://www.bananabeings.com/search?q=zzz-no-match',
+        visibleText: 'No results for zzz-no-match',
+        inputs: [{ type: 'search', label: 'Search tees', name: 'q', value: 'zzz-no-match' }],
+      }),
+      after: state({
+        url: 'https://www.bananabeings.com/search?q=zzz-no-match',
+        visibleText: 'No results for zzz-no-match',
+        inputs: [{ type: 'search', label: 'Search tees', name: 'q', value: '' }],
+      }),
+      actions: [
+        'Go back to the previous page passed',
+        'Fill "Search tees" with "" passed',
+      ],
+    });
+    expect(findings.some(item => /wiped previously entered wizard data/i.test(item.title))).toBe(false);
+  });
+
+  it('still flags Back that actually clears previously entered wizard fields', () => {
+    const findings = deterministicStateFindings({
+      before: state({
+        url: 'https://shop.example/checkout',
+        visibleText: 'Checkout step 2 Continue',
+        headings: ['Checkout'],
+        inputs: [
+          { type: 'text', label: 'Full name', name: 'name', value: 'Ada Lovelace' },
+          { type: 'email', label: 'Email', name: 'email', value: 'ada@example.com' },
+        ],
+        controls: [{ kind: 'button', label: 'Back' }, { kind: 'button', label: 'Continue' }],
+      }),
+      after: state({
+        url: 'https://shop.example/checkout',
+        visibleText: 'Checkout step 2 Continue',
+        headings: ['Checkout'],
+        inputs: [
+          { type: 'text', label: 'Full name', name: 'name', value: '' },
+          { type: 'email', label: 'Email', name: 'email', value: '' },
+        ],
+        controls: [{ kind: 'button', label: 'Back' }, { kind: 'button', label: 'Continue' }],
+      }),
+      actions: ['Click the visible Back button passed'],
+    });
+    expect(findings.some(item => /wiped previously entered wizard data/i.test(item.title))).toBe(true);
+  });
+
+  it('uses empty-submit wording when the flow name mentions invalid email but no malformed value was filled', () => {
+    expect(contactMissingValidationObservation('help contact form validation invalid email\nLeave the form fields empty\nClick "Send message"')).toBe(EMPTY_CONTACT_VALIDATION);
+    expect(contactMissingValidationObservation('Fill the "Email" field not-an-email\nClick "Send message"')).toBe(INVALID_EMAIL_CONTACT_VALIDATION);
+  });
+
+  it('collapses a planned empty /help submit with the playbook empty-submit bug', () => {
+    const run: RunResult = {
+      startUrl: 'https://www.bananabeings.com/help',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      flows: [
+        {
+          flowId: 'help-contact-form-validation',
+          name: 'help contact form validation invalid email',
+          description: 'Submit the help form',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 1,
+            action: 'Click "Send message"',
+            tool: 'click',
+            status: 'failed',
+            observation: EMPTY_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+        {
+          flowId: 'playbook-empty-submit-help',
+          name: 'Empty submit on /help',
+          description: 'Playbook empty submit',
+          kind: 'edge_case',
+          startUrl: 'https://www.bananabeings.com/help',
+          status: 'failed',
+          steps: [{
+            index: 2,
+            action: 'Click "Send message"',
+            tool: 'click',
+            status: 'failed',
+            observation: EMPTY_CONTACT_VALIDATION,
+            error: 'missing-validation',
+          }],
+          bugIds: [],
+          severityIfFails: 'major',
+        },
+      ],
+      bugs: [],
+      stats: {
+        flowsTotal: 2, flowsPassed: 0, flowsFailed: 2, flowsBlocked: 0,
+        stepsTotal: 2, stepsPassed: 0, stepsFailed: 2,
+        bugsCritical: 0, bugsMajor: 0, bugsMinor: 0,
+      },
+    };
+    const triaged = triage(run);
+    expect(triaged.bugs).toHaveLength(1);
+    expect(triaged.bugs[0].observed).toMatch(/empty contact form/i);
   });
 });
 

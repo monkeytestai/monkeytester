@@ -347,8 +347,17 @@ export function contactAbortOutcome(page: Page, prior?: string): ContactAbortOut
 }
 
 export function contactMissingValidationObservation(intent: string): string {
-  if (/not-an-email|invalid[- ]email|malformed email/i.test(intent || '')) return INVALID_EMAIL_CONTACT_VALIDATION;
+  if (intentFilledMalformedEmail(intent)) return INVALID_EMAIL_CONTACT_VALIDATION;
   return EMPTY_CONTACT_VALIDATION;
+}
+
+/** True only when a step actually filled a malformed email value. Flow-name keywords do not count. */
+export function intentFilledMalformedEmail(intent: string): boolean {
+  const text = intent || '';
+  if (/\bnot-an-email\b/i.test(text)) return true;
+  const filled = text.match(/fill(?:ed)?(?:\s+in)?(?:\s+the)?\s+["“]?email["”]?(?:\s+field)?(?:\s+with)?\s+["“]?([^\s"”]+)/i);
+  const value = (filled?.[1] || '').trim();
+  return Boolean(value) && value !== '""' && value !== "''" && !value.includes('@');
 }
 
 function contactValidationObservation(page: Page): string {
