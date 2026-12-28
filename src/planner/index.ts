@@ -167,6 +167,7 @@ Hard rules:
   - Do NOT invent hardcoded counters or badge numbers such as "View cart (1)" or "Cart: 1". Prefer observable_response (the count or page state changed) or element_visible for a control the crawl already showed.
   - Do NOT assert a mandatory validation error on an optional or secondary field (coupon, promo code, voucher, gift card, referral) unless the crawl showed that field is required or the flow is an explicit empty-submit of a required field.
   - A click that opens a listed product or detail page is a successful navigation. Do not treat /shop -> /product/... as an unexpected failure, and do not use url_unchanged for that click.
+  - After a search, accept either a search-results URL or a direct redirect to a matching article or item page whose title or content matches the query. Do not require the URL to contain search=.
   - When the budget allows, include realistic edge cases on crawled controls only: click a visible quick-prompt or sample button on a chat or assistant page; use quantity increment or decrement; try a valid and an invalid discount or coupon on a cart; use step-back on a multi-step form. Do not invent a control the crawl did not show. Do not violate the deny-list.
   - ${playbookPromptRules()}
   - Prefer visible labels from the crawl ("Apply now", "Check eligibility") over CSS selectors.

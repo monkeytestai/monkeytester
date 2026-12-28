@@ -236,7 +236,8 @@ function classifyFlow(input: FlowResult): FlowResult {
   const flow = relieveTextFieldUrlMiss(input);
   const contactBlocked = flow.outcome_reason === 'contact_submit_blocked' || flow.steps.some(isContactSubmitBlock);
   const requestBlocked = flow.outcome_reason === 'request_blocked' || flow.steps.some(isRequestBlockedStep);
-  const otherFailure = flow.steps.some(step => step.status === 'failed' && !isContactSubmitBlock(step) && !isRequestBlockedStep(step));
+  const guardBlocked = flow.steps.some(step => isRequestBlockedStep(step) || /read-only guard|mutating-method/i.test(`${step.observation || ''}\n${step.error || ''}`));
+  const otherFailure = flow.steps.some(step => step.status === 'failed' && !isContactSubmitBlock(step) && !isRequestBlockedStep(step) && !/read-only guard|mutating-method/i.test(`${step.observation || ''}\n${step.error || ''}`));
   if (contactBlocked && !otherFailure) {
     return {
       ...flow,
@@ -246,7 +247,7 @@ function classifyFlow(input: FlowResult): FlowResult {
       outcome_detail: flowDetail('contact_submit_blocked', flow),
     };
   }
-  if (requestBlocked && !otherFailure) {
+  if ((requestBlocked || guardBlocked) && !otherFailure) {
     return {
       ...flow,
       status: 'inconclusive',

@@ -12,6 +12,7 @@ import type { LLM } from '../llm/index.js';
 import type { CompactPageState } from '../explorer/observe.js';
 import { visibleTextDiff } from '../explorer/observe.js';
 import { applicationContextBlock } from '../context.js';
+import { isBackgroundPrefetchOrTelemetry, isThirdPartyClientNoise } from '../checks/party.js';
 
 export interface StateJudgeInput {
   before: CompactPageState;
@@ -31,8 +32,9 @@ export interface StateJudgeFinding {
   category: string;
 }
 
-const VALIDATION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|must be|please enter|try again|unable to|rejected|denied|malformed|valid email|enter a valid)\b/i;
-const EMPTY_LIST = /\b(no results|no items|nothing found|0 results|empty|your cart is empty)\b/i;
+const VALIDATION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|must be|please enter|please fill|fill out this field|try again|unable to|rejected|denied|malformed|valid email|enter a valid)\b/i;
+const EMPTY_LIST = /\b(no results|no items|nothing found|0 results|0\s+\w+\s+for|empty|your cart is empty|no matches|did not match)\b/i;
+const CART_COUNT = /\b(?:cart|bag|basket)\s*\(?\s*(\d+)\s*\)?/i;
 const SUCCESS = /\b(thank you|thanks|success|submitted|confirmed|order placed|booking confirmed|message sent)\b/i;
 const PERSIST_TOKEN = /monkeytester persistence probe/i;
 const ZERO_STAY = /\b(0\s*nights?|\$0(?:\.00)?|total\s*\$?0(?:\.00)?)\b/i;
@@ -55,7 +57,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
   const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
   const beforeText = `${input.before.visibleText}\n${input.before.alerts.join('\n')}`;
 
-  const nan = afterText.match(/\$?\bNaN\b/) || afterText.match(/\bInfinity\b/);
+  const nan = afterText.match(/\$?\bNaN\b/) || numericInfinityHit(afterText, input.after);
   if (nan) {
     findings.push({
       title: 'Visible total or quantity is not a number',
@@ -81,7 +83,16 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
 
   const beforeLog = (input.before.messageLog || '').trim();
   const afterLog = (input.after.messageLog || '').trim();
-  if (/\breload\b/.test(actions) && PERSIST_TOKEN.test(beforeText) && !PERSIST_TOKEN.test(afterText) && !VALIDATION.test(afterText)) {
+  if (/\breload\b/.test(actions) && cartStateLost(input.before, input.after) && !VALIDATION.test(afterText)) {
+    findings.push({
+      title: 'Cart contents lost after reload',
+      observed: 'The cart count that was visible before reload was gone afterwards.',
+      expected: 'Reload keeps the cart count, or the page explains why it was cleared.',
+      severity: 'major',
+      evidence: 'cart-reload-persistence',
+      category: 'interaction',
+    });
+  } else if (/\breload\b/.test(actions) && PERSIST_TOKEN.test(beforeText) && !PERSIST_TOKEN.test(afterText) && !VALIDATION.test(afterText)) {
     findings.push({
       title: 'Created state disappeared after reload',
       observed: 'A value created on the page was gone after reload, with no error message.',
@@ -90,7 +101,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
       evidence: 'reload-persistence',
       category: 'interaction',
     });
-  } else if (/\breload\b/.test(actions) && beforeLog.length >= 8 && !afterLog.includes(beforeLog.slice(0, 24)) && !VALIDATION.test(afterText)) {
+  } else if (performedReloadOrBack(actions) && pageHasChat(input.before) && beforeLog.length >= 8 && !afterLog.includes(beforeLog.slice(0, 24)) && !VALIDATION.test(afterText)) {
     findings.push({
       title: 'Chat messages disappeared after reload',
       observed: 'Messages that were visible in the chat log before reload were gone afterwards.',
@@ -101,7 +112,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
     });
   }
 
-  if (/\b(clear|reset)\b/.test(actions) && listHadItems(input.before) && restoredListBroken(input.before, input.after)) {
+  if (currentStepIsClear(input) && listHadItems(input.before) && restoredListBroken(input.before, input.after)) {
     findings.push({
       title: 'Clear left the list empty',
       observed: 'After Clear/Reset, the page showed an empty or broken list even though items were visible before the search or filter.',
@@ -160,18 +171,18 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
         evidence: input.after.url,
         category: 'navigation',
       });
-    } else if (wizardStateWiped(input.before, input.after)) {
-      const wiped = wipedWizardLabels(input.before, input.after);
-      findings.push({
-        title: 'Back wiped previously entered wizard data',
-        observed: wiped.length
-          ? `After returning to the same wizard step, these fields were wiped: ${wiped.join(', ')}.`
-          : 'After returning to the same wizard step, previously entered field values were gone.',
-        expected: 'Back keeps the prior step and the values already entered.',
-        severity: 'major',
-        evidence: wiped.join(', ') || 'wizard-back-state',
-        category: 'interaction',
-      });
+    } else if (currentStepIsBack(input.actions) && wizardFormContext(input.before, input.after)) {
+      const wiped = wipedWizardLabels(input.before, input.after, input.actions);
+      if (wiped.length > 0) {
+        findings.push({
+          title: 'Back wiped previously entered wizard data',
+          observed: `After returning to the same wizard step, these fields were wiped: ${wiped.join(', ')}.`,
+          expected: 'Back keeps the prior step and the values already entered.',
+          severity: 'major',
+          evidence: wiped.join(', ') || 'wizard-back-state',
+          category: 'interaction',
+        });
+      }
     }
   }
 
@@ -211,7 +222,16 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
   const discount = discountWentWrong(input.before, input.after, actions);
   if (discount) findings.push(discount);
 
-  const http = (input.after.networkErrors || []).find(item => /\b(5\d\d|403)\b/.test(item));
+  const http = (input.after.networkErrors || []).find(item => {
+    if (!/\b(5\d\d|403|401)\b/.test(item)) return false;
+    const url = item.match(/https?:\/\/\S+/)?.[0] || '';
+    const status = Number((item.match(/\b(401|403|5\d\d)\b/) || [])[1]);
+    const pageUrl = input.after.url || input.before.url;
+    if (url && isThirdPartyClientNoise(url, pageUrl, status)) return false;
+    if (url && (status === 401 || status === 403) && isBackgroundPrefetchOrTelemetry(url, pageUrl)) return false;
+    if (status === 403 && /read-only guard|mutating-method|request_blocked/i.test(`${item}\n${afterText}`)) return false;
+    return /\b(5\d\d|403)\b/.test(item);
+  });
   if (http && /\b(click|submit|fill|happy)\b/.test(actions) && !VALIDATION.test(afterText)) {
     findings.push({
       title: 'Happy-path action failed with an HTTP error',
@@ -241,6 +261,22 @@ export function filterJudgeFindings(
     if (/about:blank/i.test(`${blob}\n${input.after.url}`)) return false;
     if (/\bexactly \d+ items?\b/i.test(blob) && !/\b(NaN|Infinity|negative|total)\b/i.test(blob)) return false;
     if (!finding.evidence.trim() || !finding.observed.trim()) return false;
+    if (/\b(401|403)\b/.test(blob) && /youtube|vimeo|google-analytics|googletagmanager|cdn-cgi\/rum|plausible|segment|mixpanel|doubleclick|recaptcha|_rsc=|prefetch/i.test(blob)) {
+      return false;
+    }
+    if (/\b(contact_submit_blocked|request_blocked|inconclusive)\b/i.test(`${blob}\n${(input.deterministicErrors || []).join('\n')}`)) {
+      return false;
+    }
+    if (hallucinatedPersistenceClaim(finding, input)) return false;
+    if (searchRelevanceFromTitleOnly(finding, input)) return false;
+    if (blamesSkippedStep(finding, input)) return false;
+    if (clickLandedOnActualTarget(finding, input)) return false;
+    if (navigationClaimContradictedByUrl(finding, input)) return false;
+    if (informationalDemoDisclaimer(finding, input)) return false;
+    if (uiErrorFromReadOnlyGuard(finding, input)) return false;
+    if (backStaleContentHallucination(finding, input)) return false;
+    if (fillOnlySearchHallucination(finding, input)) return false;
+    if (clickWrongContentHallucination(finding, input)) return false;
     return true;
   }), input.deterministicErrors);
 }
@@ -256,6 +292,11 @@ export async function judgeStateDelta(llm: LLM | undefined, input: StateJudgeInp
 Never report a working validation error (for example rejecting an invalid promo code with a clear error message).
 Never report speculative missing features.
 Never guess exact item counts unless they contradict observed math or state.
+Never claim chat, cart, or form persistence disappeared unless the last action was a reload or Back and that feature was actually present before it.
+Never report irrelevant search results just because a card title lacks the query substring. Check visible category, tags, description, and metadata, or open a result. Stylized product names whose category or description matches the query are not bugs. Flag search relevance only when results clearly contradict the query (wrong category, error, or garbage).
+Never file informational footer copy or explicit demo/sandbox mode disclaimers (for example "Demo shop", "Bug mode", environment notices) as a bug when there is no crash, broken UI, or functional failure.
+Trust the recorded after URL. If the URL changed and matches the clicked link href, do not claim the page stayed put or failed to navigate.
+If a UI error followed a read-only guard 403 on a mutating request, that outcome is inconclusive, not a site bug.
 If nothing is clearly broken, return {"bugs":[]}.${input.context?.trim() ? `\n${applicationContextBlock(input.context)}\nA charter-stated business invariant may explain why an observed DOM, network, or UI state is a defect. Never report a bug from the charter alone.` : ''}`,
       prompt: `Actions:\n${input.actions.join('\n') || '(none)'}
 
@@ -381,16 +422,57 @@ function countFromState(state: CompactPageState): number | undefined {
   return undefined;
 }
 
-function wizardStateWiped(before: CompactPageState, after: CompactPageState): boolean {
-  return wipedWizardLabels(before, after).length > 0;
+function currentStepIsClear(input: StateJudgeInput): boolean {
+  const current = currentStepText(input.actions);
+  if (/\b(clear|reset)\b/.test(current)) return true;
+  const search = input.after.inputs.find(item =>
+    (item.type || '') === 'search' || /\b(search|query|filter|q)\b/i.test(`${item.label || ''} ${item.name || ''}`),
+  );
+  const empty = !(search?.value || '').trim();
+  return empty && /\b(fill|press enter)\b/.test(current) && !/\bwith\s+["“][^"”]+["”]/.test(current);
 }
 
-function wipedWizardLabels(before: CompactPageState, after: CompactPageState): string[] {
+function currentStepIsBack(actions: string[]): boolean {
+  const current = currentStepText(actions);
+  return /(?:\bgo back\b|\bback to the previous\b|click\s+"(?:back|previous|prev)"|click the visible back button|return to the wizard step|went back)/.test(current);
+}
+
+function currentStepText(actions: string[]): string {
+  for (let i = actions.length - 1; i >= 0; i--) {
+    const line = (actions[i] || '').toLowerCase();
+    if (/\b(click|fill|press|go back|reload|goto|open|return to the wizard)\b/.test(line)) return line;
+  }
+  return lastActionLine(actions);
+}
+
+function wizardFormContext(before: CompactPageState, after: CompactPageState): boolean {
+  const inputs = [...before.inputs, ...after.inputs];
+  const searchOnly = inputs.length > 0 && inputs.every(item => isSearchField(item));
+  if (searchOnly || before.inputs.filter(item => !isSearchField(item)).length < 2) return false;
+  const blob = `${before.visibleText} ${after.visibleText} ${before.headings.join(' ')} ${after.headings.join(' ')} ${before.controls.map(item => item.label).join(' ')}`;
+  return /\b(wizard|step\s*\d|multi-?step|checkout|continue|next step)\b/i.test(blob)
+    || before.inputs.filter(item => !isSearchField(item)).length >= 2;
+}
+
+function isSearchField(item: { type?: string; label?: string; name?: string }): boolean {
+  return (item.type || '') === 'search' || /\b(search|query|^q$)\b/i.test(`${item.label || ''} ${item.name || ''}`);
+}
+
+function currentStepClearedField(actions: string[], label: string): boolean {
+  const current = currentStepText(actions);
+  if (!/\b(fill|clear|empty)\b/.test(current)) return false;
+  if (!/(?:with\s+""|with\s+''|cleared|empty)/.test(current) && !/\bwith\s+$/.test(current)) return false;
+  if (!label) return /fill/.test(current);
+  return current.includes(label.toLowerCase()) || /fill/.test(current);
+}
+
+function wipedWizardLabels(before: CompactPageState, after: CompactPageState, actions: string[] = []): string[] {
   const wiped: string[] = [];
   for (const input of before.inputs) {
     const value = (input.value || '').trim();
     if (value.length < 3) continue;
     const label = (input.label || input.name || '').trim();
+    if (currentStepClearedField(actions, label)) continue;
     const match = after.inputs.find(item => (item.label || item.name || '').trim().toLowerCase() === label.toLowerCase());
     if (match) {
       if ((match.value || '').trim() !== value) wiped.push(label || value);
@@ -402,16 +484,107 @@ function wipedWizardLabels(before: CompactPageState, after: CompactPageState): s
   return wiped;
 }
 
+export function isExplicitEmptySearchResult(text: string, url = ''): boolean {
+  if (EMPTY_LIST.test(text)) return true;
+  if (/\b0\s+(?:results?|tees?|items?|products?|matches)\b/i.test(text)) return true;
+  let decoded = url;
+  try { decoded = decodeURIComponent(url); } catch { /* keep */ }
+  if (/special:search/i.test(decoded) && /(?:\?|&)search=(?:&|$)/i.test(decoded)) return true;
+  if (/\/search\b/i.test(url) && /[?&]q=$/i.test(url)) return true;
+  return false;
+}
+
+export function cartCountFromText(text: string): number | undefined {
+  const match = text.match(CART_COUNT);
+  if (!match) return undefined;
+  return Number(match[1]);
+}
+
+function cartStateLost(before: CompactPageState, after: CompactPageState): boolean {
+  const beforeCount = cartCountFromText(`${before.visibleText} ${before.counts.join(' ')}`);
+  if (beforeCount === undefined || beforeCount < 1) return false;
+  const afterBlob = `${after.visibleText} ${after.counts.join(' ')}`;
+  const afterCount = cartCountFromText(afterBlob);
+  if (afterCount !== undefined && afterCount >= 1) return false;
+  if (CART_COUNT.test(afterBlob) && /[1-9]/.test(afterBlob.match(CART_COUNT)?.[1] || '')) return false;
+  return afterCount === 0 || afterCount === undefined;
+}
+
+function numericInfinityHit(text: string, state: CompactPageState): RegExpMatchArray | null {
+  const labeled = text.match(/(?:[$€£₹]\s*-?Infinity\b|\b(?:total|subtotal|price|qty|quantity|cart|discount|count|amount)\b\s*[:\-]?\s*-?\$?Infinity\b|-?Infinity\s*%)/i);
+  if (labeled) return labeled;
+  const totals = (state.totals || []).join(' ');
+  const fromTotals = totals.match(/-?Infinity\b/);
+  if (fromTotals) return fromTotals;
+  return null;
+}
+
+function lastActionLine(actions: string[]): string {
+  return (actions[actions.length - 1] || '').toLowerCase();
+}
+
+function performedReloadOrBack(actions: string): boolean {
+  return /\b(reload|go back|went back|back to the previous)\b/.test(actions);
+}
+
+function pageHasChat(state: CompactPageState): boolean {
+  const blob = `${state.visibleText} ${state.headings.join(' ')} ${state.controls.map(item => item.label).join(' ')} ${state.inputs.map(item => `${item.label || ''} ${item.name || ''}`).join(' ')}`;
+  return /\b(chat|assistant|conversation|type a message)\b/i.test(blob);
+}
+
+function hallucinatedPersistenceClaim(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}\n${finding.category}`;
+  if (!/\b(reload|persist|disappeared|vanished|lost after)\b/i.test(blob)) return false;
+  const actions = input.actions.join('\n').toLowerCase();
+  if (!performedReloadOrBack(actions)) return true;
+  if (/\bchat\b/i.test(blob) && !pageHasChat(input.before)) return true;
+  if (/\bcart\b/i.test(blob) && cartCountFromText(`${input.before.visibleText} ${input.before.counts.join(' ')}`) === undefined) return true;
+  return false;
+}
+
+function searchRelevanceFromTitleOnly(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  if (!/\b(irrelevant|unrelated|does not match|not related|wrong (?:product|result)|search relevance)\b/i.test(blob)) return false;
+  const actions = input.actions.join('\n');
+  if (!/\b(search|query|fill the)\b/i.test(actions)) return false;
+  const quoted = [...actions.matchAll(/["“]([^"”]{2,40})["”]/g)].map(match => match[1].trim()).filter(Boolean);
+  const filled = actions.match(/\b(?:search(?:ed|ing)?|query|fill(?:ed)?)\b[^.\n]{0,40}\b([a-z0-9][\w-]{1,30})\b/i);
+  const term = (quoted.find(item => !/^(search|submit|enter|free)$/i.test(item)) || filled?.[1] || '').toLowerCase();
+  if (!term) return false;
+  const hay = `${input.after.visibleText}\n${input.after.headings.join('\n')}\n${input.after.alerts.join('\n')}`.toLowerCase();
+  if (hay.includes(term)) return true;
+  return false;
+}
+
 function staleSearchAfterClear(input: StateJudgeInput): boolean {
   const actions = input.actions.join('\n').toLowerCase();
+  const last = currentStepText(input.actions);
+  if (!currentStepIsClear(input)) return false;
   if (!/\b(search|press enter|fill the)\b/.test(actions)) return false;
+  // A later filter/category/tab click is a new filter, not a stale clear.
+  if (/\bclick\b/.test(last) && !/\b(clear|reset)\b/.test(last)) return false;
+  if (/\b(clear|reset)\b/.test(last) === false && !/\b(press enter|fill the)\b/.test(last) && /\bclick\b/.test(actions) && /\bclear\b/.test(actions)) {
+    return false;
+  }
+  const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
+  if (isExplicitEmptySearchResult(afterText, input.after.url)) return false;
+  if (/\b(fill|type)\b/.test(last) && !currentStepIsClear(input) && (input.after.inputs.some(item => (item.value || '').trim()))) return false;
   const search = input.after.inputs.find(item =>
     (item.type || '') === 'search' || /\b(search|query|filter|q)\b/i.test(`${item.label || ''} ${item.name || ''}`),
   );
-  if (!search || (search.value || '').trim()) return false;
+  const query = (search?.value || '').trim();
+  // A submitted query that correctly returns zero hits is not a stale clear.
+  if (query) return false;
+  if (!search) return false;
   if (/\bclear filters?\b/.test(actions) && !restoredListBroken(input.before, input.after) && listsMatch(input.before, input.after)) {
     return false;
   }
+  // Empty-query submit that landed on a dedicated search page is valid.
+  if (!query && /(?:special:search|\/search\b)/i.test(input.after.url) && !/\bclear\b/.test(actions)) {
+    return false;
+  }
+  // Judge Clear from the state immediately after Clear, not a later filter.
+  if (/\bclear\b/.test(actions) && !/\b(clear|reset|press enter|fill the)\b/.test(last)) return false;
   const beforeCount = input.before.itemCount ?? countFromState(input.before);
   const afterCount = input.after.itemCount ?? countFromState(input.after);
   if (beforeCount !== undefined && afterCount !== undefined && beforeCount > 0 && afterCount > 0 && afterCount < beforeCount) {
@@ -457,7 +630,21 @@ function createdItemMissing(input: StateJudgeInput, afterText: string): boolean 
   return !/qa created item/i.test(`${afterText}\n${input.after.messageLog || ''}\n${values}`);
 }
 
+function fillStepSkipped(input: StateJudgeInput): boolean {
+  const blob = `${input.actions.join('\n')}\n${(input.deterministicErrors || []).join('\n')}`.toLowerCase();
+  return /\bfill\b/.test(blob) && /\b(skipped|unresolved|could not interpret|locator-unresolved|did not change|still empty)\b/.test(blob);
+}
+
+function nativeConstraintBlocked(input: StateJudgeInput, afterText: string): boolean {
+  if (VALIDATION.test(afterText)) return true;
+  if (/please fill out this field|constraint validation|:invalid|validationMessage/i.test(afterText)) return true;
+  if (input.after.alerts.some(item => VALIDATION.test(item) || /please fill out this field/i.test(item))) return true;
+  return false;
+}
+
 function malformedEmailAccepted(input: StateJudgeInput, afterText: string): boolean {
+  if (fillStepSkipped(input)) return false;
+  if (nativeConstraintBlocked(input, afterText)) return false;
   if (VALIDATION.test(afterText)) return false;
   if (SUCCESS.test(afterText)) return true;
   return false;
@@ -488,4 +675,144 @@ function summarise(state: CompactPageState): Record<string, unknown> {
     consoleErrors: state.consoleErrors,
     networkErrors: state.networkErrors,
   };
+}
+
+function blamesSkippedStep(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const actions = input.actions.join('\n');
+  if (!/\bskipped\b/i.test(actions)) return false;
+  const last = lastActionLine(input.actions);
+  if (!/\bpassed\b/i.test(last)) return false;
+  if (input.after.url === input.before.url) return false;
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}`;
+  return /stayed on|did not (?:open|navigate|leave)|skipped step|page stayed/i.test(blob);
+}
+
+function clickLandedOnActualTarget(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}`;
+  if (!/did not open|didn't open|stayed on|wrong (?:card|page|article)|does not match|did not navigate|still on/i.test(blob)) return false;
+  const href = clickedHref(input);
+  if (!href) return false;
+  const landed = landedUrl(input);
+  if (sameRecordedUrl(input.before.url, landed)) return false;
+  return destinationMatches(landed, href);
+}
+
+function navigationClaimContradictedByUrl(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  if (!/stayed on|did not navigate|didn't navigate|still on|did not leave|url (?:did not|didn't) change|navigation fail|failed to navigate/i.test(blob)) {
+    return false;
+  }
+  const landed = landedUrl(input);
+  if (!landed || sameRecordedUrl(input.before.url, landed)) return false;
+  const href = clickedHref(input);
+  if (href && destinationMatches(landed, href)) return true;
+  return Boolean(input.before.url && landed !== input.before.url);
+}
+
+function landedUrl(input: StateJudgeInput): string {
+  const observed = observationDestination(input);
+  if (observed && !sameRecordedUrl(input.before.url, observed)
+    && (!input.after.url || sameRecordedUrl(input.before.url, input.after.url))) {
+    return observed;
+  }
+  return input.after.url || observed;
+}
+
+function observationDestination(input: StateJudgeInput): string {
+  const blob = `${input.actions.join('\n')}\n${(input.deterministicErrors || []).join('\n')}`;
+  return blob.match(/Actual: "[^"]+" \((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || blob.match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || blob.match(/\b(?:urlAfter|landed on|navigated to|opened)\s+(https?:\/\/\S+)/i)?.[1]
+    || '';
+}
+
+function backStaleContentHallucination(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  if (!/stale content|still shows|still displays|previous page|article body|← all articles|all articles/i.test(blob)) return false;
+  if (!currentStepIsBack(input.actions) && !/\b(go back|went back|back to the previous)\b/i.test(input.actions.join('\n'))) return false;
+  if (sameRecordedUrl(input.before.url, input.after.url)) return false;
+  const beforeText = `${input.before.visibleText}\n${input.before.headings.join('\n')}`.replace(/\s+/g, ' ').trim();
+  const afterText = `${input.after.visibleText}\n${input.after.headings.join('\n')}`.replace(/\s+/g, ' ').trim();
+  if (!afterText || afterText === beforeText) return false;
+  const markers = claimedStaleMarkers(blob);
+  if (markers.length === 0) return true;
+  return markers.every(marker => !afterText.toLowerCase().includes(marker.toLowerCase()));
+}
+
+function fillOnlySearchHallucination(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const current = currentStepText(input.actions);
+  if (!/\bfill\b/.test(current)) return false;
+  if (/\b(enter|submit|press)\b/.test(current)) return false;
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  return /enter (?:was |had been )?pressed|pressed enter|search (?:was )?submitted|search did nothing|did not search|submit(?:ted)? the search/i.test(blob);
+}
+
+function clickWrongContentHallucination(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  if (!/still shows|still displays|wrong (?:heading|page|content)|showed ["“]|stale content/i.test(blob)) return false;
+  const current = currentStepText(input.actions);
+  if (!/\bclick\b/.test(current)) return false;
+  if (sameRecordedUrl(input.before.url, input.after.url)) return false;
+  const afterText = `${input.after.visibleText}\n${input.after.headings.join('\n')}`.replace(/\s+/g, ' ').trim();
+  const beforeText = `${input.before.visibleText}\n${input.before.headings.join('\n')}`.replace(/\s+/g, ' ').trim();
+  if (!afterText || afterText === beforeText) return false;
+  const clicked = current.match(/["“]([^"”]{2,80})["”]/)?.[1] || '';
+  if (clicked && !afterText.toLowerCase().includes(clicked.toLowerCase()) && !input.after.url.toLowerCase().includes(clicked.toLowerCase().replace(/\s+/g, '-'))) {
+    return false;
+  }
+  const markers = claimedStaleMarkers(blob).filter(marker => !clicked || marker.toLowerCase() !== clicked.toLowerCase());
+  if (markers.length === 0) return false;
+  return markers.every(marker => !afterText.toLowerCase().includes(marker.toLowerCase()));
+}
+
+function claimedStaleMarkers(blob: string): string[] {
+  const quoted = [...blob.matchAll(/["“]([^"”]{3,80})["”]/g)].map(match => match[1].trim());
+  const extras = ['← All articles', 'All articles'].filter(item => blob.toLowerCase().includes(item.toLowerCase()));
+  return [...quoted, ...extras];
+}
+
+function informationalDemoDisclaimer(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  const page = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
+  const disclaimer = /demo shop|bug mode|sandbox mode|demo (?:site|environment|notice)|trying a website/i;
+  if (!disclaimer.test(blob) && !disclaimer.test(page)) return false;
+  if (/\b(crash|pageerror|uncaught|NaN|Infinity|5\d\d|broken link|did not navigate|stayed on)\b/i.test(blob)) return false;
+  return /debug|disclaimer|leaked|footer|demo shop|bug mode|sandbox|informational|environment/i.test(blob);
+}
+
+function uiErrorFromReadOnlyGuard(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}\n${(input.deterministicErrors || []).join('\n')}\n${(input.after.networkErrors || []).join('\n')}\n${input.after.visibleText}`;
+  if (!/read-only guard|mutating-method|request_blocked/i.test(blob)) return false;
+  return /\b(403|refresh failed|failed before a response|ui error|error message)\b/i.test(blob);
+}
+
+function clickedHref(input: StateJudgeInput): string {
+  const blob = input.actions.join('\n');
+  return blob.match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || blob.match(/Actual: "[^"]+" \((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || '';
+}
+
+function destinationMatches(url: string, href: string): boolean {
+  try {
+    const landed = new URL(url);
+    const target = href.startsWith('http') ? new URL(href) : new URL(href, url);
+    const landedPath = landed.pathname.replace(/\/$/, '') || '/';
+    const targetPath = target.pathname.replace(/\/$/, '') || '/';
+    return landed.origin === target.origin && landedPath === targetPath;
+  } catch {
+    return url.includes(href);
+  }
+}
+
+function sameRecordedUrl(a: string, b: string): boolean {
+  try {
+    const left = new URL(a);
+    const right = new URL(b);
+    return left.origin === right.origin
+      && (left.pathname.replace(/\/$/, '') || '/') === (right.pathname.replace(/\/$/, '') || '/')
+      && left.search === right.search;
+  } catch {
+    return a === b;
+  }
 }

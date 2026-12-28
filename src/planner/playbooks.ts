@@ -14,6 +14,7 @@ import { looksLikeAuthUrl } from '../explorer/queue.js';
 import { isUnsafeSignedInAction, isUnsafeSignedInControl, isUnsafeSignedInPath } from './signedInSafety.js';
 import { isSearchBox } from './forms.js';
 import { contactActionPath, isContactSubmit } from '../runner/sensitive.js';
+import { isTemplatedListingPath, routeTemplateKey } from '../explorer/queue.js';
 
 export const PLAYBOOK_PREFIX = 'playbook-';
 
@@ -154,10 +155,10 @@ export function buildPlaybookFlows(siteMap: SiteMap, opts: PlaybookOptions = {})
   const cap = playbookFlowCap(opts.depth);
   if (cap < 1) return [];
   const signedIn = opts.signedIn === true;
-  const pages = siteMap.pages.filter(page => {
+  const pages = dedupePlaybookPages(siteMap.pages.filter(page => {
     if (signedIn && (looksLikeAuthUrl(page.url) || pageHasPassword(page))) return false;
     return signedIn || (!page.authGated && !looksLikeAuthUrl(page.url));
-  });
+  }));
   const flows: TestFlow[] = [];
   const used = new Set<string>();
 
@@ -207,7 +208,8 @@ function optional(flow: TestFlow | undefined): TestFlow[] {
 }
 
 function emptySubmitFlow(page: SiteMapPage): TestFlow | undefined {
-  const form = firstMutableForm(page);
+  if (!hasVisibleEditableInput(page)) return undefined;
+  const form = firstFormSubmit(page);
   if (!form?.submitLabel) return undefined;
   return flow({
     id: `${PLAYBOOK_PREFIX}empty-submit-${slug(page.url)}`,
@@ -228,11 +230,11 @@ function emptySubmitFlow(page: SiteMapPage): TestFlow | undefined {
 function malformedEmailFlow(page: SiteMapPage, signedIn = false): TestFlow | undefined {
   if (signedIn && (looksLikeAuthUrl(page.url) || pageHasPassword(page))) return undefined;
   const email = pageInputs(page).find(input => isEmailInput(input));
+  if (!email) return undefined;
   const form = firstMutableForm(page);
   const submit = form?.submitLabel || stepSubmitLabel(page);
   if (!submit) return undefined;
-  if (!email && !hasWizardAdvance(page)) return undefined;
-  const label = email ? fieldLabel(email) : 'Email';
+  const label = fieldLabel(email);
   if (!label) return undefined;
   const steps: TestStep[] = [];
   if (hasWizardAdvance(page)) steps.push({ action: 'Advance the wizard until the email field is visible' });
@@ -574,15 +576,36 @@ function pageHasPaymentFields(page: SiteMapPage): boolean {
 }
 
 function firstMutableForm(page: SiteMapPage): SiteMapForm | undefined {
-  const form = (page.forms ?? []).find(item => !isSearchBox(page.url, item) && Boolean(item.submitLabel));
+  const form = firstFormSubmit(page);
   if (form) return form;
   const submit = stepSubmitLabel(page);
   if (!submit) return undefined;
   return { action: page.url, method: 'post', fields: pageInputs(page).map(fieldLabel).filter(Boolean), submitLabel: submit };
 }
 
+/** Empty-submit may only click a real form submit control, never a nav link. */
+function firstFormSubmit(page: SiteMapPage): SiteMapForm | undefined {
+  const form = (page.forms ?? []).find(item => !isSearchBox(page.url, item) && Boolean(item.submitLabel) && isFormSubmitLabel(page, item.submitLabel || ''));
+  return form;
+}
+
+function isFormSubmitLabel(page: SiteMapPage, label: string): boolean {
+  const wanted = label.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!wanted) return false;
+  const controls = page.controls ?? [];
+  if (controls.length === 0) return true;
+  const matching = controls.filter(control => control.label.replace(/\s+/g, ' ').trim().toLowerCase() === wanted);
+  if (matching.length === 0) return true;
+  return matching.some(control => control.kind === 'button');
+}
+
 function stepSubmitLabel(page: SiteMapPage): string | undefined {
-  return controlLabels(page).find(label => STEP_SUBMIT.test(label) && !BACK_STEP.test(label));
+  const buttons = (page.controls ?? [])
+    .filter(control => !control.disabled && control.kind === 'button')
+    .map(control => control.label.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const pool = buttons.length > 0 ? buttons : controlLabels(page);
+  return pool.find(label => STEP_SUBMIT.test(label) && !BACK_STEP.test(label));
 }
 
 function hasWizardAdvance(page: SiteMapPage): boolean {
@@ -695,6 +718,38 @@ function pageLooksLikeContact(page: SiteMapPage): boolean {
 function pageInputs(page: SiteMapPage): SiteMapFormInput[] {
   if (page.inputs?.length) return page.inputs;
   return (page.forms ?? []).flatMap(form => form.inputs ?? []);
+}
+
+function hasVisibleEditableInput(page: SiteMapPage): boolean {
+  return pageInputs(page).some(input => {
+    const type = (input.type || 'text').toLowerCase();
+    if (['hidden', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'file'].includes(type)) return false;
+    return Boolean(fieldLabel(input) || input.name || input.id || type === 'textarea' || type === 'select' || type === 'text' || type === 'email' || type === 'search');
+  });
+}
+
+function dedupePlaybookPages(pages: SiteMapPage[]): SiteMapPage[] {
+  const seen = new Map<string, number>();
+  const kept: SiteMapPage[] = [];
+  for (const page of pages) {
+    let path = '';
+    let search = '';
+    try {
+      const parsed = new URL(page.url);
+      path = parsed.pathname;
+      search = parsed.search;
+    } catch { /* keep */ }
+    if (!isTemplatedListingPath(path, search)) {
+      kept.push(page);
+      continue;
+    }
+    const key = routeTemplateKey(page.url) || page.url;
+    const count = seen.get(key) ?? 0;
+    if (count >= 1) continue;
+    seen.set(key, count + 1);
+    kept.push(page);
+  }
+  return kept;
 }
 
 function controlLabels(page: SiteMapPage): string[] {

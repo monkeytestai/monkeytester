@@ -9,6 +9,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from 'playwright';
 import type { Result } from 'axe-core';
+import { isCrossOriginFrameSrc } from './party.js';
 
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
 
@@ -63,9 +64,55 @@ export function splitAxeViolations(violations: Result[]): AxeJudgement {
   return { serious, autocomplete, info };
 }
 
+export async function thirdPartyIframeSelectors(page: Page): Promise<string[]> {
+  const pageUrl = page.url();
+  const frames = await page.locator('iframe').evaluateAll((nodes, hostUrl) => {
+    return nodes.map((node, index) => {
+      const iframe = node as HTMLIFrameElement;
+      const src = iframe.getAttribute('src') || iframe.src || '';
+      const id = iframe.id ? `#${CSS.escape(iframe.id)}` : '';
+      const name = iframe.getAttribute('name');
+      const selector = id
+        ? `iframe${id}`
+        : name
+          ? `iframe[name="${name.replace(/"/g, '\\"')}"]`
+          : `iframe:nth-of-type(${index + 1})`;
+      return { src, selector, hostUrl };
+    });
+  }, pageUrl).catch(() => [] as { src: string; selector: string; hostUrl: string }[]);
+  return frames
+    .filter(frame => isCrossOriginFrameSrc(frame.src, pageUrl))
+    .map(frame => frame.selector);
+}
+
+export function filterThirdPartyAxeViolations(
+  violations: Result[],
+  thirdPartySelectors: readonly string[],
+): Result[] {
+  if (thirdPartySelectors.length === 0) return violations;
+  const needles = thirdPartySelectors.map(item => item.toLowerCase());
+  return violations.flatMap(violation => {
+    const nodes = violation.nodes.filter(node => {
+      const target = (node.target || []).map(part => String(part).toLowerCase());
+      if (target.length === 0) return true;
+      const outer = target[0] || '';
+      const traversesFrame = target.length > 1 || /(?:^|[\s>+~])iframe\b/.test(outer) || outer.startsWith('iframe');
+      if (!traversesFrame) return true;
+      return !needles.some(selector => outer === selector || outer.includes(selector) || selector.includes(outer));
+    });
+    if (nodes.length === 0) return [];
+    return [{ ...violation, nodes }];
+  });
+}
+
 export async function runAxe(page: Page): Promise<AxeJudgement> {
-  const results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
-  return splitAxeViolations(results.violations);
+  const exclude = await thirdPartyIframeSelectors(page);
+  let builder = new AxeBuilder({ page }).withTags(TAGS);
+  for (const selector of exclude) {
+    builder = builder.exclude(selector);
+  }
+  const results = await builder.analyze();
+  return splitAxeViolations(filterThirdPartyAxeViolations(results.violations, exclude));
 }
 
 /** Login fields with no autocomplete attribute. Axe does not always flag the absence. */

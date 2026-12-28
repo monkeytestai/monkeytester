@@ -16,11 +16,12 @@ import type { FlowResult, SiteMap, SiteMapPage, StepResult, TestFlow } from '../
 import { compactStateForPrompt, observePage, type CompactPageState } from '../explorer/observe.js';
 import { isHighInteractionPage, playbookPromptRules, extractOnPageHints } from '../planner/playbooks.js';
 import { isUnsafeSignedInAction, isUnsafeSignedInControl, isUnsafeSignedInPath } from '../planner/signedInSafety.js';
-import { captureLocator, executeAction, settleSPA, type ResolvedAction } from './actions.js';
+import { captureLocator, executeAction, isBrowserBackShortcut, settleSPA, stepAsksForBrowserBack, type ResolvedAction } from './actions.js';
 import { locateActionTarget } from './locate.js';
 import { inspectUiDefects, snapshotFeedback, snapshotLoading } from './uiDefects.js';
-import { blockSensitiveClick, sensitiveKindFromText } from './sensitive.js';
+import { blockSensitiveClick, isGuardBlockPageText, sensitiveKindFromText } from './sensitive.js';
 import { judgeStateDelta, type StateJudgeFinding } from '../outcome/stateJudge.js';
+import { isThirdPartyClientNoise } from '../checks/party.js';
 import { openFencedContext } from '../auth/browser.js';
 import { installDialogPolicy, installSubmissionGuards } from './sensitive.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
@@ -256,11 +257,29 @@ async function explorePage(
   installDialogPolicy(page);
   const consoleErrors: string[] = [];
   const networkErrors: string[] = [];
+  const guardBlocks: string[] = [];
+  const pendingBodies: Promise<void>[] = [];
   page.on('pageerror', err => { consoleErrors.push(err.message); });
   page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
   page.on('response', response => {
     const status = response.status();
-    if (status >= 400) networkErrors.push(`${response.request().method()} ${response.url()} ${status}`);
+    if (status < 400) return;
+    const method = response.request().method();
+    const line = `${method} ${response.url()} ${status}`;
+    if (status === 403) {
+      pendingBodies.push(response.text().then(body => {
+        const headerBlob = Object.values(response.headers()).join(' ');
+        if (isGuardBlockPageText(body) || isGuardBlockPageText(headerBlob) || isGuardBlockPageText(line)) {
+          guardBlocks.push(`${line} read-only guard`);
+          return;
+        }
+        networkErrors.push(line);
+      }).catch(() => {
+        networkErrors.push(line);
+      }));
+      return;
+    }
+    networkErrors.push(line);
   });
 
   const steps: StepResult[] = [];
@@ -296,32 +315,76 @@ async function explorePage(
       const feedback = await snapshotFeedback(page);
       const secretFill = await fillTargetsSecret(page, action, before);
       const locator = await locatorForExploratoryAction(page, action);
+      const guardBefore = guardBlocks.length;
       const outcome = await executeExploratoryAction(page, action, opts.stepTimeoutMs ?? 15_000);
       await settleSPA(page);
-      const after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...networkErrors] });
+      await Promise.all(pendingBodies.splice(0)).catch(() => {});
+      await settleExploratoryUrl(page, outcome.observation);
+      const pageUrl = readLiveUrl(page, pageInfo.url);
+      const stepGuards = guardBlocks.slice(guardBefore);
+      const relevantNetwork = networkErrors.filter(line => {
+        const url = line.match(/https?:\/\/\S+/)?.[0] || '';
+        const status = Number((line.match(/\b(\d{3})\b/) || [])[1] || 0);
+        if (status === 403 && stepGuards.length > 0) return false;
+        return !url || !isThirdPartyClientNoise(url, pageUrl, status);
+      });
+      if (action.tool === 'back' || stepAsksForBrowserBack(`${action.target || ''} ${action.value || ''} ${describeAction(action)}`)) {
+        await settleSPA(page);
+        await page.waitForLoadState('domcontentloaded', { timeout: 1_500 }).catch(() => {});
+      }
+      const after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
+      after.url = readLiveUrl(page, after.url || pageUrl);
+      if (action.tool === 'back') {
+        const settled = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
+        after.url = readLiveUrl(page, settled.url || after.url);
+        after.visibleText = settled.visibleText;
+        after.headings = settled.headings;
+        after.alerts = settled.alerts;
+        after.controls = settled.controls;
+        after.inputs = settled.inputs;
+      }
+      const guardCaused = stepGuards.length > 0 || isGuardBlockPageText(after.visibleText);
       const defect = await inspectUiDefects(page, {
         pageUrl: after.url,
         before: loading,
         beforeFeedback: feedback,
         happyPath: action.tool !== 'fill',
       });
-      const findings = await judgeStateDelta(opts.llm, {
-        before,
-        after,
-        actions: [...history, describeAction(action)],
-        deterministicErrors: [
-          ...(defect ? [defect.error, defect.observation] : []),
-          ...consoleErrors,
-          ...networkErrors,
-        ],
-        context: opts.context,
-      });
+      const executed = outcome.status !== 'skipped';
+      const findings = executed
+        ? await judgeStateDelta(opts.llm, {
+          before,
+          after,
+          actions: [
+            ...history.filter(line => !/\bskipped\b/i.test(line)),
+            `${describeAction(action)} ${outcome.status}`,
+            outcome.observation,
+          ],
+          deterministicErrors: [
+            ...(defect ? [defect.error, defect.observation] : []),
+            ...consoleErrors,
+            ...relevantNetwork,
+            ...stepGuards,
+          ],
+          context: opts.context,
+        })
+        : [];
+      const realServerError = relevantNetwork.some(line => /\b5\d\d\b/.test(line));
+      const uiFromGuard = guardCaused && !realServerError && (
+        findings.length > 0
+        || /refresh failed|failed before a response|read-only guard|mutating-method/i.test(`${after.visibleText}\n${outcome.observation}`)
+      );
+      const guarded = (outcome.status === 'skipped' && /contact_submit_blocked|request_blocked|inconclusive|deny-list|does not match the intended/i.test(outcome.observation))
+        || uiFromGuard;
+      const status = outcome.status === 'skipped' || guarded
+        ? 'skipped' as const
+        : outcome.status === 'failed' || defect || findings.length > 0 ? 'failed' as const : outcome.status;
       const observation = [
         outcome.observation,
         defect?.observation,
-        findings[0] ? `${findings[0].title}: ${findings[0].observed}` : '',
+        findings[0] && !guarded ? `${findings[0].title}: ${findings[0].observed}` : '',
+        guarded && guardCaused ? 'A mutating request was blocked by the read-only guard. The outcome is inconclusive (request_blocked).' : '',
       ].filter(Boolean).join(' ');
-      const status = outcome.status === 'failed' || defect || findings.length > 0 ? 'failed' as const : outcome.status;
       const screenshotPath = await saveExploratoryShot(page, opts.screenshotsDir, flow.id, turn, status);
       const recordedAction = describeAction(action, secretFill);
       const storedValue = storedExploratoryValue(action, secretFill);
@@ -333,7 +396,7 @@ async function explorePage(
         tool: action.tool === 'back' || action.tool === 'reload' ? 'goto' : action.tool,
         locator,
         ...(storedValue !== undefined ? { value: storedValue } : {}),
-        urlAfter: after.url,
+        urlAfter: readLiveUrl(page, after.url),
         startedAt: new Date().toISOString(),
         durationMs: 0,
         status,
@@ -341,7 +404,7 @@ async function explorePage(
         error: result.error,
         resolution: 'recorded',
       }));
-      history.push(recordedAction);
+      history.push(`${recordedAction} ${status}`);
       if (status === 'failed') {
         failed = true;
         failureReason = result.error || observation;
@@ -394,7 +457,7 @@ async function executeExploratoryAction(
   action: ExploratoryAction,
   timeoutMs: number,
 ): Promise<{ status: 'passed' | 'failed' | 'skipped'; observation: string }> {
-  if (action.tool === 'back') {
+  if (action.tool === 'back' || (action.tool === 'press' && (isBrowserBackShortcut(action.value) || stepAsksForBrowserBack(`${action.target || ''} ${action.value || ''} ${action.rationale || ''}`)))) {
     const history = await page.evaluate(() => window.history.length).catch(() => 1);
     if (history <= 1) {
       const back = page.getByRole('button', { name: /^(back|previous|prev)$/i }).first();
@@ -404,11 +467,38 @@ async function executeExploratoryAction(
       }
       return { status: 'skipped', observation: 'No prior same-origin history and no visible Back button.' };
     }
-    await page.goBack({ timeout: timeoutMs }).catch(() => {});
-    return { status: 'passed', observation: 'Went back to the previous page.' };
+    const before = (() => { try { return page.url(); } catch { return ''; } })();
+    const beforeText = await page.locator('body').innerText().catch(() => '');
+    try {
+      await page.goBack({ timeout: timeoutMs });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { status: 'failed', observation: `Browser Back failed: ${message}` };
+    }
+    await settleSPA(page);
+    await page.waitForLoadState('domcontentloaded', { timeout: 1_500 }).catch(() => {});
+    await page.waitForFunction((prior: { url: string; text: string }) => {
+      const url = location.href;
+      const text = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+      return url !== prior.url || text !== prior.text;
+    }, { url: before, text: beforeText.replace(/\s+/g, ' ').trim() }, { timeout: 1_500 }).catch(() => {});
+    const after = (() => { try { return page.url(); } catch { return ''; } })();
+    const afterText = await page.locator('body').innerText().catch(() => '');
+    if (after && before && after === before && afterText.replace(/\s+/g, ' ').trim() === beforeText.replace(/\s+/g, ' ').trim()) {
+      return { status: 'failed', observation: `Browser Back stayed on ${after}.` };
+    }
+    if (/chrome-error/i.test(after) || /\b(something went wrong|application error|uncaught)\b/i.test(afterText)) {
+      return { status: 'failed', observation: `Browser Back landed on a broken page: ${after}.` };
+    }
+    return { status: 'passed', observation: `Went back to ${after || 'the previous page'}.` };
   }
   if (action.tool === 'reload') {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.waitForLoadState('networkidle', { timeout: 1_500 }).catch(() => {});
+    await page.waitForFunction(() => {
+      const text = document.body?.innerText || '';
+      return /\b(?:cart|bag|basket)\s*\(?\s*\d+/i.test(text) || text.replace(/\s+/g, '').length > 20;
+    }, undefined, { timeout: 1_500 }).catch(() => {});
     return { status: 'passed', observation: 'Reloaded the page.' };
   }
   if (action.tool === 'goto' && action.target) {
@@ -565,6 +655,33 @@ function slug(url: string): string {
 
 function shortUrl(url: string): string {
   try { return new URL(url).pathname || '/'; } catch { return url; }
+}
+
+function readLiveUrl(page: Page, fallback: string): string {
+  try { return page.url() || fallback; } catch { return fallback; }
+}
+
+async function settleExploratoryUrl(page: Page, observation: string): Promise<void> {
+  const href = observation.match(/Actual: "[^"]+" \((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1]
+    || observation.match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/)?.[1];
+  if (!href) return;
+  const current = readLiveUrl(page, '');
+  try {
+    const target = href.startsWith('http') ? new URL(href) : new URL(href, current || 'http://127.0.0.1/');
+    const landed = current ? new URL(current) : undefined;
+    if (landed && landed.origin === target.origin && (landed.pathname.replace(/\/$/, '') || '/') === (target.pathname.replace(/\/$/, '') || '/')) {
+      return;
+    }
+  } catch { /* wait below */ }
+  await page.waitForURL(url => {
+    try {
+      const next = typeof url === 'string' ? new URL(url) : url;
+      const target = href.startsWith('http') ? new URL(href) : new URL(href, next.href);
+      return (next.pathname.replace(/\/$/, '') || '/') === (target.pathname.replace(/\/$/, '') || '/');
+    } catch {
+      return false;
+    }
+  }, { timeout: 1_500 }).catch(() => {});
 }
 
 /** Re-export hint helper so tests can observe extraction from a live page snapshot. */

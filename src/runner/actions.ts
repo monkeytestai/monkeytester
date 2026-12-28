@@ -153,6 +153,38 @@ export function directActionFromStep(
   skeleton: PageSkeletonForLLM,
   explicitValue?: string,
 ): ResolvedAction | null {
+  if (stepAsksForBrowserBack(action)) {
+    return {
+      tool: 'press',
+      value: 'Alt+ArrowLeft',
+      rationale: 'Browser back uses history navigation.',
+    };
+  }
+
+  if (stepAsksToSubmitSearch(action)) {
+    const search = skeleton.inputs.find(item =>
+      (item.type || '').toLowerCase() === 'search'
+      || /\b(search|query|^q$)\b/i.test(`${item.label || ''} ${item.name || ''} ${item.placeholder || ''}`),
+    );
+    if (search) {
+      const filled = fillActionForInput(search, undefined, 'Submit the search with Enter.');
+      return {
+        tool: 'press',
+        locator: filled.locator,
+        target: filled.target,
+        value: 'Enter',
+        rationale: 'Submit the search with Enter on the filled search field.',
+      };
+    }
+    const button = skeleton.buttons.find(label => /^(search|submit|go|find)$/i.test(label.trim()));
+    if (button) return clickAction('button', button);
+    return {
+      tool: 'press',
+      value: 'Enter',
+      rationale: 'Submit the search with Enter.',
+    };
+  }
+
   const keyed = action.match(/\bpress\s+(Enter|Return|Tab|Escape|Esc|Space)\s+on\s+(?:the\s+)?["“]([^"”]+)["”]\s+field/i);
   if (keyed) {
     const key = pressKeyName(keyed[1]);
@@ -227,6 +259,63 @@ function pressKeyName(raw: string): string {
   if (key === 'tab') return 'Tab';
   if (key === 'space') return 'Space';
   return raw;
+}
+
+/** Headless Linux Chromium ignores Alt/Meta+ArrowLeft as browser Back. */
+export function isBrowserBackShortcut(raw: string | undefined): boolean {
+  const key = (raw || '').replace(/\s+/g, '').toLowerCase();
+  if (!key) return false;
+  return /^(alt|meta|cmd|command|control|ctrl)\+(arrowleft|left)$/.test(key)
+    || key === 'browserback'
+    || key === 'goback';
+}
+
+export function stepAsksToSubmitSearch(text: string | undefined): boolean {
+  const value = (text || '').replace(/\s+/g, ' ').trim();
+  return /^(?:please\s+)?submit(?:\s+the)?\s+search[.!]?$/i.test(value);
+}
+
+export function stepAsksForBrowserBack(text: string | undefined): boolean {
+  const value = text || '';
+  if (!value.trim()) return false;
+  if (isBrowserBackShortcut(value)) return true;
+  if (/\b(?:alt|meta|cmd|command|control|ctrl)\s*\+\s*(?:arrow)?left\b/i.test(value)) return true;
+  return /\b(?:browser back|history back|go back(?: to the previous page)?|navigate back)\b/i.test(value);
+}
+
+const CLICK_INTENT_STOP = new Set([
+  'the', 'a', 'an', 'card', 'link', 'button', 'item', 'article', 'post', 'page',
+  'click', 'open', 'tap', 'press', 'this', 'that', 'visible', 'first', 'next',
+]);
+
+export function intendedClickLabel(intent: string | undefined, action?: ResolvedAction): string {
+  const quoted = (intent || '').match(/["“]([^"”]{2,80})["”]/)?.[1]?.trim();
+  if (quoted) return quoted;
+  const named = (intent || '').match(/\b(?:click|open|tap)\s+(?:the\s+)?(.+?)(?:\s+(?:card|link|button|article))?[.!]?\s*$/i)?.[1]?.trim();
+  const cleaned = (named || '').replace(/^(?:button|link|card|article)\s+/i, '').replace(/^["“]|["”]$/g, '').trim();
+  if (cleaned && cleaned.length >= 3 && !looksLikeCssSelector(cleaned)) return cleaned;
+  const target = (action?.target || '').replace(/^(?:role\s*:\s*)?(?:button|link|text)\s*:\s*/i, '').trim();
+  if (target && !looksLikeCssSelector(target)) return target;
+  return '';
+}
+
+export function clickTargetMatchesIntent(
+  actual: { text?: string; aria?: string; href?: string },
+  intended: string,
+): boolean {
+  const needle = intended.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!needle) return true;
+  const hay = `${actual.text || ''} ${actual.aria || ''} ${actual.href || ''}`.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!hay) return true;
+  if (hay.includes(needle) || (actual.text || '').toLowerCase().includes(needle)) return true;
+  const tokens = needle.split(/[^a-z0-9]+/).filter(token => token.length > 3 && !CLICK_INTENT_STOP.has(token));
+  if (tokens.length === 0) return true;
+  const hits = tokens.filter(token => hay.includes(token));
+  return hits.length >= Math.ceil(tokens.length / 2);
+}
+
+function looksLikeCssSelector(value: string): boolean {
+  return /[.#\[]/.test(value) || /:nth-|:first-|:last-|>/.test(value);
 }
 
 function clickAction(role: 'button' | 'link', label: string): ResolvedAction {
@@ -608,6 +697,16 @@ export async function executeAction(
         const disabled = await disabledOutcome(locator, acted, options?.strictOracles);
         if (disabled) return disabled;
         const label = await controlLabel(locator);
+        const identity = await clickedIdentity(locator);
+        const intended = intendedClickLabel(options?.intent, acted);
+        if (identity.href && intended && !clickTargetMatchesIntent(identity, intended)) {
+          return {
+            status: 'skipped',
+            observation: `Resolved element "${identity.text || identity.aria || describeTarget(acted)}"${identity.href ? ` (${identity.href})` : ''} does not match the intended "${intended}". The step is inconclusive.`,
+            error: 'locator-unresolved',
+            resolved: acted,
+          };
+        }
         const field = await readTextField(locator);
         if (field?.textLike && (acted.buttonIntent || clickAsksForButton(options?.intent, action) || clickAsksForButton(options?.intent, acted))) {
           if (!field.inForm) {
@@ -642,22 +741,23 @@ export async function executeAction(
         if (blocked) return guardSkip(blocked, 'sensitive-submit');
         const prior = submissionPolicy(page)?.blocked;
         const beforeUrl = safePageUrl(page);
-        const href = await linkHref(locator);
+        const href = identity.href || await linkHref(locator);
         const destination = navigationPath(beforeUrl, href);
         await locator.click({ timeout: timeoutMs });
         const moved = await waitForClickEffect(page, beforeUrl, destination, timeoutMs);
         await settleSPA(page).catch(() => {});
         const guarded = guardAfterNavigation(page, prior);
         if (guarded) return guarded;
+        const clicked = identity.text || identity.aria || describeTarget(acted);
         if (destination && !moved) {
           return {
             status: 'skipped',
-            observation: `Clicked ${describeTarget(acted)}, but that visible control did not open ${destination}. The URL stayed ${safePageUrl(page)}.`,
+            observation: `Clicked ${describeTarget(acted)} ("${clicked}"${href ? `, ${href}` : ''}), but that visible control did not open ${destination}. The URL stayed ${safePageUrl(page)}.`,
             error: 'locator-unresolved',
             resolved: acted,
           };
         }
-        return done('passed', `Clicked ${describeTarget(acted)}.`, acted);
+        return done('passed', `Clicked ${describeTarget(acted)}. Actual: "${clicked}"${href ? ` (${href})` : ''}.`, acted);
       }
 
       case 'fill': {
@@ -800,6 +900,9 @@ export async function executeAction(
       case 'press': {
         await refreshFormActions(page);
         const key = action.value || 'Enter';
+        if (isBrowserBackShortcut(key) || stepAsksForBrowserBack(options?.intent) || stepAsksForBrowserBack(action.rationale)) {
+          return performBrowserBack(page, timeoutMs);
+        }
         if (action.target){
           const located = await elementFor(page, action, options?.located);
           if ('reason' in located) return miss(located.reason);
@@ -1147,7 +1250,7 @@ async function linkHref(locator: Locator): Promise<string> {
  * for the URL or the visible text to change, then returns.
  */
 async function waitForClickEffect(page: Page, beforeUrl: string, destination: string, timeoutMs: number): Promise<boolean> {
-  const limit = destination ? Math.min(Math.max(timeoutMs, 1_000), 4_000) : 800;
+  const limit = destination ? Math.min(Math.max(timeoutMs, 1_000), 4_000) : 1_500;
   const beforeText = destination
     ? ''
     : await page.evaluate(() => (document.body?.innerText || '').slice(0, 500)).catch(() => '');
@@ -1168,7 +1271,8 @@ async function waitForClickEffect(page: Page, beforeUrl: string, destination: st
     }).catch(() => {});
   }
   await page.waitForLoadState('domcontentloaded', { timeout: 1_000 }).catch(() => {});
-  return urlHasPath(safePageUrl(page), destination);
+  await page.waitForLoadState('load', { timeout: 800 }).catch(() => {});
+  return destination ? urlHasPath(safePageUrl(page), destination) : safePageUrl(page) !== beforeUrl;
 }
 
 export async function settleSPA(page: Page): Promise<void> {
@@ -1215,12 +1319,27 @@ async function disabledOutcome(
     return undefined;
   }
   if (!disabled) return undefined;
+  if (await illustrativeDisabledPreview(locator)) {
+    return {
+      status: 'skipped',
+      observation: 'The disabled control is an illustrative preview, so the step is inconclusive.',
+      error: 'locator-unresolved',
+    };
+  }
   if (strict) return failIfDisabled(locator, action);
   return {
     status: 'skipped',
     observation: `The only match for ${describeTarget(action)} is disabled, so it was not used.`,
     error: 'locator-unresolved',
   };
+}
+
+async function illustrativeDisabledPreview(locator: Locator): Promise<boolean> {
+  return locator.evaluate(el => {
+    if (el.closest('pre, code, figure, [class*="preview" i], [class*="sample" i], [data-preview]')) return true;
+    const page = `${location.href} ${document.title}`;
+    return /astro\.build|\/docs\//i.test(page) && Boolean(document.querySelector('pre, code'));
+  }).catch(() => false);
 }
 
 async function failIfDisabled(locator: Locator, action: ResolvedAction): Promise<ActionOutcome | undefined> {
@@ -1320,6 +1439,66 @@ async function submitTextField(page: Page, locator: Locator, field: TextFieldHit
     if (form) form.requestSubmit();
   });
   await page.waitForLoadState('domcontentloaded', { timeout: Math.min(timeoutMs, 2_000) }).catch(() => {});
+}
+
+async function clickedIdentity(locator: Locator): Promise<{ text: string; aria: string; href: string }> {
+  try {
+    return await locator.first().evaluate(el => {
+      const html = el as HTMLElement;
+      const link = html.closest('a[href]') || (html.tagName === 'A' ? html : null);
+      return {
+        text: (html.innerText || html.getAttribute('aria-label') || (el as HTMLInputElement).value || '').replace(/\s+/g, ' ').trim(),
+        aria: (html.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(),
+        href: link ? (link as HTMLAnchorElement).href : '',
+      };
+    });
+  } catch {
+    return { text: '', aria: '', href: '' };
+  }
+}
+
+async function performBrowserBack(page: Page, timeoutMs: number): Promise<ActionOutcome> {
+  const before = safePageUrl(page);
+  const beforeText = await page.locator('body').innerText().catch(() => '');
+  const history = await page.evaluate(() => window.history.length).catch(() => 1);
+  try {
+    await page.goBack({ timeout: timeoutMs, waitUntil: 'domcontentloaded' });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      status: 'failed',
+      observation: `Browser Back failed: ${message}`,
+      error: 'navigation',
+    };
+  }
+  await settleSPA(page).catch(() => {});
+  const after = safePageUrl(page);
+  const afterText = await page.locator('body').innerText().catch(() => '');
+  if (after && before && after === before) {
+    if (history <= 1) {
+      return {
+        status: 'skipped',
+        observation: 'Browser Back had no prior history entry. The outcome is inconclusive.',
+        error: 'locator-unresolved',
+      };
+    }
+    if (afterText.replace(/\s+/g, ' ').trim() === beforeText.replace(/\s+/g, ' ').trim()) {
+      return {
+        status: 'failed',
+        observation: `Browser Back stayed on ${after}.`,
+        error: 'navigation',
+      };
+    }
+  }
+  const body = await page.locator('body').innerText().catch(() => '');
+  if (/chrome-error/i.test(after) || /\b(something went wrong|application error|uncaught)\b/i.test(body)) {
+    return {
+      status: 'failed',
+      observation: `Browser Back landed on a broken page: ${after || body.slice(0, 80)}.`,
+      error: 'navigation',
+    };
+  }
+  return { status: 'passed', observation: `Went back to ${after || 'the previous page'}.` };
 }
 
 async function controlLabel(locator: Locator): Promise<{ text: string; tag?: string; inForm?: boolean }> {

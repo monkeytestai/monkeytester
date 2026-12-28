@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.4] — 2026-12-28
+
+Stable 0.7.4. Includes the false-positive, timeout, and stability fixes in PR #59.
+
+### Changed
+- `server.json` (MCP Registry metadata) now points at `@monkeytestai/monkeytester@0.7.4`.
+
+### Fixed
+- Engine false positives from the `fp-gate-v1` Cell A1 pass and later 3-site / 10-site live runs: raw-markup and custom-element prose, third-party iframe axe, navigation and Back misreads, stale-search and empty-search heuristics, playbook/validation/numeric/assertion noise, hallucinated persistence and search-relevance claims, skipped-step blame, click-label mismatches, wizard-wipe scope, contact empty-submit vs invalid-email wording, and read-only proxy 403 / background prefetch leaks (#59).
+- 12-minute crawl and flow timeouts: phase budgets, templated-route sampling, and graceful report finalization so a long run still writes a report (#59).
+- Stability of search submit, fresh-tab Back, `element_visible` placeholder matching, stuck-loading checks, and status-less `check-http` probes (#59).
+- On the 10-site `fp-gate-v1` pass, raw / engine false positives dropped from 64.6% / 50.0% on `v0.7.3` to 3.8% / 1.9%, with 0 timeouts and 16/16 known-defect recall (#59).
+
 ## [0.7.3] — 2026-12-27
 
 Stable 0.7.3. Includes the changes in PR #54–#57.

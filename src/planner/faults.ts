@@ -86,8 +86,12 @@ function faultCandidates(siteMap: SiteMap, signedIn = false): Candidate[] {
       if (control.kind === 'button') {
         if (submits.has(label.toLowerCase())) continue;
         seen.add(key);
-        const bucket = control.disabled ? disabled : buttons;
-        bucket.push(buildCandidate(page, label, control.disabled ? 'disabled' : 'button'));
+        if (control.disabled) {
+          if (illustrativeDisabledPreview(page, label)) continue;
+          disabled.push(buildCandidate(page, label, 'disabled'));
+          continue;
+        }
+        buttons.push(buildCandidate(page, label, 'button'));
         continue;
       }
 
@@ -103,6 +107,12 @@ function faultCandidates(siteMap: SiteMap, signedIn = false): Candidate[] {
   }
 
   return [buttons[0], links[0], disabled[0]].filter((item): item is Candidate => Boolean(item));
+}
+
+function illustrativeDisabledPreview(page: SiteMapPage, label: string): boolean {
+  const blob = `${page.url} ${page.title} ${page.summary} ${label}`;
+  return /\b(preview|sample|illustrat|code sample|snippet|demo preview)\b/i.test(blob)
+    || /astro\.build|\/docs\//i.test(page.url);
 }
 
 function buildCandidate(page: SiteMapPage, label: string, kind: 'button' | 'link' | 'disabled'): Candidate {

@@ -11,6 +11,7 @@
 
 import type { Page } from 'playwright';
 import { isSameCrawlSite } from '../explorer/queue.js';
+import { isBackgroundPrefetchOrTelemetry, isThirdPartyClientNoise } from '../checks/party.js';
 import type { NetworkFailureEvidence } from '../types.js';
 import type { ActionOutcome } from './actions.js';
 import { flushStepEvents } from './evidence.js';
@@ -102,7 +103,12 @@ export async function applyUiDefects(
   ctx: UiDefectContext,
 ): Promise<ActionOutcome> {
   if (outcome.status !== 'passed' && outcome.status !== 'skipped') return outcome;
-  if (outcome.status === 'skipped' && (outcome.error === 'locator-unresolved' || outcome.error === 'sensitive-submit' || outcome.error === 'oauth-navigation')) {
+  if (outcome.status === 'skipped' && (
+    outcome.error === 'locator-unresolved'
+    || outcome.error === 'sensitive-submit'
+    || outcome.error === 'oauth-navigation'
+    || /contact_submit_blocked|request_blocked|inconclusive/i.test(outcome.observation || '')
+  )) {
     return outcome;
   }
   await flushStepEvents(page);
@@ -130,7 +136,11 @@ function stuckFromSnaps(before: LoadingSnap, after: LoadingSnap): UiDefect | und
 async function stuckLoadingDefect(page: Page, ctx: UiDefectContext): Promise<UiDefect | undefined> {
   if (!ctx.before) return undefined;
   const after = await snapshotLoading(page);
-  return stuckFromSnaps(ctx.before, after);
+  const first = stuckFromSnaps(ctx.before, after);
+  if (!first) return undefined;
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const settled = await snapshotLoading(page);
+  return stuckFromSnaps(ctx.before, settled);
 }
 
 async function rawMarkupDefect(page: Page): Promise<UiDefect | undefined> {
@@ -166,14 +176,19 @@ async function unhandledClientErrorDefect(page: Page, ctx: UiDefectContext): Pro
 export function isUnhandledActionClientError(item: NetworkFailureEvidence, pageUrl: string): boolean {
   if (!item.url || !pageUrl) return false;
   if (!isSameCrawlSite(item.url, pageUrl)) return false;
+  if (isThirdPartyClientNoise(item.url, pageUrl, item.status)) return false;
+  if (isBackgroundPrefetchOrTelemetry(item.url, pageUrl)) return false;
   const type = (item.resourceType || '').toLowerCase();
   if (type && type !== 'xhr' && type !== 'fetch' && type !== 'document') return false;
   const status = item.status ?? 0;
   if (status < 400 || status >= 500) return false;
   if (SKIP_CLIENT_STATUS.has(status)) return false;
+  if (status === 403 && type !== 'document') return false;
   if (/favicon\.ico|apple-touch-icon/i.test(item.url)) return false;
   return true;
 }
+
+export { isBackgroundPrefetchOrTelemetry };
 
 const REJECTION = /\b(not valid|invalid|incorrect|required|cannot|can't|failed|error|expired|not found|doesn't exist|does not exist|must be|please enter|try again|unable to|could not|couldn't|went wrong|rejected|denied)\b/i;
 
@@ -206,8 +221,16 @@ function readLoadingSnap(): LoadingSnap {
   function shown(el: Element): boolean {
     const html = el as HTMLElement;
     if (html.hidden) return false;
-    const style = window.getComputedStyle(html);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    if (typeof html.checkVisibility === 'function') {
+      if (!html.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    } else {
+      let node: HTMLElement | null = html;
+      while (node) {
+        const style = window.getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+        node = node.parentElement;
+      }
+    }
     const rect = html.getBoundingClientRect();
     return rect.width >= 2 && rect.height >= 2;
   }
@@ -243,7 +266,15 @@ function readLoadingSnap(): LoadingSnap {
     const cls = `${el.getAttribute('class') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-testid') || ''}`.toLowerCase();
     const role = (el.getAttribute('role') || '').toLowerCase();
     const busy = el.getAttribute('aria-busy') === 'true' || el.getAttribute('data-loading') === 'true';
-    const progress = role === 'progressbar';
+    const determinate = role === 'progressbar' && (
+      el.hasAttribute('aria-valuenow')
+      || el.hasAttribute('aria-valuemax')
+      || /\b\d+\s*(?:of|\/)\s*\d+\b/i.test(text)
+      || /\b\d+\s*%/.test(text)
+      || /\bdone\b/i.test(text)
+    );
+    if (determinate && !busy) continue;
+    const progress = role === 'progressbar' && !determinate;
     const named = /\b(spinner|loader|loading|typing)\b/.test(cls);
     const spoken = /^(loading|please wait|typing)\b/i.test(text) || /\btyping[.…]*$/i.test(text) || /^[.…·•]{1,6}$/.test(text);
     if (!busy && !progress && !named && !spoken) continue;
@@ -272,12 +303,83 @@ function readLoadingSnap(): LoadingSnap {
 
 function readRawMarkup(): string {
   const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'KBD', 'SAMP']);
-  const tag = /<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>?/i;
+  const tag = /<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^>]*)?>/i;
   const escaped = /&lt;\/?[a-z][a-z0-9]*(?:\s[^&]*?)?&gt;/i;
   const fence = /```/;
   const bold = /\*\*[^*]+\*\*/;
-  const prose = Array.from(document.querySelectorAll('article, main, [role="log"], [role="article"], .message, .chat, .comment, p, li, blockquote, pre, code'));
+  const mustache = /\{\{[^}]{1,80}\}\}/;
+  const interp = /\$\{[^}]{1,80}\}/;
+  const prose = Array.from(document.querySelectorAll('article, main, [role="log"], [role="article"], .message, .chat, .comment, p, li, blockquote, pre, code, h1, h2, h3, header, nav, button, [role="button"]'));
   const roots = prose.length > 0 ? prose : [document.body || document.documentElement];
+
+  const inCodeSurface = (el: Element | null): boolean => {
+    if (!el) return false;
+    return Boolean(el.closest([
+      'code', 'pre', 'kbd', 'samp',
+      '.highlight', '.astro-code',
+      '[class*="prism"]', '[class*="shiki"]', '[class*="hljs"]',
+      '[class*="highlight"]', '[class*="code-block"]', '[class*="codeblock"]',
+    ].join(', ')));
+  };
+
+  const isPlaceholderTag = (raw: string, surrounding: string): boolean => {
+    const inner = raw.replace(/^<\/?/, '').replace(/\/?>$/, '').trim().split(/\s+/)[0] || '';
+    if (!inner) return false;
+    if (/^(id|slug|token|name|email|uuid|key|value|path|url|user|item|type|hash|code)$/i.test(inner)) return true;
+    if (/\*$/.test(inner) || /-\*$/.test(raw) || /<\s*[a-z][\w]*-\*\s*>/i.test(surrounding)) return true;
+    if (/^[a-z][\w]*-[\w*-]+$/i.test(inner) && /\b(element|custom element|registers?|component)s?\b/i.test(surrounding)) return true;
+    if (/^[A-Z][A-Za-z0-9]+$/.test(inner)) return true;
+    if (new RegExp(`(?:^|[^\\w])[\\w.-]*<${inner}>@`, 'i').test(surrounding)) return true;
+    if (/https?:\/\/[^\s]+\/<[a-z0-9]+>/i.test(surrounding)) return true;
+    if (/<(?:code|pre|kbd|samp)\b[^>]*>[\s\S]{0,80}<\/(?:code|pre|kbd|samp)>/i.test(surrounding)) return true;
+    return false;
+  };
+
+  const firstReportableTag = (
+    text: string,
+    pattern: RegExp,
+    inChat: boolean,
+    ignore: (raw: string, surrounding: string) => boolean,
+  ): string => {
+    const finder = new RegExp(pattern.source, 'gi');
+    let match = finder.exec(text);
+    while (match) {
+      if (/[a-z]/i.test(match[0]) && (inChat || !ignore(match[0], text))) return match[0];
+      match = finder.exec(text);
+    }
+    return '';
+  };
+
+  const looksLikeFrameworkSample = (text: string): boolean => {
+    if (/\{[\s]*[A-Za-z_$][\w.$]*[\s]*\}/.test(text) && /<\/?[A-Za-z]/.test(text)) return true;
+    const components = text.match(/<[A-Z][A-Za-z0-9]+>/g) || [];
+    return components.length >= 1 && /component|jsx|astro|react|vue|svelte/i.test(text);
+  };
+
+  const tokenInsideBackticks = (text: string, token: string): boolean => {
+    const spans = text.match(/`[^`]+`/g) || [];
+    return spans.some(span => span.includes(token));
+  };
+
+  const documentedTemplateExample = (text: string, token: string): boolean => {
+    if (tokenInsideBackticks(text, token)) return true;
+    if (/\|?\s*default\s*:/i.test(token)) return true;
+    const at = text.indexOf(token);
+    const window = at >= 0 ? text.slice(Math.max(0, at - 80), at + token.length + 24) : text;
+    return /\b(?:e\.g\.|eg,|example|merge tags?|personalization|fallback)\b/i.test(window);
+  };
+
+  const firstUndocumentedTemplate = (text: string, pattern: RegExp): string => {
+    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+    const finder = new RegExp(pattern.source, flags);
+    let match = finder.exec(text);
+    while (match) {
+      if (!documentedTemplateExample(text, match[0])) return match[0];
+      match = finder.exec(text);
+    }
+    return '';
+  };
+
   for (const root of roots) {
     if (!root) continue;
     const inChat = Boolean(root.closest('[role="log"], .chat, .message, [class*="assistant" i]'));
@@ -289,7 +391,7 @@ function readRawMarkup(): string {
         node = walker.nextNode();
         continue;
       }
-      const coded = Boolean(parent.closest('code, pre'));
+      const coded = inCodeSurface(parent);
       if (!inChat && (skip.has(parent.tagName) || parent.closest('script, style, textarea, kbd, samp') || coded)) {
         node = walker.nextNode();
         continue;
@@ -304,10 +406,24 @@ function readRawMarkup(): string {
         continue;
       }
       const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
-      const tagged = text.match(tag);
-      if (tagged && /[a-z]/i.test(tagged[0])) return tagged[0].slice(0, 40);
+      const tagsInText = text.match(new RegExp(tag.source, 'gi')) || [];
+      const onlyPlaceholders = tagsInText.length > 0 && tagsInText.every(item => isPlaceholderTag(item, text));
+      if (!inChat && (looksLikeFrameworkSample(text) || onlyPlaceholders)) {
+        node = walker.nextNode();
+        continue;
+      }
+      const tagged = firstReportableTag(text, tag, inChat, isPlaceholderTag);
+      if (tagged) return tagged.slice(0, 40);
       const entity = text.match(escaped);
       if (entity) return entity[0].slice(0, 40);
+      const leakedMustache = !coded ? firstUndocumentedTemplate(text, mustache) : '';
+      if (leakedMustache) return leakedMustache.slice(0, 40);
+      const leakedInterp = !coded ? firstUndocumentedTemplate(text, interp) : '';
+      if (leakedInterp) return leakedInterp.slice(0, 40);
+      if (!coded && /\[object Object\]/.test(text)) return '[object Object]';
+      if (!coded && /^(undefined|null)$/i.test(text) && parent.closest('h1, h2, h3, header, nav, button, [role="button"], .price, .total, [class*="price"], [class*="total"]')) {
+        return text;
+      }
       if ((inChat || coded) && fence.test(text) && text.length < 400) return '```';
       if (inChat && bold.test(text) && text.length < 400) return '**';
       if (!coded && fence.test(text) && text.length < 400) return '```';
@@ -321,10 +437,15 @@ function readNumericCorruption(): string {
   const text = (document.body?.innerText || '').replace(/\s+/g, ' ');
   const nan = text.match(/\$?\bNaN\b/);
   if (nan) return nan[0];
-  const inf = text.match(/(?:^|[^\w])(-?\$?\bInfinity\b)/);
-  if (inf && /price|total|amount|qty|quantity|cart|cost|sum|subtotal|\$/i.test(text)) {
-    return inf[1] || 'Infinity';
+  const numericContext = /(?:[$€£₹]\s*-?Infinity\b|\b(?:total|subtotal|price|qty|quantity|cart|discount|count|amount|cost|sum)\b[^.\n]{0,24}-?Infinity\b|-?Infinity\s*%|\b(?:total|subtotal|price|qty|quantity)\b)/i;
+  const metricNodes = Array.from(document.querySelectorAll('td, th, [class*="price" i], [class*="total" i], [class*="qty" i], [class*="badge" i], [class*="metric" i], [data-price], [data-total]'));
+  for (const el of metricNodes) {
+    const value = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (/^-?\$?Infinity$/.test(value) || /(?:[$€£₹]\s*)-?Infinity\b/.test(value)) return value.slice(0, 40);
   }
+  const infNear = text.match(/(?:[$€£₹]\s*-?Infinity\b|\b(?:total|subtotal|price|qty|quantity|cart|discount|count|amount)\b\s*[:\-]?\s*-?\$?Infinity\b|-?Infinity\s*%)/i);
+  if (infNear) return infNear[0];
+  if (/^-?Infinity$/.test(text.trim()) && numericContext.test(text)) return text.trim();
   const qty = text.match(/\b(?:qty|quantity)\s*[:\-]?\s*(-\d+)\b/i);
   if (qty) return qty[0];
 

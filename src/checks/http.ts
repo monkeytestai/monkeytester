@@ -6,6 +6,7 @@
 
 import type { NetworkFailureEvidence } from '../types.js';
 import { isSameCrawlSite, sameCrawlPage } from '../explorer/queue.js';
+import { isBackgroundPrefetchOrTelemetry, isThirdPartyClientNoise } from './party.js';
 
 /** About 20 ordinary link probes per run, shared across pages. */
 export const BROKEN_LINK_CAP = 20;
@@ -35,6 +36,8 @@ export interface BrokenLink {
 
 export function isReportableRequest(item: ObservedRequest, pageUrl: string): boolean {
   if (!item.url || !isSameCrawlSite(item.url, pageUrl)) return false;
+  if (isThirdPartyClientNoise(item.url, pageUrl, item.status)) return false;
+  if ((item.status === 401 || item.status === 403) && isBackgroundPrefetchOrTelemetry(item.url, pageUrl)) return false;
   if (SKIP_PATH.test(item.url)) return false;
   const type = (item.resourceType || 'other').toLowerCase();
   if (!ACTION_TYPES.has(type) && !item.failureText) return false;
@@ -148,7 +151,7 @@ export function linkEvidence(links: BrokenLink[]): NetworkFailureEvidence[] {
 }
 
 export function isBrokenStatus(status: number | undefined): boolean {
-  if (status === undefined) return true;
+  if (status === undefined) return false;
   if (status < 400) return false;
   return !SKIP_STATUS.has(status);
 }

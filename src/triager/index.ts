@@ -175,6 +175,8 @@ function collapseAndScore(run: RunResult): RunResult {
   const byFingerprint = new Map<string, BugReport>();
   const byHttp = new Map<string, BugReport>();
   const byAxe = new Map<string, BugReport>();
+  const byEmptySubmit = new Map<string, BugReport>();
+  const byRawMarkup = new Map<string, BugReport>();
 
   for (const flow of run.flows){
     flow.steps = flow.steps.map(step => ({
@@ -182,9 +184,12 @@ function collapseAndScore(run: RunResult): RunResult {
       label: humanStepLabel(step),
     }));
 
+    if (flow.status === 'inconclusive' || flow.status === 'blocked') continue;
+
     for (const step of flow.steps){
 
       if (step.status !== 'failed') continue;
+      if (/contact_submit_blocked|request_blocked|outcome is inconclusive|read-only guard|mutating-method/i.test(`${step.error || ''}\n${step.observation || ''}`)) continue;
       if (isOwnAutomationBug({
         severity: 'major',
         title: step.observation || step.action,
@@ -217,7 +222,13 @@ function collapseAndScore(run: RunResult): RunResult {
         step.networkFailures,
       );
       const httpKey = http ? httpFailureKey(http) : undefined;
-      const existing = (httpKey && byHttp.get(httpKey)) || byFingerprint.get(bug.fingerprint);
+      const emptyKey = emptySubmitIdentity(bug, flow, step);
+      const markupKey = rawMarkupIdentity(bug, flow, step);
+      const collapseKey = validationCollapseKey(bug, flow, step);
+      const existing = (httpKey && byHttp.get(httpKey))
+        || byFingerprint.get(collapseKey)
+        || (emptyKey && byEmptySubmit.get(emptyKey))
+        || (markupKey && byRawMarkup.get(markupKey));
 
       if (existing){
         mergeEvidence(existing, step);
@@ -246,7 +257,9 @@ function collapseAndScore(run: RunResult): RunResult {
           };
           byHttp.set(httpKey, bug);
         }
-        byFingerprint.set(bug.fingerprint, bug);
+        byFingerprint.set(collapseKey, bug);
+        if (emptyKey) byEmptySubmit.set(emptyKey, bug);
+        if (markupKey) byRawMarkup.set(markupKey, bug);
         bugs.push(bug);
         flow.bugIds.push(bug.id);
       }
@@ -453,6 +466,51 @@ function isHttpTarget(target: string | undefined): target is string {
  * also start with `Open <startUrl>`. The same open must not appear twice
  * in a row.
  */
+function validationDefectKind(bug: BugReport, flow: FlowResult, step: StepResult): string {
+  const blob = `${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed}`;
+  if (/\bnot-an-email\b|malformed email/i.test(blob)) return 'invalid-email';
+  if (/empty[- ]submit|empty contact form|leave the form fields empty/i.test(`${blob} ${flow.steps.map(item => item.action).join(' ')}`)) {
+    return 'empty-submit';
+  }
+  return '';
+}
+
+function validationCollapseKey(bug: BugReport, flow: FlowResult, step: StepResult): string {
+  const kind = validationDefectKind(bug, flow, step);
+  return kind ? `${bug.fingerprint}|${kind}` : bug.fingerprint;
+}
+
+function emptySubmitIdentity(bug: BugReport, flow: FlowResult, step: StepResult): string | undefined {
+  const blob = `${step.action} ${step.error || ''} ${step.observation || ''} ${bug.observed}`;
+  if (/\bnot-an-email\b|malformed email/i.test(blob)) return undefined;
+  if (!/empty[- ]submit|empty contact form|leave the form fields empty|no client-side validation|no validation message was shown/i.test(blob)) {
+    return undefined;
+  }
+  const raw = bug.page_url || flow.startUrl;
+  let route = raw;
+  try {
+    const url = new URL(raw);
+    route = `${url.origin}${url.pathname.replace(/\/$/, '') || '/'}`;
+  } catch {
+    route = raw.replace(/\?.*$/, '');
+  }
+  return `empty-submit|${route}`;
+}
+
+function rawMarkupIdentity(bug: BugReport, flow: FlowResult, step: StepResult): string | undefined {
+  const blob = `${step.error || ''} ${step.observation || ''} ${bug.observed} ${bug.title}`;
+  if (step.error !== 'raw-markup' && !/\braw-markup\b|unrendered|raw markup/i.test(blob)) return undefined;
+  const raw = bug.page_url || flow.startUrl;
+  let route = raw;
+  try {
+    const url = new URL(raw);
+    route = `${url.origin}${url.pathname.replace(/\/$/, '') || '/'}`;
+  } catch {
+    route = raw.replace(/\?.*$/, '');
+  }
+  return `raw-markup|${route}`;
+}
+
 function dedupeConsecutiveOpens(steps: string[]): string[] {
   const out: string[] = [];
   for (const step of steps) {

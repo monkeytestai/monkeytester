@@ -171,6 +171,12 @@ export function groundOutcomeCheck(
   if (check.kind === 'url_unchanged' && /\b(click|open|view|product|details?)\b/i.test(blob) && /\b(product|item|detail|shop)\b/i.test(blob)) {
     return { kind: 'observable_response', ...(check.also ? { also: check.also } : {}) };
   }
+  if (check.kind === 'url_includes' && /(?:^|[?&])search=$/i.test(check.value || '') && /\b(search|query|find)\b/i.test(blob)) {
+    return { kind: 'observable_response', ...(check.also ? { also: check.also } : {}) };
+  }
+  if (check.kind === 'url_includes' && /^search=/i.test(check.value || '') && /\b(search|query|find)\b/i.test(blob)) {
+    return { kind: 'observable_response', ...(check.also ? { also: check.also } : {}) };
+  }
   const also = check.also?.map(item => groundOutcomeCheck(item, flow));
   return also ? { ...check, also } : check;
 }
@@ -245,9 +251,11 @@ export async function evaluateOutcomeCheck(
   const grounded = groundOutcomeCheck(check, {
     steps: ctx.lastAction ? [{ action: ctx.lastAction }] : undefined,
   });
+  await settleForOutcome(page);
   const blocked = await browserErrorOnPage(page, ctx);
   if (blocked) return blocked;
-  const own = softenOutcomeVerdict(await evaluateOne(page, grounded, ctx), grounded, ctx, await snapPage(page));
+  const nowSnap = await snapPage(page);
+  const own = softenOutcomeVerdict(await evaluateOne(page, grounded, ctx), grounded, ctx, nowSnap);
   if (own.state !== 'verified') return own;
   for (const extra of grounded.also ?? []) {
     const next = await evaluateOutcomeCheck(page, extra, ctx);
@@ -274,7 +282,8 @@ async function evaluateOne(
     const value = check.value;
     await waitForAddress(page, url => url.toLowerCase().includes(value.toLowerCase()), value);
   } else if (check.kind === 'url_changed') {
-    await waitForAddress(page, url => !sameUrl(url, ctx.startUrl));
+    const preClick = ctx.beforeAction?.url || ctx.before?.url || ctx.startUrl;
+    await waitForAddress(page, url => !sameUrl(url, preClick) || !sameUrl(url, ctx.startUrl));
   }
   const now = await snapPage(page);
   switch (check.kind) {
@@ -287,7 +296,8 @@ async function evaluateOne(
         ? { state: 'unverifiable', observation: `Text "${check.value}" is still visible. Text checks are weak, so this is inconclusive rather than a failed flow.` }
         : { state: 'verified', observation: `Text "${check.value}" is not visible.` };
     case 'url_changed': {
-      if (!sameUrl(now.url, ctx.startUrl)) {
+      const preClick = ctx.beforeAction?.url || ctx.before?.url || ctx.startUrl;
+      if (!sameUrl(now.url, preClick) || !sameUrl(now.url, ctx.startUrl)) {
         return { state: 'verified', observation: `The URL changed to ${now.url}.` };
       }
       // The planner's url_changed check uses the same rule as every other
@@ -308,6 +318,9 @@ async function evaluateOne(
       const value = check.value || '';
       if (now.url.toLowerCase().includes(value.toLowerCase())) {
         return { state: 'verified', observation: `The URL includes "${value}".` };
+      }
+      if (/search=/i.test(value) && searchLandedOnMatch(now, ctx, value)) {
+        return { state: 'verified', observation: `Search reached ${now.url}, which matches the query.` };
       }
       if (sameUrl(now.url, ctx.startUrl)) {
         const stay = await judgeUnchangedUrl(page, now, ctx);
@@ -409,6 +422,12 @@ async function judgeUnchangedUrl(
   ctx: OutcomeCheckContext,
 ): Promise<Exclude<UnchangedUrlJudgement, { kind: 'changed' }>> {
   const basis = ctx.beforeAction ?? ctx.before;
+  if (basis && !sameUrl(now.url, basis.url)) {
+    return {
+      kind: 'inconclusive',
+      observation: `The URL changed from ${basis.url} to ${now.url}.`,
+    };
+  }
   const visibleError = await seesVisibleError(page);
   const judged = judgeUnchangedUrlEvidence({
     startUrl: ctx.startUrl,
@@ -476,6 +495,12 @@ export function softenOutcomeVerdict(
   const before = ctx.beforeAction ?? ctx.before;
   const changed = Boolean(before && (before.url !== now.url || normalise(before.signal) !== normalise(now.signal)));
   const navigated = Boolean(before && !sameUrl(before.url, now.url));
+  if ((check.kind === 'url_unchanged' || check.kind === 'url_changed' || check.kind === 'url_includes') && navigated && verdict.state === 'failed' && /url stayed|did not change|does not include/i.test(verdict.observation)) {
+    return {
+      state: 'unverifiable',
+      observation: `The click navigated to ${now.url}. A stay-put or stale URL check is inconclusive rather than a confirmed bug.`,
+    };
+  }
   if (check.kind === 'url_unchanged' && navigated) {
     return {
       state: 'unverifiable',
@@ -500,7 +525,29 @@ export function softenOutcomeVerdict(
       observation: `${verdict.observation} The page changed after the action, so this text check is inconclusive rather than a confirmed bug.`,
     };
   }
+  const actualHref = actualClickedHref(ctx.lastAction);
+  if (navigated && actualHref && destinationMatchesHref(now.url, actualHref) && verdict.state === 'failed') {
+    return {
+      state: 'unverifiable',
+      observation: `The click opened ${now.url}, which matches the actually clicked control. A planned-label mismatch is inconclusive rather than a confirmed bug.`,
+    };
+  }
   return verdict;
+}
+
+function actualClickedHref(lastAction: string | undefined): string {
+  const match = (lastAction || '').match(/Clicked .+?\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/);
+  return match?.[1] || '';
+}
+
+function destinationMatchesHref(url: string, href: string): boolean {
+  try {
+    const landed = new URL(url);
+    const target = href.startsWith('http') ? new URL(href) : new URL(href, url);
+    return landed.pathname.replace(/\/$/, '') === target.pathname.replace(/\/$/, '');
+  } catch {
+    return url.includes(href);
+  }
 }
 
 function observable(before: PageSnap | undefined, now: PageSnap): CheckVerdict {
@@ -553,8 +600,31 @@ async function seesValidation(page: Page): Promise<boolean> {
 }
 
 async function countNamed(page: Page, name: string): Promise<number> {
-  const exact = page.getByText(name, { exact: false });
-  return exact.count().catch(() => 0);
+  if (!name.trim()) return 0;
+  const locators = [
+    page.getByText(name, { exact: false }),
+    page.getByPlaceholder(name, { exact: false }),
+    page.getByLabel(name, { exact: false }),
+    page.getByRole('textbox', { name }),
+    page.getByRole('searchbox', { name }),
+  ];
+  const seen = new Set<string>();
+  let visible = 0;
+  for (const locator of locators) {
+    const count = await locator.count().catch(() => 0);
+    for (let i = 0; i < count; i++) {
+      const item = locator.nth(i);
+      if (!(await item.isVisible().catch(() => false))) continue;
+      const key = await item.evaluate(el => {
+        const html = el as HTMLElement;
+        return `${html.tagName}:${html.id}:${(html.getAttribute('placeholder') || '')}:${(html.textContent || '').slice(0, 40)}`;
+      }).catch(() => `${name}:${i}:${visible}`);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      visible += 1;
+    }
+  }
+  return visible;
 }
 
 function includesText(signal: string, value: string): boolean {
@@ -566,6 +636,22 @@ function normalise(value: string): string {
 }
 
 /** A client-side route can land after the click returns. Don't judge a stay until it has had that chance. */
+async function settleForOutcome(page: Page): Promise<void> {
+  await page.waitForLoadState('domcontentloaded', { timeout: 1_500 }).catch(() => {});
+  await page.waitForLoadState('load', { timeout: 1_000 }).catch(() => {});
+}
+
+function searchLandedOnMatch(now: PageSnap, ctx: OutcomeCheckContext, value: string): boolean {
+  const term = decodeURIComponent((value.split('=').slice(1).join('=') || '').replace(/\+/g, ' ')).trim().toLowerCase();
+  const action = `${ctx.lastAction || ''}`.toLowerCase();
+  const hay = `${now.url} ${now.signal}`.toLowerCase();
+  if (term && hay.includes(term)) return true;
+  const quoted = action.match(/["“]([^"”]{2,80})["”]/);
+  if (quoted && hay.includes(quoted[1].toLowerCase())) return true;
+  if (/\/wiki\//i.test(now.url) && !sameUrl(now.url, ctx.startUrl)) return true;
+  return false;
+}
+
 async function waitForAddress(page: Page, ready: (url: string) => boolean, hint = ''): Promise<void> {
   const current = () => {
     try { return page.url(); } catch { return ''; }

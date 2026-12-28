@@ -113,6 +113,44 @@ export function crawlPathKey(value: string): string | undefined {
   return `${host}${port}${path}${url.search}`;
 }
 
+/**
+ * Template identity for catalogue, pagination, and other parameterized
+ * listing routes. Unique product and article URLs stay distinct.
+ */
+export function routeTemplateKey(value: string): string | undefined {
+  let url: URL;
+  try { url = new URL(value); }
+  catch { return undefined; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+  const host = url.hostname.replace(/^www\./i, '').toLowerCase();
+  const port = url.port ? `:${url.port}` : '';
+  let path = url.pathname;
+  if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1);
+  const templated = isTemplatedListingPath(path, url.search);
+  if (!templated) return `${host}${port}${path}${url.search}`;
+  const collapsed = path
+    .replace(/\/page\/\d+/gi, '/page/*')
+    .replace(/\/pages\/\d+/gi, '/pages/*')
+    .replace(/\/\d+(?=\/|$)/g, '/*')
+    .replace(/\/([a-z0-9-]+)_(\d+)(?=\/|$)/gi, '/*');
+  const search = url.search.replace(/([?&](?:page|pg|offset|start)=)\d+/gi, '$1*');
+  return `${host}${port}${collapsed}${search}`;
+}
+
+export function isTemplatedListingPath(path: string, search = ''): boolean {
+  if (/\/page\/\d+/i.test(path) || /\/pages\/\d+/i.test(path)) return true;
+  if (/\/catalogue\/category\//i.test(path)) return true;
+  if (/\/(?:category|categories|tag|tags|topic|topics|collection|collections)\//i.test(path)) return true;
+  if (/[?&](?:page|pg)=\d+/i.test(search)) return true;
+  return false;
+}
+
+export function templateVisitCount(seen: ReadonlyMap<string, number>, url: string): number {
+  const key = routeTemplateKey(url);
+  if (!key) return 0;
+  return seen.get(key) ?? 0;
+}
+
 /** True when both URLs are the same path on the same crawl site. */
 export function sameCrawlPage(a: string, b: string): boolean {
   if (canonicalPageUrl(a) === canonicalPageUrl(b)) return true;
@@ -372,9 +410,10 @@ export function enqueueLinks(
   links: DiscoveredLink[],
   authUrlsQueued: number,
   authLimit = AUTH_LINK_BUDGET,
-  opts?: { signedIn?: boolean },
+  opts?: { signedIn?: boolean; templateSeen?: Map<string, number>; templateCap?: number },
 ): number {
   let authQueued = authUrlsQueued;
+  const templateCap = opts?.templateCap ?? 2;
   for (const link of links) {
     const url = opts?.signedIn ? signedInPageUrl(link.url) : canonicalPageUrl(link.url);
     if (!url) continue;
@@ -385,6 +424,12 @@ export function enqueueLinks(
       continue;
     }
     if (wasVisited(visited, url)) continue;
+    const templateKey = routeTemplateKey(url);
+    if (templateKey && isTemplatedListingPath(safePath(url), safeSearch(url))) {
+      const queuedSame = queue.filter(item => routeTemplateKey(item.url) === templateKey).length;
+      const visitedSame = opts?.templateSeen?.get(templateKey) ?? 0;
+      if (queuedSame + visitedSame >= templateCap) continue;
+    }
     const auth = looksLikeAuthUrl(url);
     if (auth) {
       if (authQueued >= authLimit) continue;
@@ -398,6 +443,14 @@ export function enqueueLinks(
     });
   }
   return authQueued;
+}
+
+function safePath(value: string): string {
+  try { return new URL(value).pathname; } catch { return value; }
+}
+
+function safeSearch(value: string): string {
+  try { return new URL(value).search; } catch { return ''; }
 }
 
 /**

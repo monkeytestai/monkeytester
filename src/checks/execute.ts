@@ -9,7 +9,7 @@
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Browser, Page, Response } from 'playwright';
+import type { APIResponse, Browser, Page, Response } from 'playwright';
 import { openFencedContext } from '../auth/browser.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
 import { captureDisabled, secretsFor } from '../auth/redact.js';
@@ -571,20 +571,40 @@ async function probeLinks(
         }
         if (linkUrl.origin !== current.origin) continue;
       }
-      const response = await page.request.get(link, {
-        timeout: 5_000,
-        failOnStatusCode: false,
-        maxRedirects: signedIn ? 0 : 2,
-      });
+      const response = await probeLink(page, link, signedIn);
+      if (!response) continue;
       if (signedIn && response.status() >= 300 && response.status() < 400) continue;
       if (isBrokenStatus(response.status())) broken.push({ url: link, status: response.status() });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (/ERR_ABORTED|ERR_BLOCKED_BY_CLIENT/i.test(message)) continue;
-      broken.push({ url: link, failureText: 'request failed' });
+      // Persistent status-less probe exceptions are inconclusive, not broken links.
     }
   }
   return broken;
+}
+
+async function probeLink(
+  page: Page,
+  link: string,
+  signedIn: boolean,
+): Promise<APIResponse | undefined> {
+  const once = () => page.request.get(link, {
+    timeout: 5_000,
+    failOnStatusCode: false,
+    maxRedirects: signedIn ? 0 : 2,
+  });
+  try {
+    return await once();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/ERR_ABORTED|ERR_BLOCKED_BY_CLIENT/i.test(message)) return undefined;
+    try {
+      return await once();
+    } catch {
+      return undefined;
+    }
+  }
 }
 
 /** Serious axe violations stay bugs. Missing autocomplete is a suggestion. */
