@@ -4,6 +4,7 @@ import { computed, ref } from 'vue';
 type FilterId = 'all' | 'fast' | 'deep' | 'unguided' | 'charter' | 'anchors';
 type TableView = 'quality' | 'speed';
 type SortDir = 'asc' | 'desc';
+type FpMode = 'raw' | 'engine';
 
 type Cell = {
   id: string;
@@ -78,6 +79,7 @@ const filters: { id: FilterId; label: string }[] = [
 
 const filter = ref<FilterId>('all');
 const tableView = ref<TableView>('quality');
+const fpMode = ref<FpMode>('raw');
 const sortKey = ref('recall');
 const sortDir = ref<SortDir>('desc');
 const qualityKeys = new Set(['id', 'model', 'depth', 'charter', 'recall', 'apps', 'inv', 'prec', 'fp', 'ctrl']);
@@ -228,9 +230,40 @@ const tokenBars = [
 ];
 const tokenMax = 3148;
 
+const fpModes: { id: FpMode; label: string }[] = [
+  { id: 'raw', label: 'Raw findings' },
+  { id: 'engine', label: 'Engine-only' },
+];
+
+const fpProgression = {
+  raw: {
+    v073: { rate: 64.6, label: '64.6%', detail: '31/48' },
+    v074: { rate: 3.8, label: '3.8%', detail: '2/53' },
+    dedup: '6.1% (2/33)',
+  },
+  engine: {
+    v073: { rate: 50.0, label: '50.0%', detail: '17/34' },
+    v074: { rate: 1.9, label: '1.9%', detail: '1/52' },
+    dedup: '3.1% (1/32)',
+  },
+} as const;
+
+const fpChart = computed(() => fpProgression[fpMode.value]);
+const fpScaleMax = 70;
+
+function fpWidth(rate: number) {
+  return `${Math.min(100, (rate / fpScaleMax) * 100)}%`;
+}
+
+const holdoutRecall = [
+  { label: 'Automated recall', value: '9/15', pct: 60, note: '60.0% · matches the 9/15 v0.7.2 anchor' },
+  { label: 'Manual recall', value: '10/15', pct: 66.7, note: '66.7% after reading the same reports by hand' },
+  { label: 'Business invariants', value: '2/3', pct: 66.7, note: 'HB-05 annual billing and HB-09 promo surcharge' },
+];
+
 const snippets = {
   cli: `export OPENROUTER_API_KEY="sk-or-..."
-npx -y @monkeytestai/monkeytester@0.7.3 run http://127.0.0.1:3000 --depth deep \\
+npx -y @monkeytestai/monkeytester@0.7.4 run http://127.0.0.1:3000 --depth deep \\
   --provider openai_compatible \\
   --base-url https://openrouter.ai/api/v1 \\
   --model anthropic/claude-haiku-5.5`,
@@ -240,7 +273,7 @@ npx -y @monkeytestai/monkeytester@0.7.3 run http://127.0.0.1:3000 --depth deep \
       "command": "npx",
       "args": [
         "-y",
-        "@monkeytestai/monkeytester@0.7.3",
+        "@monkeytestai/monkeytester@0.7.4",
         "mcp",
         "--provider",
         "openai_compatible",
@@ -256,7 +289,7 @@ npx -y @monkeytestai/monkeytester@0.7.3 run http://127.0.0.1:3000 --depth deep \
   }
 }`,
   claude: `claude mcp add monkeytester -e OPENAI_COMPATIBLE_API_KEY=sk-or-... -- \\
-  npx -y @monkeytestai/monkeytester@0.7.3 mcp \\
+  npx -y @monkeytestai/monkeytester@0.7.4 mcp \\
   --provider openai_compatible \\
   --base-url https://openrouter.ai/api/v1 \\
   --model anthropic/claude-haiku-5.5`,
@@ -278,6 +311,103 @@ function money(n: number) {
 
 <template>
   <div class="bench-visuals">
+    <section class="bench-kpis bench-fp-kpis" aria-label="v0.7.4 real-world false-positive gate">
+      <article class="bench-kpi">
+        <p class="bench-kicker">Raw FP rate</p>
+        <p class="bench-stat">3.8%</p>
+        <p class="bench-stat-sub">2/53 · was 64.6% on 0.7.3</p>
+        <p class="bench-copy">10-site <code>fp-gate-v1</code> on Claude Haiku 5.5 <code>deep</code>, read-only guarded. Deduplicated raw rate is 6.1% (2/33).</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">Engine-only FP rate</p>
+        <p class="bench-stat">1.9%</p>
+        <p class="bench-stat-sub">1/52 · was 50.0% on 0.7.3</p>
+        <p class="bench-copy">Deduplicated engine rate is 3.1% (1/32). Both 0.7.4 rates sit under the 10% gate.</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">Site-level precision</p>
+        <p class="bench-stat">9/10</p>
+        <p class="bench-stat-sub">sites with 0.0% engine FP</p>
+        <p class="bench-copy">Aggregate 10-site metrics only. Third-party hosts and their findings stay private.</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">Completion</p>
+        <p class="bench-stat">10/10</p>
+        <p class="bench-stat-sub">0 timeouts · was 7/10 valid</p>
+        <p class="bench-copy">Every 0.7.4 deep run finished. Known-defect recall stayed 16/16 (100%).</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">Holdout recall</p>
+        <p class="bench-stat">9/15</p>
+        <p class="bench-stat-sub">60.0% auto · 10/15 manual</p>
+        <p class="bench-copy">Unguided Haiku 5.5 <code>deep</code> on PulseBoard, Kora Goods, and CivicDesk. 2/3 invariants. No recall regression vs the 9/15 anchor.</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">10-site cost</p>
+        <p class="bench-stat">$0.24</p>
+        <p class="bench-stat-sub">~$0.024 per deep run</p>
+        <p class="bench-copy">Settled spend across all 10 <code>fp-gate-v1</code> deep runs on 0.7.4.</p>
+      </article>
+    </section>
+
+    <section class="bench-panel" aria-labelledby="bench-fp-title">
+      <h3 id="bench-fp-title">Real-world false positives · 0.7.3 → 0.7.4</h3>
+      <p class="bench-note">Same 10-site mix of marketing, docs, e-commerce, directory, and SPA apps. Claude Haiku 5.5, <code>deep</code>, read-only guarded. Toggle raw findings versus engine-only. The 10% line is the accuracy gate.</p>
+      <div class="bench-pills" role="tablist" aria-label="False-positive rate view">
+        <button
+          v-for="item in fpModes"
+          :key="item.id"
+          type="button"
+          class="bench-pill"
+          :class="{ active: fpMode === item.id }"
+          :aria-pressed="fpMode === item.id"
+          @click="fpMode = item.id"
+        >{{ item.label }}</button>
+      </div>
+      <div class="bench-fp-chart" role="img" :aria-label="fpMode === 'raw' ? 'Raw false-positive rate dropped from 64.6 percent on 0.7.3 to 3.8 percent on 0.7.4' : 'Engine-only false-positive rate dropped from 50.0 percent on 0.7.3 to 1.9 percent on 0.7.4'">
+        <div class="bench-fp-gate-caption"><span>10% gate</span></div>
+        <div class="bench-fp-row">
+          <div class="bench-fp-meta">
+            <strong>0.7.3</strong>
+            <span>{{ fpChart.v073.label }} · {{ fpChart.v073.detail }}</span>
+          </div>
+          <div class="bench-fp-track">
+            <div class="bench-fp-fill before" :style="{ width: fpWidth(fpChart.v073.rate) }"></div>
+            <span class="bench-fp-gate" title="10% gate"></span>
+          </div>
+        </div>
+        <div class="bench-fp-row">
+          <div class="bench-fp-meta">
+            <strong>0.7.4</strong>
+            <span>{{ fpChart.v074.label }} · {{ fpChart.v074.detail }}</span>
+          </div>
+          <div class="bench-fp-track">
+            <div class="bench-fp-fill after" :style="{ width: fpWidth(Math.max(fpChart.v074.rate, 1.2)) }"></div>
+            <span class="bench-fp-gate" title="10% gate"></span>
+          </div>
+        </div>
+        <p class="bench-fp-scale"><span>0%</span><span>70%</span></p>
+      </div>
+      <p class="bench-note">0.7.4 deduplicated {{ fpMode === 'raw' ? 'raw' : 'engine-only' }} rate: {{ fpChart.dedup }}. Deduplicated 0.7.3 rates were not published, so this chart compares the raw and engine-only totals.</p>
+    </section>
+
+    <section class="bench-panel" aria-labelledby="bench-holdout-074-title">
+      <h3 id="bench-holdout-074-title">holdout-v1 recall check · 0.7.4</h3>
+      <p class="bench-note">Claude Haiku 5.5, unguided <code>deep</code>, 3 unseen local apps. Automated recall stayed at 9/15. Manual review found 10/15. Honest caveat: 3 PulseBoard holdout false positives remain and are slated for 0.7.5.</p>
+      <div class="bench-bars">
+        <div v-for="row in holdoutRecall" :key="row.label" class="bench-bar-row">
+          <div class="bench-bar-label">
+            <span>{{ row.label }}</span>
+            <span class="bench-bar-meta">{{ row.value }}</span>
+          </div>
+          <div class="bench-bar-track">
+            <div class="bench-bar-fill" :style="{ width: row.pct + '%' }"></div>
+          </div>
+          <p class="bench-bar-note">{{ row.note }}</p>
+        </div>
+      </div>
+    </section>
+
     <section class="bench-kpis" aria-label="Benchmark v2 headline numbers">
       <article class="bench-kpi">
         <p class="bench-kicker">Peak bug recall</p>
@@ -311,9 +441,9 @@ function money(n: number) {
       </article>
       <article class="bench-kpi">
         <p class="bench-kicker">Shipped release</p>
-        <p class="bench-stat">0.7.3</p>
+        <p class="bench-stat">0.7.4</p>
         <p class="bench-stat-sub">npm <code>latest</code> · Apache-2.0</p>
-        <p class="bench-copy"><code>@monkeytestai/monkeytester@0.7.3</code> · commit <code>7d4f5770</code> · PR #54–#57.</p>
+        <p class="bench-copy"><code>@monkeytestai/monkeytester@0.7.4</code> · commit <code>e33b6ad</code> · PR #59.</p>
       </article>
     </section>
 
@@ -330,7 +460,7 @@ function money(n: number) {
         </article>
         <article>
           <p class="bench-kicker">Open source</p>
-          <p>These scores are for the Apache-2.0 package <code>@monkeytestai/monkeytester@0.7.3</code>. A developer or team can run the same CLI and MCP server with their own LLM key.</p>
+          <p>These scores are for the Apache-2.0 package <code>@monkeytestai/monkeytester@0.7.4</code>. A developer or team can run the same CLI and MCP server with their own LLM key. Benchmark v2 cells below remain the 0.7.2 / 0.7.3 loopback record.</p>
         </article>
       </div>
     </section>
@@ -552,7 +682,7 @@ function money(n: number) {
       <div class="bench-hooks">
         <article>
           <p class="bench-kicker">Noise / false alarms</p>
-          <p>Adjudicated FP across all 9 v2 cells is 0%–4.8%, all within the ≤10% gate, plus clean controls. Honest caveat: <code>S0</code> clean control passed 16/16 control checks, yet <code>run_test</code> reported 4 major bugs there. The 10-site real-world audit (<code>fp-gate-v1</code>) is still unmeasured.</p>
+          <p>On 0.7.4, <code>fp-gate-v1</code> engine-only FP is 1.9% (1/52) and raw FP is 3.8% (2/53), both under 10%. Adjudicated FP across the earlier 9 v2 cells is 0%–4.8%. Honest caveats: <code>S0</code> still reported 4 major bugs on a clean control, and 3 PulseBoard holdout false positives remain for 0.7.5. Third-party site findings stay private.</p>
         </article>
         <article>
           <p class="bench-kicker">Context bloat</p>
@@ -566,8 +696,8 @@ function money(n: number) {
     </section>
 
     <section class="bench-panel" aria-labelledby="bench-start-title">
-      <h3 id="bench-start-title">Copy-ready 0.7.3 CLI + MCP quickstart</h3>
-      <p class="bench-note">Pin <code>@monkeytestai/monkeytester@0.7.3</code>. OpenRouter flags match the scored runs: <code>--provider openai_compatible --base-url https://openrouter.ai/api/v1 --model anthropic/claude-haiku-5.5</code>.</p>
+      <h3 id="bench-start-title">Copy-ready 0.7.4 CLI + MCP quickstart</h3>
+      <p class="bench-note">Pin <code>@monkeytestai/monkeytester@0.7.4</code>. OpenRouter flags match the scored runs: <code>--provider openai_compatible --base-url https://openrouter.ai/api/v1 --model anthropic/claude-haiku-5.5</code>.</p>
       <div class="bench-copygrid">
         <article>
           <div class="bench-copyhead">
@@ -613,6 +743,7 @@ function money(n: number) {
   max-width: 100%;
 }
 .bench-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.bench-fp-kpis { margin-bottom: 0.15rem; }
 .bench-hooks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .bench-copygrid { grid-template-columns: 1fr; }
 .bench-kpi,
@@ -672,6 +803,10 @@ function money(n: number) {
 .bench-bar-note {
   margin: 0 0 0.6rem;
   font-size: 0.92rem;
+}
+.bench-copy code,
+.bench-note code {
+  white-space: nowrap;
 }
 .bench-panel h3 {
   margin: 0 0 0.4rem;
@@ -736,6 +871,71 @@ function money(n: number) {
 }
 .bench-bar-fill.tokens { background: #0f766e; }
 .dark .bench-bar-fill.tokens { background: #2dd4bf; }
+.bench-fp-chart {
+  display: grid;
+  gap: 0.85rem;
+  margin: 0.2rem 0 0.9rem;
+}
+.bench-fp-row { display: grid; gap: 0.35rem; }
+.bench-fp-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  color: var(--vp-c-text-1);
+  font-size: 0.9rem;
+}
+.bench-fp-meta span { color: var(--vp-c-text-2); font-weight: 600; }
+.bench-fp-track {
+  position: relative;
+  height: 22px;
+  border: 1.5px solid var(--vp-c-border);
+  border-radius: 999px;
+  background: var(--vp-c-bg-soft);
+  overflow: hidden;
+}
+.bench-fp-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.bench-fp-fill.before { background: #b45309; }
+.dark .bench-fp-fill.before { background: #fb923c; }
+.bench-fp-fill.after { background: #15803d; }
+.dark .bench-fp-fill.after { background: #4ade80; }
+.bench-fp-gate {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  left: 14.285%;
+  width: 2px;
+  background: #18181b;
+  box-shadow: 0 0 0 1px #fff;
+  z-index: 1;
+}
+.dark .bench-fp-gate {
+  background: #fbf7f0;
+  box-shadow: 0 0 0 1px #18181b;
+}
+.bench-fp-gate-caption {
+  position: relative;
+  height: 1.15rem;
+  margin: 0;
+}
+.bench-fp-gate-caption span {
+  position: absolute;
+  left: 14.285%;
+  transform: translateX(-20%);
+  white-space: nowrap;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--vp-c-text-1);
+}
+.bench-fp-scale {
+  display: flex;
+  justify-content: space-between;
+  margin: 0.15rem 0 0;
+  color: var(--vp-c-text-2);
+  font-size: 0.78rem;
+}
 .bench-bar-note { margin: 0.25rem 0 0; }
 .bench-scatter-wrap,
 .bench-table-scroll,
@@ -961,7 +1161,8 @@ function money(n: number) {
     font-size: 0.82rem;
   }
   .bench-scatter { min-width: 680px; }
-  .bench-bar-label {
+  .bench-bar-label,
+  .bench-fp-meta {
     flex-direction: column;
     gap: 0.15rem;
   }
