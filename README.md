@@ -20,9 +20,8 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0" /></a>
 </p>
 
-<!-- TODO(demo): swap loop.svg for a 15s GIF: quickstart on localhost:3000 → bugs by severity → screenshot evidence → fix in Cursor → rerun → diff shows fixed. -->
 <p align="center">
-  <img alt="Demo GIF placeholder: 15-second terminal run and report" src="docs/public/loop.svg" width="720" />
+  <img alt="MonkeyTester v0.7.4 demo: real bug catch on bananabeings.com and verify loop" src="docs/public/demo.gif" width="720" />
 </p>
 
 ## Quickstart (about a minute)
