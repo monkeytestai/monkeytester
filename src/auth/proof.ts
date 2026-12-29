@@ -30,6 +30,7 @@ export async function genericLoginProved(
   policy: AuthOriginPolicy,
   loginUrl: string,
   cookiesBefore: string[],
+  storageBefore: string[] = [],
 ): Promise<boolean> {
   let pageUrl: URL;
   try { pageUrl = new URL(page.url()); }
@@ -40,8 +41,31 @@ export async function genericLoginProved(
   const moved = normalisePath(pageUrl) !== normalisePath(safeUrl(loginUrl));
   const cookies = await page.context().cookies().catch(() => []);
   const now = cookies.map(cookie => `${cookie.name}=${cookie.value}`);
-  const grew = now.some(cookie => !cookiesBefore.includes(cookie));
-  return moved || grew;
+  const cookieGrew = now.some(cookie => !cookiesBefore.includes(cookie) && !/csrf|xsrf/i.test(cookie.split('=')[0] || ''));
+  const storageNow = await readAuthStorageEntries(page);
+  const storageGrew = storageNow.some(entry => !storageBefore.includes(entry));
+  return moved || cookieGrew || storageGrew;
+}
+
+export async function readAuthStorageEntries(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const entries: string[] = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const name = localStorage.key(i) || '';
+        if (!name || /csrf|xsrf/i.test(name)) continue;
+        entries.push(`local:${name}=${localStorage.getItem(name) || ''}`);
+      }
+    } catch { /* storage may be blocked */ }
+    try {
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const name = sessionStorage.key(i) || '';
+        if (!name || /csrf|xsrf/i.test(name)) continue;
+        entries.push(`session:${name}=${sessionStorage.getItem(name) || ''}`);
+      }
+    } catch { /* storage may be blocked */ }
+    return entries;
+  }).catch(() => [] as string[]);
 }
 
 async function loginErrorVisible(page: Page): Promise<boolean> {

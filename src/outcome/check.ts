@@ -235,6 +235,10 @@ export interface OutcomeCheckContext {
   navigationError?: string;
   /** Last planned action, used to soften a brittle text check after a successful click. */
   lastAction?: string;
+  /** Flow expectation, used when an empty-submit spec allows staying on the same page. */
+  expectation?: string;
+  /** Planned step actions, used to recognise empty-submit and invalid-email probes. */
+  flowActions?: string[];
 }
 
 export async function evaluateOutcomeCheck(
@@ -345,10 +349,25 @@ async function evaluateOne(
       return (await countNamed(page, check.value || '')) > 0
         ? { state: 'failed', observation: `"${check.value}" is still on the page.` }
         : { state: 'verified', observation: `"${check.value}" is not on the page.` };
-    case 'validation_visible':
-      return (await seesValidation(page))
-        ? { state: 'verified', observation: 'A validation message is visible.' }
-        : { state: 'failed', observation: 'No validation message was shown.' };
+    case 'validation_visible': {
+      if (await seesValidation(page)) {
+        return { state: 'verified', observation: 'A validation message is visible.' };
+      }
+      const blob = `${ctx.expectation || ''}\n${(ctx.flowActions || []).join('\n')}\n${ctx.lastAction || ''}`;
+      if (/\bnot-an-email\b|invalid email|malformed email/i.test(blob) && !(await liveMalformedEmail(page))) {
+        return {
+          state: 'unverifiable',
+          observation: 'The malformed email was not the value that was submitted, so this validation check is inconclusive rather than a confirmed bug.',
+        };
+      }
+      if (emptySubmitAllowsStay(blob) && sameUrl(now.url, ctx.startUrl) && !(await seesSuccess(page))) {
+        return {
+          state: 'verified',
+          observation: 'The empty submit stayed on the same page, which the expected outcome allows.',
+        };
+      }
+      return { state: 'failed', observation: 'No validation message was shown.' };
+    }
     case 'auth_error_visible':
       return AUTH_ERROR.test(now.signal)
         ? { state: 'verified', observation: 'An in-page sign-in error is visible.' }
@@ -588,6 +607,26 @@ async function passwordToggle(page: Page): Promise<CheckVerdict> {
     return { state: 'verified', observation: 'The password field is revealed.' };
   }
   return { state: 'failed', observation: 'The password visibility toggle did not reveal the field.' };
+}
+
+function emptySubmitAllowsStay(blob: string): boolean {
+  return /leave the form fields empty|empty[- ]submit/i.test(blob)
+    && /stay(?:s|ed)? on the same page|validation message or stays/i.test(blob);
+}
+
+async function liveMalformedEmail(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const fields = Array.from(document.querySelectorAll('input[type="email"], input[name*="email" i], input[autocomplete="email"]')) as HTMLInputElement[];
+    return fields.some(input => {
+      const value = (input.value || '').trim();
+      return /\bnot-an-email\b/i.test(value) || (value.length > 0 && !value.includes('@'));
+    });
+  }).catch(() => false);
+}
+
+async function seesSuccess(page: Page): Promise<boolean> {
+  const text = await page.locator('body').innerText().catch(() => '');
+  return /\b(thank you|thanks|success|submitted|saved|confirmed|order placed|message sent)\b/i.test(text);
 }
 
 async function seesValidation(page: Page): Promise<boolean> {

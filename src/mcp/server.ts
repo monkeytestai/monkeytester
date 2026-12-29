@@ -49,6 +49,14 @@ import {
   formatCompactRunReport,
 } from './format.js';
 import { acquireRunLock } from './lock.js';
+import {
+  assertMcpAuthArgs,
+  authBindFromResolution,
+  resolveMcpAuth,
+  type McpAuthArgs,
+} from './auth.js';
+import { authBlockedRun } from '../auth/report.js';
+import type { AuthBindInput } from '../auth/bind.js';
 
 const ENGINE_LABEL = `monkeytester/${ENGINE_VERSION}`;
 
@@ -71,6 +79,16 @@ export interface ExecutePipelineInput {
   context?: string;
   /** Optional UTF-8 `.md` or `.txt` charter path. Additive. */
   contextFile?: string;
+  /** Absolute project dir, used to locate `.monkeytest/auth/session.json`. Additive. */
+  projectDir?: string;
+  useSession?: boolean;
+  usernameEnv?: string;
+  passwordEnv?: string;
+  loginUrl?: string;
+  postLoginUrl?: string;
+  postLoginSelector?: string;
+  /** Bound session after MCP auth resolution. Additive. */
+  auth?: AuthBindInput;
 }
 
 export interface McpServerDeps {
@@ -116,6 +134,7 @@ const defaultDeps: McpServerDeps = {
       depth: input.depth,
       context: input.context,
       contextFile: input.contextFile,
+      ...(input.auth ? { auth: input.auth } : {}),
       explore: {
         maxPages: input.maxPages,
         headless: true,
@@ -304,6 +323,12 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
           .describe('Hard timeout in milliseconds (default 180000).'),
         context: z.string().optional().describe('Optional application charter: product goals, journeys, or invariants.'),
         contextFile: z.string().optional().describe('Optional UTF-8 .md or .txt charter path. Combined with context when both are set.'),
+        useSession: z.boolean().optional().describe('Reuse .monkeytest/auth/session.json. Does not accept a raw session token.'),
+        usernameEnv: z.string().optional().describe('Environment variable NAME for the account. Not the account itself.'),
+        passwordEnv: z.string().optional().describe('Environment variable NAME for the password. Not the password.'),
+        loginUrl: z.string().optional().describe('Optional login path or same-origin URL.'),
+        postLoginUrl: z.string().optional().describe('Optional stricter post-login URL proof.'),
+        postLoginSelector: z.string().optional().describe('Optional stricter post-login selector proof.'),
       },
       annotations: {
         readOnlyHint: false,
@@ -316,6 +341,7 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
       try {
         const projectDir = resolveProjectDir(args.projectDir, defaultProjectDir);
         const url = validateHttpUrl(args.url);
+        assertMcpAuthArgs(args as unknown as Record<string, unknown>);
         const monkeyDir = resolve(projectDir, '.monkeytest');
 
         const ready = llmReady(options, deps);
@@ -362,6 +388,46 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
           : () => undefined;
 
         try {
+          const authArgs: McpAuthArgs = {
+            useSession: args.useSession,
+            usernameEnv: args.usernameEnv,
+            passwordEnv: args.passwordEnv,
+            loginUrl: args.loginUrl,
+            postLoginUrl: args.postLoginUrl,
+            postLoginSelector: args.postLoginSelector,
+          };
+          const authResolution = await resolveMcpAuth({ url, projectDir, args: authArgs });
+          if (authResolution.kind === 'blocked') {
+            const blocked = authBlockedRun(url, authResolution.result.metadata);
+            const planFile = deps.savePlan({
+              startUrl: url,
+              siteType: 'unknown',
+              flows: [],
+              notes: authResolution.result.metadata.detail,
+              auth: authResolution.result.metadata,
+            }, { dir: monkeyDir, engine: ENGINE_LABEL });
+            const { path: reportFile, id: runId } = deps.saveRun(blocked, {
+              dir: monkeyDir,
+              planRef: { path: planFile, createdAt: new Date().toISOString() },
+              engine: ENGINE_LABEL,
+            });
+            const stored: StoredRun = {
+              schema: 1,
+              createdAt: new Date().toISOString(),
+              engine: ENGINE_LABEL,
+              id: runId,
+              run: blocked,
+            };
+            return okResult(formatCompactRunReport(stored, {
+              reportFile,
+              maxBugs: args.maxBugs,
+              pagesVisited: 0,
+            }));
+          }
+          const auth = authResolution.kind === 'ready'
+            ? authBindFromResolution(url, authResolution, authArgs)
+            : undefined;
+
           const { siteMap, plan, run } = await deps.executePipeline({
             url,
             llm,
@@ -376,6 +442,14 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
             depth: preset.id,
             context: args.context,
             contextFile: args.contextFile,
+            projectDir,
+            useSession: args.useSession,
+            usernameEnv: args.usernameEnv,
+            passwordEnv: args.passwordEnv,
+            loginUrl: args.loginUrl,
+            postLoginUrl: args.postLoginUrl,
+            postLoginSelector: args.postLoginSelector,
+            ...(auth ? { auth } : {}),
             events,
             signal: controller.signal,
           });

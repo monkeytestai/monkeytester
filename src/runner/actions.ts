@@ -87,6 +87,16 @@ function coerceActionInput(value: unknown): unknown {
   };
 }
 
+/** True when the fill is an explicit malformed-email probe, not a happy-path sample. */
+export function requestedMalformedEmail(value: string | undefined, intent?: string): boolean {
+  const given = (value || '').trim();
+  const blob = `${intent || ''} ${given}`;
+  if (/\bnot-an-email\b/i.test(blob)) return true;
+  if (!given) return false;
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(given)) return false;
+  return /\b(invalid|malformed|bad)\b.{0,24}\bemail\b|\bemail\b.{0,24}\b(invalid|malformed)\b/i.test(intent || '');
+}
+
 /** Step wording that asks to clear a field or leave it empty. */
 export function fillAsksToClear(text: string | undefined): boolean {
   const blob = (text || '').replace(/\s+/g, ' ').trim();
@@ -216,7 +226,8 @@ export function directActionFromStep(
       || findInput(skeleton.inputs, field)
       || (typed.length === 1 ? typed[0] : undefined);
     if (!input) return null;
-    return fillActionForInput(input, value, `Field "${field}" is on the page.`, value !== undefined || cleared);
+    const preserve = value !== undefined || cleared || requestedMalformedEmail(value, action);
+    return fillActionForInput(input, value, `Field "${field}" is on the page.`, preserve);
   }
 
   const quoted = action.match(/(?:click|press|tap)(?:ing)?\s+(?:the\s+)?["“]([^"”]+)["”]/i);
@@ -352,7 +363,9 @@ export function groundFillAction(
   if (action.locator === 'css' && (inputByNameSelector(skeleton.inputs, wanted) || /[[\]#.=]/.test(wanted))) {
     const known = inputByNameSelector(skeleton.inputs, wanted);
     if (!known) return action;
-    const value = valueForInput(known, action.value);
+    const value = action.preserveValue || requestedMalformedEmail(action.value)
+      ? (action.value ?? '')
+      : valueForInput(known, action.value);
     return action.value === value ? action : { ...action, value };
   }
 
@@ -360,7 +373,9 @@ export function groundFillAction(
     ? findInput(skeleton.inputs, wanted, 'placeholder')
     : undefined;
   if (placeholderOnly && !placeholderOnly.label && !placeholderOnly.name) {
-    const value = valueForInput(placeholderOnly, action.value);
+    const value = action.preserveValue || requestedMalformedEmail(action.value)
+      ? (action.value ?? '')
+      : valueForInput(placeholderOnly, action.value);
     return value === action.value ? action : { ...action, value };
   }
 
@@ -368,8 +383,11 @@ export function groundFillAction(
   if (!input) return action;
   if (!input.label && !input.name && !input.id && !input.placeholder && !input.type && !input.preceding) return action;
 
-  const grounded = fillActionForInput(input, action.value, action.rationale);
-  const withValue = action.value === grounded.value ? action : { ...action, value: grounded.value };
+  const preserve = Boolean(action.preserveValue || requestedMalformedEmail(action.value));
+  const grounded = fillActionForInput(input, action.value, action.rationale, preserve);
+  const withValue = action.value === grounded.value && Boolean(action.preserveValue) === Boolean(grounded.preserveValue)
+    ? action
+    : { ...action, value: grounded.value, ...(preserve ? { preserveValue: true as const } : {}) };
   if (action.locator === grounded.locator && action.target === grounded.target) return withValue;
   const inventedPlaceholder = action.locator === 'placeholder';
   const labelMiss = action.locator === 'label' && !(input.label && sameField(input.label, wanted) && action.target === input.label);
@@ -780,15 +798,24 @@ export async function executeAction(
           return done('passed', `Checked ${describeTarget(acted)}.`, acted);
         }
         const clear = action.value === '' || fillAsksToClear(options?.intent);
+        const malformed = requestedMalformedEmail(action.value, options?.intent);
         const safeValue = clear
           ? ''
-          : meta && !action.preserveValue
+          : meta && !action.preserveValue && !malformed
             ? valueForInput(meta, action.value)
             : (action.value ?? '');
         const numeric = meta?.type === 'number' || meta?.type === 'tel' || meta?.type === 'range';
         const beforeValue = await readInputValue(locator);
         await fillWithFallback(page, locator, safeValue, timeoutMs, numeric);
         const afterValue = await readInputValue(locator);
+        if (malformed && afterValue !== undefined && afterValue.trim() !== safeValue.trim()) {
+          return {
+            status: 'skipped',
+            observation: `The malformed email ${JSON.stringify(safeValue.trim())} was requested, but the field contains ${JSON.stringify((afterValue || '').trim())}. The outcome is inconclusive.`,
+            error: 'locator-unresolved',
+            resolved: acted,
+          };
+        }
         if (safeValue.trim() && afterValue !== undefined && !afterValue.trim()) {
           return {
             status: 'skipped',

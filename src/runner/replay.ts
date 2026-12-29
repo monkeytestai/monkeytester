@@ -61,6 +61,11 @@ import { emptySignupLedger, signupFields, type SignupLedger } from '../signup/le
 import { isPageVisitFlow } from '../explorer/authRedirect.js';
 import { evaluateOutcomeCheck, snapPage, type PageSnap } from '../outcome/check.js';
 import {
+  clearFormFieldsForEmptySubmit,
+  emptySubmitClearObservation,
+  stepAsksToLeaveFormEmpty,
+} from './emptySubmit.js';
+import {
   ensureNetErrorEvidence,
   isRequestBlockedStep,
   netEvidenceFor,
@@ -814,6 +819,17 @@ async function playStep(
   evidence: StepEvidence,
   signal: AbortSignal,
 ): Promise<PlayedStep> {
+  if (stepAsksToLeaveFormEmpty(recorded.action)) {
+    const cleared = await clearFormFieldsForEmptySubmit(page);
+    return {
+      action: { tool: 'noop' },
+      locator: recorded.locator,
+      resolution: 'recorded',
+      outcome: cleared.ok
+        ? { status: 'passed', observation: emptySubmitClearObservation(cleared) }
+        : { status: 'skipped', observation: emptySubmitClearObservation(cleared), error: 'locator-unresolved' },
+    };
+  }
   if (recorded.tool === 'check') return playRecordedCheck(page, recorded, timeoutMs);
   if (isOutcomeAssertAction(recorded.action) && recorded.tool === 'assert_text') {
     return skippedPlay(recorded, { skip: true });
@@ -1094,6 +1110,8 @@ async function replayAssertion(
     guardCaused: flags.guarded || steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step)),
     navigationError: [...steps].reverse().find(step => step.error)?.error,
     lastAction: [...planSteps].reverse().find(step => step.action)?.action,
+    expectation: trace.expectation,
+    flowActions: planSteps.map(step => step.action),
   });
   verdict = passSignedOutVisit(verdict, {
     name: trace.name || trace.flowId,

@@ -7,6 +7,7 @@
 import type { NetworkFailureEvidence } from '../types.js';
 import { isSameCrawlSite, sameCrawlPage } from '../explorer/queue.js';
 import { isBackgroundPrefetchOrTelemetry, isThirdPartyClientNoise } from './party.js';
+import { DOCUMENT_PROBE_CAP, documentAssetLinks } from './assets.js';
 
 /** About 20 ordinary link probes per run, shared across pages. */
 export const BROKEN_LINK_CAP = 20;
@@ -109,12 +110,14 @@ export function sampleSameSiteLinks(anchors: SampledAnchor[], pageUrl: string, r
 export function splitSampledLinks(
   anchors: SampledAnchor[],
   pageUrl: string,
-): { pagination: string[]; ordinary: string[] } {
+): { pagination: string[]; ordinary: string[]; documents: string[] } {
   const pagination: string[] = [];
   const ordinary: string[] = [];
   const seen = new Set<string>();
   let pageKey = pageUrl;
   try { pageKey = new URL(pageUrl).href; } catch { /* keep */ }
+  const documents = documentAssetLinks(anchors.map(anchor => anchor.href), pageUrl, DOCUMENT_PROBE_CAP);
+  for (const href of documents) seen.add(href);
   for (const anchor of anchors) {
     const raw = (anchor.href || '').trim();
     if (!raw || SKIP_LINK.test(raw)) continue;
@@ -128,7 +131,7 @@ export function splitSampledLinks(
     if (isPaginationLink({ ...anchor, href: absolute }, pageUrl)) pagination.push(absolute);
     else ordinary.push(absolute);
   }
-  return { pagination, ordinary };
+  return { pagination, ordinary, documents };
 }
 
 /** Links the broken-link check should fetch on this page. */
@@ -136,6 +139,7 @@ export function linksToProbe(anchors: SampledAnchor[], pageUrl: string, remainin
   const split = splitSampledLinks(anchors, pageUrl);
   return [
     ...split.pagination.slice(0, PAGINATION_PROBE_CAP),
+    ...split.documents.slice(0, DOCUMENT_PROBE_CAP),
     ...split.ordinary.slice(0, Math.max(0, remainingOrdinary)),
   ];
 }

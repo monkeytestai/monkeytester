@@ -434,9 +434,47 @@ function readRawMarkup(): string {
 }
 
 function readNumericCorruption(): string {
+  const inCode = (el: Element | null): boolean => Boolean(el?.closest('code, pre, kbd, samp'));
+  const labeledNan = /\b(?:grand\s+)?(?:total|subtotal|price|qty|quantity|amount|cost)\b\s*[:\-]?\s*\$?NaN\b/i;
+  const prose = /\b(?:makes?|made|became|becomes|describ(?:e|es|ed)|historical|benchmark|defect|bug[- ]?\d+|example|e\.g\.|such as|reads?|says?|mentions?|prose|documentation)\b/i;
+  const renderedNan = (raw: string): string => {
+    const blob = (raw || '').replace(/\s+/g, ' ').trim();
+    if (!blob || !/\bNaN\b/.test(blob) || prose.test(blob) || /`[^`]*NaN[^`]*`/.test(blob)) return '';
+    if (blob.length > 48 && /\b(?:the|a|an|when|if|because)\b/i.test(blob)) return '';
+    const dollar = blob.match(/\$NaN\b/);
+    if (dollar) return dollar[0];
+    const labeled = blob.match(labeledNan);
+    if (labeled) return labeled[0];
+    if (/^\$?NaN$/.test(blob)) return blob;
+    return '';
+  };
+  const metricSelector = 'td, th, [class*="price" i], [class*="total" i], [class*="qty" i], [class*="quantity" i], [class*="badge" i], [class*="metric" i], [data-price], [data-total], [data-qty]';
+  for (const el of Array.from(document.querySelectorAll(metricSelector))) {
+    if (inCode(el)) continue;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') continue;
+    const value = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    const metric = renderedNan(value) || (/^\$?NaN$/.test(value) ? value : '');
+    if (metric) return metric;
+  }
+
+  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    const parent = node.parentElement;
+    if (parent && !inCode(parent) && !parent.closest('script, style, textarea')) {
+      const style = window.getComputedStyle(parent);
+      if (style.display !== 'none' && style.visibility !== 'hidden') {
+        const hit = renderedNan(node.textContent || '');
+        if (hit) return hit;
+      }
+    }
+    node = walker.nextNode();
+  }
+
   const text = (document.body?.innerText || '').replace(/\s+/g, ' ');
-  const nan = text.match(/\$?\bNaN\b/);
-  if (nan) return nan[0];
+  const nan = renderedNan(text);
+  if (nan) return nan;
   const numericContext = /(?:[$€£₹]\s*-?Infinity\b|\b(?:total|subtotal|price|qty|quantity|cart|discount|count|amount|cost|sum)\b[^.\n]{0,24}-?Infinity\b|-?Infinity\s*%|\b(?:total|subtotal|price|qty|quantity)\b)/i;
   const metricNodes = Array.from(document.querySelectorAll('td, th, [class*="price" i], [class*="total" i], [class*="qty" i], [class*="badge" i], [class*="metric" i], [data-price], [data-total]'));
   for (const el of metricNodes) {

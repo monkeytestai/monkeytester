@@ -13,6 +13,7 @@ import type { CompactPageState } from '../explorer/observe.js';
 import { visibleTextDiff } from '../explorer/observe.js';
 import { applicationContextBlock } from '../context.js';
 import { isBackgroundPrefetchOrTelemetry, isThirdPartyClientNoise } from '../checks/party.js';
+import { renderedNaNHit } from './nan.js';
 
 export interface StateJudgeInput {
   before: CompactPageState;
@@ -57,14 +58,14 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
   const afterText = `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
   const beforeText = `${input.before.visibleText}\n${input.before.alerts.join('\n')}`;
 
-  const nan = afterText.match(/\$?\bNaN\b/) || numericInfinityHit(afterText, input.after);
-  if (nan) {
+  const nanToken = renderedNaNHit(afterText) || numericInfinityHit(afterText, input.after)?.[0];
+  if (nanToken) {
     findings.push({
       title: 'Visible total or quantity is not a number',
-      observed: `After the actions, the page showed ${nan[0]}.`,
+      observed: `After the actions, the page showed ${nanToken}.`,
       expected: 'Totals and quantities stay numeric.',
       severity: 'critical',
-      evidence: nan[0],
+      evidence: nanToken,
       category: 'numeric-corruption',
     });
   }
@@ -92,7 +93,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
       evidence: 'cart-reload-persistence',
       category: 'interaction',
     });
-  } else if (/\breload\b/.test(actions) && PERSIST_TOKEN.test(beforeText) && !PERSIST_TOKEN.test(afterText) && !VALIDATION.test(afterText)) {
+  } else if (/\breload\b/.test(actions) && createdStateLostAfterReload(input.before, input.after) && !VALIDATION.test(afterText)) {
     findings.push({
       title: 'Created state disappeared after reload',
       observed: 'A value created on the page was gone after reload, with no error message.',
@@ -646,7 +647,57 @@ function malformedEmailAccepted(input: StateJudgeInput, afterText: string): bool
   if (fillStepSkipped(input)) return false;
   if (nativeConstraintBlocked(input, afterText)) return false;
   if (VALIDATION.test(afterText)) return false;
+  if (!liveMalformedEmailPresent(input)) return false;
   if (SUCCESS.test(afterText)) return true;
+  return false;
+}
+
+function liveMalformedEmailPresent(input: StateJudgeInput): boolean {
+  const values = [...input.before.inputs, ...input.after.inputs].map(item => (item.value || '').trim());
+  if (values.some(value => /\bnot-an-email\b/i.test(value) || (value.length > 0 && !value.includes('@')))) return true;
+  const blob = `${input.before.visibleText}\n${afterVisible(input)}\n${input.actions.join('\n')}`;
+  // If the live fields were rewritten to a valid sample, this probe never ran.
+  if (values.some(value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))) return false;
+  return /\bnot-an-email\b/.test(blob);
+}
+
+function afterVisible(input: StateJudgeInput): string {
+  return `${input.after.visibleText}\n${input.after.alerts.join('\n')}`;
+}
+
+function stateBlob(state: CompactPageState): string {
+  const fields = state.inputs.map(item => item.value || '').join(' ');
+  return `${state.visibleText}\n${state.alerts.join('\n')}\n${fields}`;
+}
+
+function latestSavedValues(state: CompactPageState): string[] {
+  const values: string[] = [];
+  for (const input of state.inputs) {
+    const value = (input.value || '').trim();
+    if (value.length >= 3) values.push(value);
+  }
+  if (PERSIST_TOKEN.test(state.visibleText)) values.push('monkeytester persistence probe');
+  return [...new Set(values)];
+}
+
+function stateContainsValue(state: CompactPageState, value: string): boolean {
+  if (!value) return false;
+  const needle = value.toLowerCase();
+  if (stateBlob(state).toLowerCase().includes(needle)) return true;
+  return false;
+}
+
+/**
+ * Reload persistence compares against the latest saved field values, not an
+ * earlier probe token that a later save already replaced.
+ */
+function createdStateLostAfterReload(before: CompactPageState, after: CompactPageState): boolean {
+  const latest = latestSavedValues(before);
+  if (latest.length > 0 && latest.some(value => stateContainsValue(after, value))) return false;
+  const beforeBlob = stateBlob(before);
+  const afterBlob = stateBlob(after);
+  if (PERSIST_TOKEN.test(beforeBlob) && !PERSIST_TOKEN.test(afterBlob)) return true;
+  if (latest.length > 0 && latest.every(value => !stateContainsValue(after, value))) return true;
   return false;
 }
 

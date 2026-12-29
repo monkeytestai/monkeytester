@@ -51,6 +51,7 @@ import {
   executeAction,
   fillAsksToClear,
   groundFillAction,
+  requestedMalformedEmail,
   resolveAction,
   settleSPA,
   skeletonForLLM,
@@ -106,6 +107,11 @@ import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
 import { captureDisabled, redactValue, rememberPageSecrets, secretNeedles } from '../auth/redact.js';
 import { authBlockedRun, outcomeFromAuth, publicMetadata } from '../auth/report.js';
 import { observeSignedInPage, type SessionWatch } from '../auth/proof.js';
+import {
+  clearFormFieldsForEmptySubmit,
+  emptySubmitClearObservation,
+  stepAsksToLeaveFormEmpty,
+} from './emptySubmit.js';
 import { launchFencedBrowser } from '../auth/egress.js';
 import { adoptAttached, scrubModel, withSensitiveSinks } from '../auth/secrets.js';
 import { withCancelledOutcome } from '../outcome.js';
@@ -965,6 +971,40 @@ async function runFlow(
       continue;
     }
 
+    if (stepAsksToLeaveFormEmpty(step.action)) {
+      const cleared = await clearFormFieldsForEmptySubmit(page);
+      const status: StepStatus = cleared.ok ? 'passed' : 'skipped';
+      const result: StepResult = {
+        index: stepIndex,
+        action: step.action,
+        expectation: step.expectation,
+        status,
+        observation: emptySubmitClearObservation(cleared),
+        tool: 'noop',
+        durationMs: Date.now() - stepStart,
+        ...(cleared.ok ? {} : { error: 'locator-unresolved' }),
+        screenshotPath: await safeShot(page, opts.screenshotsDir, flow.id, stepIndex, status),
+      };
+      steps.push(result);
+      traceSteps.push(serializeTraceStep({
+        index: stepIndex,
+        action: step.action,
+        expectation: step.expectation,
+        tool: 'noop',
+        urlBefore,
+        urlAfter: safePageUrl(page),
+        startedAt,
+        durationMs: result.durationMs,
+        status,
+        observation: result.observation,
+        error: result.error,
+        screenshotPath: result.screenshotPath,
+        resolution: 'recorded',
+      }));
+      opts.onEvent?.({ type: 'step.complete', flowId: flow.id, index: stepIndex, result });
+      continue;
+    }
+
     if (/^wait for the response$/i.test(step.action.trim())) {
       await page.waitForTimeout(800).catch(() => {});
       await settleSPA(page);
@@ -1313,6 +1353,12 @@ async function runFlow(
         resolved = { ...resolved, value: step.value, preserveValue: true };
       } else if (resolved.tool === 'fill' && fillAsksToClear(step.action)) {
         resolved = { ...resolved, value: '', preserveValue: true };
+      } else if (resolved.tool === 'fill' && requestedMalformedEmail(resolved.value, step.action)) {
+        resolved = {
+          ...resolved,
+          value: resolved.value || 'not-an-email',
+          preserveValue: true,
+        };
       }
       if (i === flow.steps.length - 1 && !beforeLast) beforeLast = await snapPage(page);
       const blockedSignup = await signupSubmitBlock(page, resolved, {
@@ -1600,6 +1646,8 @@ async function runFlow(
       guardCaused: Boolean(guardedReason) || steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step)),
       navigationError: [...steps].reverse().find(step => step.status === 'failed' && step.error)?.error,
       lastAction: lastExecutedAction(steps, flow.steps),
+      expectation: flow.expectation,
+      flowActions: flow.steps.map(step => step.action),
     });
     verdict = passSignedOutVisit(verdict, flow, landedNow, navStatus, flowSuggestions);
     const unfinished = steps.some(step => step.index > 0 && (step.status === 'skipped' || step.status === 'blocked'));

@@ -90,6 +90,7 @@ export async function resolveAuthInvocation(input: AuthInvocation): Promise<Auth
       postLoginUrl: input.postLoginUrl,
       postLoginSelector: input.postLoginSelector,
       ...(input.loginUrl && input.loginUrl.trim() ? { loginUrl: input.loginUrl } : {}),
+      ...(!input.postLoginUrl && !input.postLoginSelector ? { genericProof: true } : {}),
     }));
   }
   if (!input.sessionPath) {
