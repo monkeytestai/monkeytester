@@ -13,7 +13,7 @@ import { linksToProbe, splitSampledLinks } from '../src/checks/http.js';
 import { buildPageCheckFlows } from '../src/checks/plan.js';
 import { evaluateOutcomeCheck } from '../src/outcome/check.js';
 import { renderedNaNHit } from '../src/outcome/nan.js';
-import { deterministicStateFindings } from '../src/outcome/stateJudge.js';
+import { deterministicStateFindings, filterJudgeFindings } from '../src/outcome/stateJudge.js';
 import {
   directActionFromStep,
   executeAction,
@@ -24,7 +24,12 @@ import {
 import { clearFormFieldsForEmptySubmit, stepAsksToLeaveFormEmpty } from '../src/runner/emptySubmit.js';
 import { inspectUiDefects } from '../src/runner/uiDefects.js';
 import { rememberTypedEmail } from '../src/runner/malformedEmail.js';
-import { SEARCH_SETTLE_MS, settleEmptySearchResults } from '../src/runner/searchSettle.js';
+import {
+  SEARCH_SETTLE_MS,
+  refreshStaleNoResultsObservation,
+  refreshStaleNoResultsState,
+  settleEmptySearchResults,
+} from '../src/runner/searchSettle.js';
 import type { CompactPageState } from '../src/explorer/observe.js';
 import type { SiteMap } from '../src/types.js';
 
@@ -365,8 +370,8 @@ describe('broken images and document links', () => {
 });
 
 describe('async search settle and pre-submit malformed email', () => {
-  it('uses a 3500ms async-search settle window and returns as soon as results appear', async () => {
-    expect(SEARCH_SETTLE_MS).toBe(3_500);
+  it('uses a 4000ms async-search settle window and returns as soon as results appear', async () => {
+    expect(SEARCH_SETTLE_MS).toBe(4_000);
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage();
@@ -376,8 +381,10 @@ describe('async search settle and pre-submit malformed email', () => {
       expect(Date.now() - idleStarted).toBeLessThan(200);
 
       await page.setContent(`
-        <label>Search <input type="search" name="q" /></label>
-        <div id="hits">No results found</div>
+        <form role="search">
+          <label>Search <input type="search" name="q" value="locator" /></label>
+          <div id="hits">No results found</div>
+        </form>
         <script>
           setTimeout(() => {
             document.getElementById('hits').innerHTML = '<article>locator API</article><article>locator filter</article>';
@@ -391,6 +398,95 @@ describe('async search settle and pre-submit malformed email', () => {
       expect(elapsed).toBeLessThan(2_500);
       expect(await page.locator('body').innerText()).toMatch(/locator API/);
       expect(await page.locator('body').innerText()).not.toMatch(/No results found/);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('does not exit search settle on unrelated list items outside the DocSearch modal', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      const unrelated = Array.from({ length: 76 }, (_, index) => `<li>Docs nav item ${index + 1}</li>`).join('');
+      await page.setContent(`
+        <nav><ul>${unrelated}</ul></nav>
+        <div role="dialog" class="DocSearch-Modal" aria-modal="true">
+          <input type="search" value="locator" />
+          <div class="DocSearch-Hits" id="hits"></div>
+        </div>
+        <script>
+          setTimeout(() => {
+            document.getElementById('hits').innerHTML = '<ul><li class="DocSearch-Hit">locator API</li><li class="DocSearch-Hit">locator filter</li></ul>';
+          }, 900);
+        </script>
+      `);
+      const started = Date.now();
+      await settleEmptySearchResults(page);
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(800);
+      expect(elapsed).toBeLessThan(2_500);
+      expect(await page.locator('.DocSearch-Modal').innerText()).toMatch(/locator API/);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('returns immediately once scoped modal results are already visible', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      const unrelated = Array.from({ length: 40 }, (_, index) => `<li>Sidebar ${index + 1}</li>`).join('');
+      await page.setContent(`
+        <ul>${unrelated}</ul>
+        <div role="dialog" class="DocSearch-Modal">
+          <input type="search" value="locator" />
+          <ul class="DocSearch-Hits"><li class="DocSearch-Hit">locator API</li></ul>
+        </div>
+      `);
+      const started = Date.now();
+      await settleEmptySearchResults(page);
+      expect(Date.now() - started).toBeLessThan(400);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('refreshes a transient no-results observation before a Clear the query step', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <div role="dialog" class="DocSearch-Modal">
+          <input type="search" value="locator" />
+          <button>Clear the query</button>
+          <ul class="DocSearch-Hits"><li class="DocSearch-Hit">locator API</li></ul>
+        </div>
+      `);
+      const stale = state({
+        url: 'https://playwright.dev/python/',
+        visibleText: 'No results found for locator',
+      });
+      const refreshed = await refreshStaleNoResultsState(page, stale);
+      expect(refreshed.visibleText).toMatch(/locator API/);
+      expect(refreshed.visibleText).not.toMatch(/No results found/);
+      expect(refreshStaleNoResultsObservation(
+        'Observed "No results found for locator" on the page.',
+        refreshed.visibleText,
+      )).toMatch(/Settled search results replaced/);
+
+      const filtered = filterJudgeFindings([{
+        title: 'Search returned no results',
+        observed: 'No results found for locator after searching.',
+        expected: 'Searching for locator shows matching docs.',
+        severity: 'major',
+        evidence: 'No results found for locator',
+        category: 'search',
+      }], {
+        before: refreshed,
+        after: refreshed,
+        actions: ['Fill the "Search" field locator', 'Click "Clear the query"'],
+      });
+      expect(filtered).toEqual([]);
     } finally {
       await browser.close();
     }

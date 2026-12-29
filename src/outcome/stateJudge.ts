@@ -270,6 +270,7 @@ export function filterJudgeFindings(
     }
     if (hallucinatedPersistenceClaim(finding, input)) return false;
     if (searchRelevanceFromTitleOnly(finding, input)) return false;
+    if (staleNoResultsClaim(finding, input)) return false;
     if (blamesSkippedStep(finding, input)) return false;
     if (clickLandedOnActualTarget(finding, input)) return false;
     if (navigationClaimContradictedByUrl(finding, input)) return false;
@@ -541,6 +542,14 @@ function hallucinatedPersistenceClaim(finding: StateJudgeFinding, input: StateJu
   if (/\bchat\b/i.test(blob) && !pageHasChat(input.before)) return true;
   if (/\bcart\b/i.test(blob) && cartCountFromText(`${input.before.visibleText} ${input.before.counts.join(' ')}`) === undefined) return true;
   return false;
+}
+
+function staleNoResultsClaim(finding: StateJudgeFinding, input: StateJudgeInput): boolean {
+  const blob = `${finding.title}\n${finding.observed}\n${finding.expected}\n${finding.evidence}`;
+  if (!/\b(no results found|no results|0 results|nothing found)\b/i.test(blob)) return false;
+  const live = `${input.after.visibleText}\n${input.after.alerts.join('\n')}\n${input.after.headings.join('\n')}`;
+  if (/\b(no results found|no results|0 results|nothing found)\b/i.test(live)) return false;
+  return /\b(search|query|locator|clear the query)\b/i.test(`${input.actions.join('\n')}\n${blob}`);
 }
 
 function searchRelevanceFromTitleOnly(finding: StateJudgeFinding, input: StateJudgeInput): boolean {

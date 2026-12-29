@@ -65,7 +65,7 @@ import {
   emptySubmitClearObservation,
   stepAsksToLeaveFormEmpty,
 } from './emptySubmit.js';
-import { settleEmptySearchResults, stepLooksLikeSearch } from './searchSettle.js';
+import { refreshStaleNoResultsObservation, settleEmptySearchResults, stepLooksLikeSearch } from './searchSettle.js';
 import { readLiveEmailValue, rememberedTypedEmail } from './malformedEmail.js';
 import {
   ensureNetErrorEvidence,
@@ -440,6 +440,11 @@ async function replayFlow(
       if (played.skip) continue;
       if (stepLooksLikeSearch(`${recorded.action || ''} ${played.action.target || ''} ${played.action.value || ''}`)) {
         await settleEmptySearchResults(page);
+        const liveText = await page.locator('body').innerText().catch(() => '');
+        played.outcome = {
+          ...played.outcome,
+          observation: refreshStaleNoResultsObservation(played.outcome.observation, liveText),
+        };
       }
       const actionToolName = played.action.tool;
       if (actionToolName === 'click' || actionToolName === 'fill' || actionToolName === 'goto' || actionToolName === 'press') {

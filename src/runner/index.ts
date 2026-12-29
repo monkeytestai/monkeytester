@@ -112,7 +112,12 @@ import {
   emptySubmitClearObservation,
   stepAsksToLeaveFormEmpty,
 } from './emptySubmit.js';
-import { settleEmptySearchResults, stepLooksLikeSearch } from './searchSettle.js';
+import {
+  refreshStaleNoResultsObservation,
+  refreshStaleNoResultsState,
+  settleEmptySearchResults,
+  stepLooksLikeSearch,
+} from './searchSettle.js';
 import { readLiveEmailValue, rememberedTypedEmail } from './malformedEmail.js';
 import { launchFencedBrowser } from '../auth/egress.js';
 import { adoptAttached, scrubModel, withSensitiveSinks } from '../auth/secrets.js';
@@ -1462,6 +1467,8 @@ async function runFlow(
     if (executed.resolved) resolved = executed.resolved;
     if (stepLooksLikeSearch(`${step.action} ${resolved.target || ''} ${resolved.value || ''}`)) {
       await settleEmptySearchResults(page);
+      const liveText = await page.locator('body').innerText().catch(() => '');
+      executed.observation = refreshStaleNoResultsObservation(executed.observation, liveText);
     }
     let exec = opts.strictOracles
       ? await applyPassedOracles(page, evidence, stepIndex, executed)
@@ -1557,7 +1564,7 @@ async function runFlow(
 
   if (!flowFailed && !halted && isPlaybookFlowId(flow.id) && !steps.some(step => isContactSubmitBlock(step) || isRequestBlockedStep(step))) {
     try {
-      const after = await observePage(page, {
+      let after = await observePage(page, {
         consoleErrors: steps.flatMap(step => (step.consoleErrors || []).map(item => item.message)),
         networkErrors: steps.flatMap(step => (step.networkFailures || []).map(item => `${item.method || 'GET'} ${item.url} ${item.status || ''}`.trim()))
           .filter(line => {
@@ -1568,6 +1575,7 @@ async function runFlow(
             return true;
           }),
       });
+      after = await refreshStaleNoResultsState(page, after);
       const before = (/search/i.test(flow.id) && stepBeforeObserve) ? stepBeforeObserve : (playbookBefore || stepBeforeObserve || await observePage(page));
       const lastActions = flow.steps.map(step => step.action).join(' ');
       const findings = filterJudgeFindings(deterministicStateFindings({
