@@ -239,6 +239,8 @@ export interface OutcomeCheckContext {
   expectation?: string;
   /** Planned step actions, used to recognise empty-submit and invalid-email probes. */
   flowActions?: string[];
+  /** Live email value captured before submit. Additive. */
+  preSubmitEmail?: string;
 }
 
 export async function evaluateOutcomeCheck(
@@ -354,7 +356,7 @@ async function evaluateOne(
         return { state: 'verified', observation: 'A validation message is visible.' };
       }
       const blob = `${ctx.expectation || ''}\n${(ctx.flowActions || []).join('\n')}\n${ctx.lastAction || ''}`;
-      if (/\bnot-an-email\b|invalid email|malformed email/i.test(blob) && !(await liveMalformedEmail(page))) {
+      if (/\bnot-an-email\b|invalid email|malformed email/i.test(blob) && !(await malformedEmailWasSubmitted(page, ctx))) {
         return {
           state: 'unverifiable',
           observation: 'The malformed email was not the value that was submitted, so this validation check is inconclusive rather than a confirmed bug.',
@@ -622,6 +624,18 @@ async function liveMalformedEmail(page: Page): Promise<boolean> {
       return /\bnot-an-email\b/i.test(value) || (value.length > 0 && !value.includes('@'));
     });
   }).catch(() => false);
+}
+
+async function malformedEmailWasSubmitted(page: Page, ctx: OutcomeCheckContext): Promise<boolean> {
+  const pre = (ctx.preSubmitEmail || '').trim();
+  if (pre) {
+    if (/\bnot-an-email\b/i.test(pre) || !pre.includes('@')) return true;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pre)) return false;
+  }
+  let url = '';
+  try { url = page.url(); } catch { url = ''; }
+  if (/\bnot-an-email\b/i.test(url)) return true;
+  return liveMalformedEmail(page);
 }
 
 async function seesSuccess(page: Page): Promise<boolean> {

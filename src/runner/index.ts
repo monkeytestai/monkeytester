@@ -112,6 +112,8 @@ import {
   emptySubmitClearObservation,
   stepAsksToLeaveFormEmpty,
 } from './emptySubmit.js';
+import { settleEmptySearchResults, stepLooksLikeSearch } from './searchSettle.js';
+import { readLiveEmailValue, rememberedTypedEmail } from './malformedEmail.js';
 import { launchFencedBrowser } from '../auth/egress.js';
 import { adoptAttached, scrubModel, withSensitiveSinks } from '../auth/secrets.js';
 import { withCancelledOutcome } from '../outcome.js';
@@ -1458,6 +1460,9 @@ async function runFlow(
       ...(settled ? { located: settled } : {}),
     }), safePageUrl(page), evidence.networkByStep.get(stepIndex));
     if (executed.resolved) resolved = executed.resolved;
+    if (stepLooksLikeSearch(`${step.action} ${resolved.target || ''} ${resolved.value || ''}`)) {
+      await settleEmptySearchResults(page);
+    }
     let exec = opts.strictOracles
       ? await applyPassedOracles(page, evidence, stepIndex, executed)
       : executed;
@@ -1648,6 +1653,7 @@ async function runFlow(
       lastAction: lastExecutedAction(steps, flow.steps),
       expectation: flow.expectation,
       flowActions: flow.steps.map(step => step.action),
+      preSubmitEmail: rememberedTypedEmail(page) || await readLiveEmailValue(page),
     });
     verdict = passSignedOutVisit(verdict, flow, landedNow, navStatus, flowSuggestions);
     const unfinished = steps.some(step => step.index > 0 && (step.status === 'skipped' || step.status === 'blocked'));

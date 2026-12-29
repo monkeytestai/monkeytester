@@ -21,6 +21,7 @@ import { locateActionTarget } from './locate.js';
 import { inspectUiDefects, snapshotFeedback, snapshotLoading } from './uiDefects.js';
 import { blockSensitiveClick, isGuardBlockPageText, sensitiveKindFromText } from './sensitive.js';
 import { judgeStateDelta, type StateJudgeFinding } from '../outcome/stateJudge.js';
+import { settleEmptySearchResults, stepLooksLikeSearch } from './searchSettle.js';
 import { isThirdPartyClientNoise } from '../checks/party.js';
 import { openFencedContext } from '../auth/browser.js';
 import { installDialogPolicy, installSubmissionGuards } from './sensitive.js';
@@ -320,6 +321,9 @@ async function explorePage(
       await settleSPA(page);
       await Promise.all(pendingBodies.splice(0)).catch(() => {});
       await settleExploratoryUrl(page, outcome.observation);
+      if (stepLooksLikeSearch(`${describeAction(action)} ${action.target || ''} ${action.value || ''} ${action.rationale || ''}`)) {
+        await settleEmptySearchResults(page);
+      }
       const pageUrl = readLiveUrl(page, pageInfo.url);
       const stepGuards = guardBlocks.slice(guardBefore);
       const relevantNetwork = networkErrors.filter(line => {

@@ -93,7 +93,7 @@ export function deterministicStateFindings(input: StateJudgeInput): StateJudgeFi
       evidence: 'cart-reload-persistence',
       category: 'interaction',
     });
-  } else if (/\breload\b/.test(actions) && createdStateLostAfterReload(input.before, input.after) && !VALIDATION.test(afterText)) {
+  } else if (/\breload\b/.test(actions) && createdStateLostAfterReload(input.before, input.after, input.actions) && !VALIDATION.test(afterText)) {
     findings.push({
       title: 'Created state disappeared after reload',
       observed: 'A value created on the page was gone after reload, with no error message.',
@@ -655,9 +655,11 @@ function malformedEmailAccepted(input: StateJudgeInput, afterText: string): bool
 function liveMalformedEmailPresent(input: StateJudgeInput): boolean {
   const values = [...input.before.inputs, ...input.after.inputs].map(item => (item.value || '').trim());
   if (values.some(value => /\bnot-an-email\b/i.test(value) || (value.length > 0 && !value.includes('@')))) return true;
-  const blob = `${input.before.visibleText}\n${afterVisible(input)}\n${input.actions.join('\n')}`;
+  const url = `${input.before.url || ''}\n${input.after.url || ''}`;
+  if (/\bnot-an-email\b/i.test(url) || /[?&]email=not-an-email\b/i.test(url)) return true;
+  const blob = `${input.before.visibleText}\n${afterVisible(input)}\n${input.actions.join('\n')}\n${url}`;
   // If the live fields were rewritten to a valid sample, this probe never ran.
-  if (values.some(value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))) return false;
+  if (values.some(value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) && !/\bnot-an-email\b/i.test(url)) return false;
   return /\bnot-an-email\b/.test(blob);
 }
 
@@ -670,14 +672,35 @@ function stateBlob(state: CompactPageState): string {
   return `${state.visibleText}\n${state.alerts.join('\n')}\n${fields}`;
 }
 
+function isSearchOrFilterInput(input: { type?: string; label?: string; name?: string }): boolean {
+  if ((input.type || '').toLowerCase() === 'search') return true;
+  return /\b(search|filter|query|find)\b/i.test(`${input.label || ''} ${input.name || ''}`);
+}
+
 function latestSavedValues(state: CompactPageState): string[] {
   const values: string[] = [];
   for (const input of state.inputs) {
+    if (isSearchOrFilterInput(input)) continue;
     const value = (input.value || '').trim();
     if (value.length >= 3) values.push(value);
   }
   if (PERSIST_TOKEN.test(state.visibleText)) values.push('monkeytester persistence probe');
   return [...new Set(values)];
+}
+
+function saveMutationSucceeded(actions: string[]): boolean {
+  const lines = actions.map(line => line.toLowerCase());
+  const saveLine = (line: string) => /\b(save|create|update|submit|add)\b/.test(line)
+    && /\b(click|press|submit|save|create|update)\b/.test(line);
+  if (lines.some(line => saveLine(line) && /\bskipped\b/.test(line) && !/\bpassed\b/.test(line))) return false;
+  if (lines.some(line => saveLine(line) && /\bpassed\b/.test(line))) return true;
+  // Planned reload playbooks name the save click even before statuses are appended.
+  const blob = lines.join('\n');
+  if (/\bskipped\b/.test(blob) && !/\b(save|create|update|submit).{0,40}passed\b/.test(blob) && !/\bclick\s+"(?:save|create|update|submit|add)[^"]*"\s+passed\b/.test(blob)) {
+    return false;
+  }
+  return /\bclick\s+"(?:save|create|update|submit|add)[^"]*"/.test(blob)
+    || /\b(?:save|create|update)(?:\s+the)?\s+(?:form|settings|changes|item|record)\b/.test(blob);
 }
 
 function stateContainsValue(state: CompactPageState, value: string): boolean {
@@ -691,12 +714,16 @@ function stateContainsValue(state: CompactPageState, value: string): boolean {
  * Reload persistence compares against the latest saved field values, not an
  * earlier probe token that a later save already replaced.
  */
-function createdStateLostAfterReload(before: CompactPageState, after: CompactPageState): boolean {
+function createdStateLostAfterReload(before: CompactPageState, after: CompactPageState, actions: string[] = []): boolean {
+  if (!saveMutationSucceeded(actions)) return false;
   const latest = latestSavedValues(before);
   if (latest.length > 0 && latest.some(value => stateContainsValue(after, value))) return false;
   const beforeBlob = stateBlob(before);
   const afterBlob = stateBlob(after);
-  if (PERSIST_TOKEN.test(beforeBlob) && !PERSIST_TOKEN.test(afterBlob)) return true;
+  if (PERSIST_TOKEN.test(beforeBlob) && !PERSIST_TOKEN.test(afterBlob) && latest.some(value => PERSIST_TOKEN.test(value) || value.length >= 3)) {
+    if (latest.some(value => stateContainsValue(after, value))) return false;
+    return true;
+  }
   if (latest.length > 0 && latest.every(value => !stateContainsValue(after, value))) return true;
   return false;
 }

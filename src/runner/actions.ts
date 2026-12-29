@@ -35,6 +35,7 @@ import { redactValue, secretsFor } from '../auth/redact.js';
 import { absorbPageSecrets } from '../auth/secrets.js';
 import { blockSensitiveClick, contactAbortOutcome, isOauthNavigation, refreshFormActions, submissionPolicy } from './sensitive.js';
 import { applicationContextBlock } from '../context.js';
+import { isMalformedEmailValue, readLiveEmailValue, rememberTypedEmail } from './malformedEmail.js';
 
 const ACTION_TOOLS = ['click', 'fill', 'goto', 'wait', 'assert_text', 'press', 'noop'] as const;
 const ACTION_LOCATORS = ['css', 'role', 'text', 'placeholder', 'label', 'testid'] as const;
@@ -832,6 +833,11 @@ export async function executeAction(
             error: 'automation_error',
             resolved: acted,
           };
+        }
+        const liveEmail = await readLiveEmailValue(page);
+        if (liveEmail) rememberTypedEmail(page, liveEmail);
+        else if (isMalformedEmailValue(safeValue) || /email/i.test(`${meta?.type || ''} ${meta?.name || ''} ${acted.target || ''}`)) {
+          rememberTypedEmail(page, safeValue);
         }
         const typed = isPasswordFill(meta, acted)
           ? 'a secret (redacted)'

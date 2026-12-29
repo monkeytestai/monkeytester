@@ -23,6 +23,8 @@ import {
 } from '../src/runner/actions.js';
 import { clearFormFieldsForEmptySubmit, stepAsksToLeaveFormEmpty } from '../src/runner/emptySubmit.js';
 import { inspectUiDefects } from '../src/runner/uiDefects.js';
+import { rememberTypedEmail } from '../src/runner/malformedEmail.js';
+import { settleEmptySearchResults } from '../src/runner/searchSettle.js';
 import type { CompactPageState } from '../src/explorer/observe.js';
 import type { SiteMap } from '../src/types.js';
 
@@ -200,7 +202,7 @@ describe('reload persistence uses the latest saved value', () => {
         visibleText: 'Settings',
         inputs: [{ type: 'text', label: 'Workspace name', name: 'workspace', value: 'QA Boundary Probe' }],
       }),
-      actions: ['Reload the page'],
+      actions: ['Click "Save" passed', 'Reload the page'],
     });
     expect(findings.some(item => item.evidence === 'reload-persistence')).toBe(false);
   });
@@ -215,9 +217,26 @@ describe('reload persistence uses the latest saved value', () => {
         visibleText: 'Welcome back',
         inputs: [{ type: 'text', label: 'Workspace name', name: 'workspace', value: '' }],
       }),
-      actions: ['Reload the page'],
+      actions: ['Click "Save" passed', 'Reload the page'],
     });
     expect(findings.some(item => item.evidence === 'reload-persistence')).toBe(true);
+  });
+
+  it('does not flag reload after an unsaved search query is cleared', () => {
+    const findings = deterministicStateFindings({
+      before: state({
+        url: 'https://bananabeings.example/shop?g=men',
+        visibleText: 'Shop men',
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: 'monkeytester persistence probe' }],
+      }),
+      after: state({
+        url: 'https://bananabeings.example/shop?g=men',
+        visibleText: 'Shop men',
+        inputs: [{ type: 'search', label: 'Search', name: 'q', value: '' }],
+      }),
+      actions: ['Fill "Search" with "monkeytester persistence probe" passed', 'Click "Search" skipped', 'Reload the page'],
+    });
+    expect(findings.some(item => item.evidence === 'reload-persistence')).toBe(false);
   });
 });
 
@@ -342,6 +361,86 @@ describe('broken images and document links', () => {
       await browser.close();
       await site.close();
     }
+  });
+});
+
+describe('async search settle and pre-submit malformed email', () => {
+  it('waits for async search hits after a brief empty-results flash', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <label>Search <input type="search" name="q" /></label>
+        <div id="hits">No results found</div>
+        <script>
+          setTimeout(() => {
+            document.getElementById('hits').innerHTML = '<article>locator API</article><article>locator filter</article>';
+          }, 250);
+        </script>
+      `);
+      const started = Date.now();
+      await settleEmptySearchResults(page, 900);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+      expect(await page.locator('body').innerText()).toMatch(/locator API/);
+      expect(await page.locator('body').innerText()).not.toMatch(/No results found/);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('does not mark a real invalid-email submit inconclusive after reload clears the field', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.goto('data:text/html,<form><input type="email" name="email" value="" /><button>Invite</button></form><p>Team</p>');
+      rememberTypedEmail(page, 'not-an-email');
+      const verdict = await evaluateOutcomeCheck(page, { kind: 'validation_visible' }, {
+        startUrl: page.url(),
+        expectation: 'The page rejects the malformed email with a validation message.',
+        flowActions: ['Fill the "Email" field with "not-an-email"', 'Click "Invite"'],
+        lastAction: 'Click "Invite"',
+        preSubmitEmail: 'not-an-email',
+      });
+      expect(verdict.state).toBe('failed');
+      expect(verdict.observation).toMatch(/No validation message/);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('still marks inconclusive when the pre-submit field was rewritten to a valid sample', async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.goto('data:text/html,<form><input type="email" name="email" value="qa@example.com" /><button>Invite</button></form><p>Invite sent</p>');
+      const verdict = await evaluateOutcomeCheck(page, { kind: 'validation_visible' }, {
+        startUrl: page.url(),
+        expectation: 'The page rejects the malformed email with a validation message.',
+        flowActions: ['Fill the "Email" field with "not-an-email"', 'Click "Invite"'],
+        lastAction: 'Click "Invite"',
+        preSubmitEmail: 'qa@example.com',
+      });
+      expect(verdict.state).toBe('unverifiable');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('treats not-an-email in the post-submit URL as a real submission', () => {
+    const findings = deterministicStateFindings({
+      before: state({
+        url: 'https://pulse.example/team',
+        visibleText: 'Invite a teammate',
+        inputs: [{ type: 'email', label: 'Email', name: 'email', value: 'not-an-email' }],
+      }),
+      after: state({
+        url: 'https://pulse.example/team?email=not-an-email&role=Member',
+        visibleText: 'Invite sent. Success.',
+        inputs: [{ type: 'email', label: 'Email', name: 'email', value: '' }],
+      }),
+      actions: ['Fill the "Email" field with "not-an-email"', 'Click "Invite"'],
+    });
+    expect(findings.some(item => item.category === 'validation')).toBe(true);
   });
 });
 

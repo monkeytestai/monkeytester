@@ -65,6 +65,8 @@ import {
   emptySubmitClearObservation,
   stepAsksToLeaveFormEmpty,
 } from './emptySubmit.js';
+import { settleEmptySearchResults, stepLooksLikeSearch } from './searchSettle.js';
+import { readLiveEmailValue, rememberedTypedEmail } from './malformedEmail.js';
 import {
   ensureNetErrorEvidence,
   isRequestBlockedStep,
@@ -436,6 +438,9 @@ async function replayFlow(
       const feedbackBefore = recorded.tool === 'check' ? undefined : await snapshotFeedback(page);
       const played = await playStep(page, trace, recorded, opts, stepTimeout, evidence, signal);
       if (played.skip) continue;
+      if (stepLooksLikeSearch(`${recorded.action || ''} ${played.action.target || ''} ${played.action.value || ''}`)) {
+        await settleEmptySearchResults(page);
+      }
       const actionToolName = played.action.tool;
       if (actionToolName === 'click' || actionToolName === 'fill' || actionToolName === 'goto' || actionToolName === 'press') {
         played.outcome = settleActionBrowserError(
@@ -1112,6 +1117,7 @@ async function replayAssertion(
     lastAction: [...planSteps].reverse().find(step => step.action)?.action,
     expectation: trace.expectation,
     flowActions: planSteps.map(step => step.action),
+    preSubmitEmail: rememberedTypedEmail(page) || await readLiveEmailValue(page),
   });
   verdict = passSignedOutVisit(verdict, {
     name: trace.name || trace.flowId,
