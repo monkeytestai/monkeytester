@@ -24,7 +24,7 @@ import {
 import { clearFormFieldsForEmptySubmit, stepAsksToLeaveFormEmpty } from '../src/runner/emptySubmit.js';
 import { inspectUiDefects } from '../src/runner/uiDefects.js';
 import { rememberTypedEmail } from '../src/runner/malformedEmail.js';
-import { settleEmptySearchResults } from '../src/runner/searchSettle.js';
+import { SEARCH_SETTLE_MS, settleEmptySearchResults } from '../src/runner/searchSettle.js';
 import type { CompactPageState } from '../src/explorer/observe.js';
 import type { SiteMap } from '../src/types.js';
 
@@ -365,22 +365,30 @@ describe('broken images and document links', () => {
 });
 
 describe('async search settle and pre-submit malformed email', () => {
-  it('waits for async search hits after a brief empty-results flash', async () => {
+  it('uses a 3500ms async-search settle window and returns as soon as results appear', async () => {
+    expect(SEARCH_SETTLE_MS).toBe(3_500);
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage();
+      await page.setContent('<p>Docs search is idle</p>');
+      const idleStarted = Date.now();
+      await settleEmptySearchResults(page);
+      expect(Date.now() - idleStarted).toBeLessThan(200);
+
       await page.setContent(`
         <label>Search <input type="search" name="q" /></label>
         <div id="hits">No results found</div>
         <script>
           setTimeout(() => {
             document.getElementById('hits').innerHTML = '<article>locator API</article><article>locator filter</article>';
-          }, 250);
+          }, 1200);
         </script>
       `);
       const started = Date.now();
-      await settleEmptySearchResults(page, 900);
-      expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+      await settleEmptySearchResults(page);
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(1_000);
+      expect(elapsed).toBeLessThan(2_500);
       expect(await page.locator('body').innerText()).toMatch(/locator API/);
       expect(await page.locator('body').innerText()).not.toMatch(/No results found/);
     } finally {

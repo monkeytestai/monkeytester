@@ -5,8 +5,8 @@
 
 import type { Page } from 'playwright';
 
-export const SEARCH_SETTLE_MS = 900;
-const POLL_MS = 150;
+export const SEARCH_SETTLE_MS = 3_500;
+const POLL_MS = 250;
 const EMPTY_RESULTS = /\b(no results found|no results|0 results|nothing found|no matches|did not match)\b/i;
 
 export function stepLooksLikeSearch(text: string | undefined): boolean {
