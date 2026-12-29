@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.5] — 2026-12-29
+
+Stable 0.7.5. Includes the engine false-positive, recall, and signed-in ergonomics changes in PR #62.
+
+### Added
+- Deterministic visible broken `<img>` check, confirmed by a real 4xx/5xx or same-origin load error, excluding hidden images and tracking pixels (#62).
+- Same-origin document/asset link checks for `.pdf`, `.csv`, `.xlsx`, `.docx`, and `.zip` via HEAD, with GET fallback (#62).
+- Auto-detection of login success when `--username-env` / `--password-env` or `hosted_credentials` omits `--post-login-url` / `--post-login-selector`. Those flags remain optional stricter overrides, and a rejected login still fails closed (#62).
+- Additive local MCP `run_test` auth parameters: `useSession`, `usernameEnv`, `passwordEnv`, `loginUrl`, `postLoginUrl`, and `postLoginSelector`. Secrets are read only from env vars or `.monkeytest/auth/session.json` (#62).
+
+### Fixed
+- Negative email validation tests keep an explicit malformed input and verify the live value before submit (#62).
+- Empty-submit playbooks clear prefilled inputs and honor alternative expected outcomes, including staying on the same page (#62).
+- Reload-persistence checks run only after a real save mutation, compare the latest saved values across inputs and page text, and ignore unsaved search/filter queries (#62).
+- Documentation and `<code>` / `<pre>` prose mentions of `NaN` are excluded from numeric-corruption alerts. Rendered total corruption such as `Total: $NaN` is still caught (#62).
+- Async-search settle polling is scoped to the active search dialog, modal, or listbox, and stale no-results observations are refreshed before the next step is judged (#62).
+
+### Changed
+- `server.json` (MCP Registry metadata) now points at `@monkeytestai/monkeytester@0.7.5`.
+
 ## [0.7.4] — 2026-12-28
 
 Stable 0.7.4. Includes the false-positive, timeout, and stability fixes in PR #59.
