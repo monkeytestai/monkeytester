@@ -1,21 +1,35 @@
 ---
 title: Benchmarks
-description: v0.7.4 real-world false-positive gate and holdout recall, plus Benchmark v2, historical holdout-v1, and bench-app-v0. Aggregate 10-site metrics, MCP Find-Fix-Prove, costs, and captured evidence.
+description: v0.7.5 holdout-v1 recall and false-positive results, v0.7.4 fp-gate-v1 10-site baseline, plus Benchmark v2, historical holdout-v1, and bench-app-v0. Aggregate metrics, MCP Find-Fix-Prove, costs, and captured evidence.
 pageClass: benchmarks-page
 aside: false
 ---
 
 # Benchmarks
 
-`@monkeytestai/monkeytester@0.7.4` is the current Apache-2.0 release. The headline result is the real-world 10-site false-positive gate (`fp-gate-v1`): engine-only FP dropped from **50.0%** on `v0.7.3` to **1.9%** on `v0.7.4`, with **0 timeouts** and **16/16** known-defect recall. Every figure below is copied from the verified reports. Misses, matcher failures, and caveats stay on the page.
+`@monkeytestai/monkeytester@0.7.6` is the current Apache-2.0 release. The latest verified benchmark milestone is `v0.7.5` on `holdout-v1`: **0.0%** false-positive rate (**0/22**) automated and manual, **10/15 (66.7%)** automated / **11/15 (73.3%)** manual recall, and **0** control violations. The full 10-site `fp-gate-v1` baseline remains the `v0.7.4` pass: engine-only FP **1.9%**, raw FP **3.8%**, **0 timeouts**, and **16/16** known-defect recall. A targeted `v0.7.5` live check then measured **5.3%** engine FP across 5 verified sites, still under the 10% gate. Every figure below is copied from the verified reports. Misses, matcher failures, and caveats stay on the page.
 
-Third-party site names and bug details from that 10-site pass stay private. This page reports aggregate metrics, the `v0.7.3` → `v0.7.4` progression, and general defect-hardening categories only. The in-repo frozen roster in [Quality methodology](/guides/quality) is a separate protocol record. Benchmark v2, published `holdout-v1` (`a983b40b`), and `bench-app-v0` (`449161c7`) remain below so the earlier loopback record is still readable.
+Third-party site names and bug details from the 10-site pass and the later live check stay private. This page reports aggregate metrics, the `v0.7.3` → `v0.7.4` → `v0.7.5` progression, and general defect-hardening categories only. Fixture apps named here are PulseBoard, Kora Goods, and CivicDesk. The in-repo frozen roster in [Quality methodology](/guides/quality) is a separate protocol record. Benchmark v2, published `holdout-v1` (`a983b40b`), and `bench-app-v0` (`449161c7`) remain below so the earlier loopback record is still readable.
 
 <BenchmarkVisuals />
 
+## holdout-v1 (`v0.7.5`)
+
+Unseen 3-app suite: PulseBoard, Kora Goods, CivicDesk. Setup: `claude-haiku-5.5`, unguided `deep`.
+
+| Score | `v0.7.4` | `v0.7.5` |
+| --- | --- | --- |
+| Automated false-positive rate | **9.1%** | **0.0% (0/22)** |
+| Manual false-positive rate | **13.6%** | **0.0% (0/22)** |
+| Automated recall | **9/15 (60.0%)** | **10/15 (66.7%)** |
+| Manual recall | **10/15 (66.7%)** | **11/15 (73.3%)** |
+| Control violations | — | **0** |
+
+`v0.7.5` catches both **HB-06** (visible broken `<img>`) and **HB-14** (broken same-site `.pdf` download link) deterministically at zero extra LLM cost. All three `v0.7.4` PulseBoard false positives (`B4`, `B7`, `B10`) are eliminated. This check is a recall and false-positive milestone. It does not replace the published 3-run `holdout-v1` matrix or the Benchmark v2 gapfill.
+
 ## v0.7.4 real-world false-positive gate
 
-`fp-gate-v1` scored 10 real websites: a mix of marketing, docs, e-commerce, directory, and SPA apps. Setup: `claude-haiku-5.5`, `deep` mode, read-only guarded. Runs are from **28 December 2026**.
+`fp-gate-v1` scored 10 real websites: a mix of marketing, docs, e-commerce, directory, and SPA apps. Setup: `claude-haiku-5.5`, `deep` mode, read-only guarded. Runs are from **28 December 2026**. This table is the full 10-site baseline.
 
 | Metric | `v0.7.3` | `v0.7.4` | `v0.7.4` deduplicated |
 | --- | ---: | ---: | ---: |
@@ -31,18 +45,34 @@ Both 0.7.4 rates sit under the 10% accuracy gate. The 0.7.3 pass left 3 of 10 si
 
 Hardening in PR #59 targeted general engine false-positive classes, not named third-party defects: deterministic URL/DOM verification on clicks and Back, `page.goBack()` instead of `Alt+ArrowLeft`, determinate progress-bar and ancestor-visibility spinner filtering, custom-element and merge-tag prose exclusions, submit-time form-value classification and dedup, `check-http` retry with HTTP ≥ 400 gating, read-only guard 403 handling, and timeout / flow-budget hardening.
 
+## v0.7.5 targeted live verification
+
+The lone `v0.7.4` engine false positive — prose `NaN` mentions in documentation — is eliminated on `v0.7.5`. The new broken-image and document-link checks added **0** false positives across live sites. The targeted check finished with **0** timeouts. **4 of 5** verified live sites hit **0.0%** engine FP. Engine FP across that 5-site check is **5.3%**, well below the `<10%` gate. Third-party hosts and their findings stay private. This targeted pass does not replace the full 10-site `v0.7.4` `fp-gate-v1` table above.
+
 ## holdout-v1 recall regression check (`v0.7.4`)
 
-`claude-haiku-5.5`, unguided `deep`, 3 unseen local apps (PulseBoard, Kora Goods, CivicDesk):
+`claude-haiku-5.5`, unguided `deep`, 3 unseen local apps (PulseBoard, Kora Goods, CivicDesk). Kept as the previous milestone:
 
 | Score | Result |
 | --- | --- |
 | Automated recall | **9/15 (60.0%)** |
 | Manual recall | **10/15 (66.7%)** |
+| Automated false-positive rate | **9.1%** |
+| Manual false-positive rate | **13.6%** |
 | Business invariants | **2/3** (`HB-05` annual billing + `HB-09`) |
 | vs `v0.7.2` anchor | **9/15**, no recall regression |
 
-Honest note: 3 PulseBoard holdout false positives remain and are slated for `v0.7.5`. This check is a recall regression guard. It does not replace the published 3-run `holdout-v1` matrix or the Benchmark v2 gapfill.
+Honest note: 3 PulseBoard holdout false positives remained on `v0.7.4` (`B4`, `B7`, `B10`) and were eliminated in `v0.7.5`. This check is a recall regression guard. It does not replace the published 3-run `holdout-v1` matrix or the Benchmark v2 gapfill.
+
+## What's new in v0.7.5
+
+Stable `0.7.5` (`238cd06`, PR #62, published 29 December 2026) is the holdout false-positive, recall, and signed-in ergonomics release. Current tree and npm `latest` are `0.7.6` (`07e578c`, PR #63), which hardens login discovery on top of these engine results:
+
+- Deterministic visible broken `<img>` check, confirmed by a real 4xx/5xx or same-origin load error, excluding hidden images and tracking pixels.
+- Same-origin document and asset link checks for `.pdf`, `.csv`, `.xlsx`, `.docx`, and `.zip`.
+- Documentation and `<code>` / `<pre>` prose mentions of `NaN` are excluded from numeric-corruption alerts. Rendered total corruption such as `Total: $NaN` is still caught.
+- Negative email, empty-submit, reload-persistence, and async-search settle checks no longer file the `v0.7.4` PulseBoard holdout false positives.
+- Form login with `--username-env` / `--password-env` can omit `--post-login-url` / `--post-login-selector`. Those flags remain optional stricter overrides, and a rejected login still fails closed.
 
 ## What's new in v0.7.4
 
@@ -76,7 +106,7 @@ Settled OpenRouter spend for v2: **$3.52** total (`Part C $2.15`, pre-B gap `$0.
 - **First-patch MCP fixes:** `6/7` (`85.7%` of recorded finds; `6/8` of all seeded scenarios; `8/8` found on manual review) passing hidden Playwright acceptance + `100%` of clean controls.
 - **Cost per verified fix:** `$0.1591` (`$0.9549` primary MCP loop spend ÷ 6 hidden-acceptance fixes; median recorded cycle `624.4s`).
 - **Lean MCP context footprint:** `1,660` median tokens per `run_test` (`o200k_base`, p95 `3,148`), plus `1,113` tokens of MCP tool definitions once per session; `verify_bugs` `161` median tokens (`3.9s`); `diff_runs` `1,158` median tokens (`10 ms`).
-- **Shipped release:** `@monkeytestai/monkeytester@0.7.4` live on npm `latest` (`e33b6ad`, PR #59). Benchmark v2 below remains the 27 December loopback record from `0.7.2` / `0.7.3`.
+- **Shipped release:** `@monkeytestai/monkeytester@0.7.6` live on npm `latest` (`07e578c`, PR #63). The latest verified holdout milestone is `0.7.5`. Benchmark v2 below remains the 27 December loopback record from `0.7.2` / `0.7.3`.
 
 ### AI testing isn't too expensive for CI
 
@@ -198,17 +228,17 @@ PR #57 (`86d69f71`, included in `0.7.3`) fixed the remaining gap (`S3` Explore a
 
 ### Adopter objections
 
-- **Noise / false alarms:** On `0.7.4`, `fp-gate-v1` raw FP is `3.8%` (2/53) and engine-only FP is `1.9%` (1/52). Earlier v2 cells remain `0%`–`4.8%` adjudicated FP. Honest notes: `S0` clean control passed `16/16` control checks yet `run_test` reported 4 major bugs there, and 3 PulseBoard holdout false positives remain for `v0.7.5`. Third-party site findings stay private.
+- **Noise / false alarms:** On `v0.7.5` `holdout-v1`, automated and manual FP are `0.0%` (0/22) with 0 control violations. The full 10-site `v0.7.4` `fp-gate-v1` baseline remains raw FP `3.8%` (2/53) and engine-only FP `1.9%` (1/52). The targeted `v0.7.5` live check measured `5.3%` engine FP across 5 verified sites, with 4/5 at `0.0%` engine FP and 0 timeouts. Earlier v2 cells remain `0%`–`4.8%` adjudicated FP. Honest note: `S0` clean control passed `16/16` control checks yet `run_test` reported 4 major bugs there. Third-party site findings stay private.
 - **Context bloat:** `1,660` median tokens per `run_test` versus raw DOM/screenshot dumps.
 - **Cherry-picking:** Frozen holdout apps, bug-hint comments stripped, hidden Playwright acceptance checks, unpatched negative controls, and OpenRouter-only disclosure.
 
-### Copy-ready 0.7.4 quickstart
+### Copy-ready 0.7.6 quickstart
 
 CLI:
 
 ```bash
 export OPENROUTER_API_KEY="sk-or-..."
-npx -y @monkeytestai/monkeytester@0.7.4 run http://127.0.0.1:3000 --depth deep \
+npx -y @monkeytestai/monkeytester@0.7.6 run http://127.0.0.1:3000 --depth deep \
   --provider openai_compatible \
   --base-url https://openrouter.ai/api/v1 \
   --model anthropic/claude-haiku-5.5
@@ -223,7 +253,7 @@ Cursor `.cursor/mcp.json`:
       "command": "npx",
       "args": [
         "-y",
-        "@monkeytestai/monkeytester@0.7.4",
+        "@monkeytestai/monkeytester@0.7.6",
         "mcp",
         "--provider",
         "openai_compatible",
@@ -244,7 +274,7 @@ Claude Code:
 
 ```bash
 claude mcp add monkeytester -e OPENAI_COMPATIBLE_API_KEY=sk-or-... -- \
-  npx -y @monkeytestai/monkeytester@0.7.4 mcp \
+  npx -y @monkeytestai/monkeytester@0.7.6 mcp \
   --provider openai_compatible \
   --base-url https://openrouter.ai/api/v1 \
   --model anthropic/claude-haiku-5.5
@@ -252,7 +282,7 @@ claude mcp add monkeytester -e OPENAI_COMPATIBLE_API_KEY=sk-or-... -- \
 
 ## Historical baselines
 
-The sections below are the previously published `holdout-v1` (`a983b40b`) and `bench-app-v0` (`449161c7`) reports. They are unchanged so the earlier numbers stay on the record. The `0.7.4` sections above are the current real-world FP gate and holdout recall check. Benchmark v2 remains the gapfill, MCP loop, and `0.7.3` verify check.
+The sections below are the previously published `holdout-v1` (`a983b40b`) and `bench-app-v0` (`449161c7`) reports. They are unchanged so the earlier numbers stay on the record. The `0.7.5` holdout section and the `0.7.4` `fp-gate-v1` table above are the current verified milestones. Benchmark v2 remains the gapfill, MCP loop, and `0.7.3` verify check.
 
 ## How to read this page
 
@@ -522,12 +552,12 @@ A 15-bug local holdout of three small web apps is not QA Bench, and it is not a 
 
 ## What this page does not claim
 
-- It does not name third-party `fp-gate-v1` hosts or describe bugs found on those sites. Only aggregate 10-site metrics are published.
+- It does not name third-party `fp-gate-v1` hosts or describe bugs found on those sites. Only aggregate metrics are published.
 - It does not claim the frozen roster in [Quality methodology](/guides/quality) has a recorded `CURRENT_ADJUDICATION`. That in-repo protocol is separate from the `fp-gate-v1` aggregate report.
-- It does not claim the 3 remaining PulseBoard holdout false positives are fixed. Those are slated for `v0.7.5`.
+- It does not claim the targeted `v0.7.5` 5-site live check replaces the full 10-site `v0.7.4` `fp-gate-v1` baseline.
 - It does not claim every model is equally precise. Grok 4.20 failed the holdout FP gate at 24%.
 - It does not claim `--context` always helps. On this holdout it lifted GPT-5 mini and did not lift Haiku 5.5 recall.
-- It does not claim HB-14 was found. No scored cell caught the `.pdf` download link.
+- Historical scored cells on the published 3-run `holdout-v1` matrix did not catch HB-14. The `v0.7.5` unguided deep holdout check did catch HB-14, the broken same-site `.pdf` download link.
 - In-sample `bench-app-v0` pass@3 of 15/15 is not the unseen-app result. The unseen best cell is 11/15.
 - Benchmark v2 gapfill used 1 trial per app on engine `0.7.2` `8a82eb87`. It does not replace the published 3-run `holdout-v1` matrix.
 - It does not claim `S0` was silent. The clean control passed 16/16 control checks, and `run_test` still reported 4 major bugs there.

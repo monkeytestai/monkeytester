@@ -2,7 +2,7 @@
 
 The accuracy gate is a false-positive rate **under 10%** on a frozen 10-site set. The in-repo protocol record for that frozen roster is still empty: `CURRENT_ADJUDICATION` is `null`.
 
-A separate real-world 10-site audit, `fp-gate-v1`, was run on `@monkeytestai/monkeytester@0.7.4` and is reported on [Benchmarks](/benchmarks) as aggregate rates only: raw FP **3.8%** (2/53), engine-only FP **1.9%** (1/52), 10/10 sites completed, 0 timeouts, 16/16 known-defect recall, **$0.24** total. Third-party hosts and their findings stay private. That audit is not a `CURRENT_ADJUDICATION` row for the frozen roster on this page.
+A separate real-world 10-site audit, `fp-gate-v1`, was run on `@monkeytestai/monkeytester@0.7.4` and is reported on [Benchmarks](/benchmarks) as aggregate rates only: raw FP **3.8%** (2/53), engine-only FP **1.9%** (1/52), 10/10 sites completed, 0 timeouts, 16/16 known-defect recall, **$0.24** total. That table is the full 10-site baseline. The latest verified `holdout-v1` milestone is `0.7.5`: **0.0%** FP (**0/22**) automated and manual, **10/15** automated / **11/15** manual recall, **0** control violations. A targeted `0.7.5` live check measured **5.3%** engine FP across 5 verified sites, with 4/5 at 0.0% engine FP and 0 timeouts. Third-party hosts and their findings stay private. That audit is not a `CURRENT_ADJUDICATION` row for the frozen roster on this page. Current package version is `0.7.6`.
 
 `src/audit/adjudication.ts` is the protocol (`fixed-10-2026-11-08`). It does not fetch the sites.
 
