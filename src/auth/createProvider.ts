@@ -33,7 +33,7 @@ export interface HostedCredentialsInput {
   allowHostedAuthWithoutProxy?: boolean;
   /**
    * Path (`/login`) or absolute http(s) URL of the sign-in page.
-   * Resolved against `targetOrigin`. The www/apex twin matches. The fragment is removed.
+   * Resolved against `targetOrigin`. The www/apex twin matches. Hash-route fragments are kept.
    */
   loginUrl?: string;
 }

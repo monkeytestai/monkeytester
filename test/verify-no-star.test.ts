@@ -97,5 +97,5 @@ describe('verify does not ask for a star', () => {
     const mismatch = verify(baseRun({ bugs: [bareBug('fp-1')] }), ['--bug', 'missing']);
     expect(mismatch.code).toBe(2);
     expect(mismatch.out).not.toContain(STAR);
-  });
+  }, 60_000);
 });

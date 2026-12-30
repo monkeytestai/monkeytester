@@ -14,6 +14,18 @@ import type {
 import { blockUnroutableEgress } from './browser.js';
 import { launchFencedBrowser } from './egress.js';
 import { genericLoginProved, loginProved, passwordFieldVisible, readAuthStorageEntries } from './proof.js';
+import {
+  COMMON_LOGIN_PATHS,
+  LOGIN_CONTROL_SELECTOR,
+  advanceUsernameStep,
+  clickLoginTrigger,
+  controlShown,
+  hasLoginSurface,
+  switchSignupToSignin,
+  usernameAlreadyPresent,
+  visiblePasswordCount,
+  waitForLoginSurface,
+} from './loginDiscover.js';
 import { emptyFenceState, installLoginFence, type FenceState } from './fence.js';
 import { acceptSessionMaterial, assertSessionBound, policyFrom, resolveLoginUrl, sameSiteUrl } from './origins.js';
 import { assertPublicSafe, credentialStorageNeedles, redactError, storageContainsSecret } from './redact.js';
@@ -61,7 +73,7 @@ export async function establishFormAuth(input: {
   egressProxy?: string;
   /** Wins over `MTAI_ALLOW_HOSTED_AUTH_WITHOUT_PROXY`, including `false`. Ignored when a proxy is set. */
   allowHostedAuthWithoutProxy?: boolean;
-  /** Path or absolute http(s) URL. Resolved against the target origin. Fragment removed. */
+  /** Path or absolute http(s) URL. Resolved against the target origin. Hash-route fragments are kept. */
   loginUrl?: string;
   /**
    * CLI and opt-in demo sign-in may omit a post-login URL. When true, success
@@ -129,14 +141,22 @@ export async function establishFormAuth(input: {
       if (input.signal?.aborted) {
         return failure('form', 'not_authorized', policy, false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
       }
-      context = await browser.newContext({
-        viewport: { width: 1280, height: 800 },
-        serviceWorkers: 'block',
-        ...(launched.proxy ? { proxy: launched.proxy } : {}),
-      });
-      await blockUnroutableEgress(context);
-      await installLoginFence(context, policy, fence, pin);
-      const page = await context.newPage();
+      let page;
+      try {
+        context = await browser.newContext({
+          viewport: { width: 1280, height: 800 },
+          serviceWorkers: 'block',
+          ...(launched.proxy ? { proxy: launched.proxy } : {}),
+        });
+        await blockUnroutableEgress(context);
+        await installLoginFence(context, policy, fence, pin);
+        page = await context.newPage();
+      } catch (err) {
+        if (input.signal?.aborted) {
+          return failure('form', 'not_authorized', policy, false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
+        }
+        throw err;
+      }
       let loginHttpStatus: number | undefined;
       page.on('response', response => {
         const method = response.request().method().toUpperCase();
@@ -166,9 +186,21 @@ export async function establishFormAuth(input: {
       };
       const opened = await openDocument(startUrl);
       if (opened) return opened;
-      let before = await classifyPage(page, policy, 'before');
+      let before: Awaited<ReturnType<typeof classifyPage>> = await classifyPage(page, policy, 'before');
       if (before === 'off') return failForm('origin_rejected', false);
       if (before === 'mfa') return failForm('mfa_required', false);
+      const classifyBefore = async () => {
+        let next = await classifyPage(page, policy, 'before');
+        if ((next === 'in' || next === 'sso') && await hasLoginSurface(page, policy)) next = 'login';
+        return next;
+      };
+      before = await classifyBefore();
+      const maybeSwitchSignup = async () => {
+        const switched = await switchSignupToSignin(page, policy, timeout);
+        if (switched) await waitForLoginSurface(page, policy, timeout);
+        return classifyBefore();
+      };
+      before = await maybeSwitchSignup();
       if (located.loginPathSource === 'root' && before !== 'login') {
         const next = await findLoginLink(page, policy);
         let same = false;
@@ -178,7 +210,49 @@ export async function establishFormAuth(input: {
           located.loginPathSource = 'followed-link';
           const followed = await openDocument(next);
           if (followed) return followed;
-          before = await classifyPage(page, policy, 'before');
+          before = await maybeSwitchSignup();
+        }
+      }
+      if (before !== 'login') {
+        const clicked = await clickLoginTrigger(page, policy, timeout);
+        if (clicked) {
+          located.loginPathSource = located.loginPathSource === 'loginUrl' ? 'loginUrl' : 'followed-link';
+          await page.waitForLoadState('domcontentloaded', { timeout }).catch(() => {});
+          await waitForLoginSurface(page, policy, timeout);
+          located.loginPath = safePath(page);
+          if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
+          if (fence.originRejected || !(await onPolicy(page, policy))) return failForm('origin_rejected', false, undefined, fence);
+          before = await maybeSwitchSignup();
+        }
+      }
+      if (before !== 'login' && located.loginPathSource !== 'loginUrl') {
+        const origin = policy.targetOrigin;
+        for (const path of COMMON_LOGIN_PATHS) {
+          let candidate = '';
+          try { candidate = new URL(path, origin).href; }
+          catch { continue; }
+          let here = '';
+          try { here = new URL(page.url()).pathname; }
+          catch { here = ''; }
+          if (here === path) continue;
+          let status = 0;
+          try {
+            const response = await page.goto(candidate, { waitUntil: 'domcontentloaded', timeout: Math.min(timeout, 8_000) });
+            status = response?.status() ?? 0;
+          } catch (err) {
+            if (input.signal?.aborted) return failForm('not_authorized', false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
+            if (navigationRejected(err, fence, await onPolicy(page, policy))) return failForm('origin_rejected', false, undefined, fence);
+            continue;
+          }
+          located.loginPath = safePath(page);
+          if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
+          if (fence.originRejected || !(await onPolicy(page, policy))) return failForm('origin_rejected', false, undefined, fence);
+          if (status !== 200) continue;
+          before = await maybeSwitchSignup();
+          if (before === 'login') {
+            located.loginPathSource = 'followed-link';
+            break;
+          }
         }
       }
       if (before === 'off') return failForm('origin_rejected', false);
@@ -190,15 +264,38 @@ export async function establishFormAuth(input: {
         });
       }
       located.loginPath = safePath(page);
-      const loginPageUrl = page.url();
       const cookiesBefore = (await context.cookies().catch(() => [])).map(cookie => `${cookie.name}=${cookie.value}`);
       const storageBefore = await readAuthStorageEntries(page);
       if (!(await formPostsToPolicy(page, policy))) {
         return failForm('origin_rejected', false, 'Our test couldn\'t complete the run because the sign-in form posts off the authorized origin. The password was not typed. This is not a verified run.');
       }
+      let usernameFilled = false;
+      if (await visiblePasswordCount(page, policy) === 0) {
+        try {
+          const advanced = await advanceUsernameStep(page, policy, taken.username, timeout);
+          if (!advanced.ok) {
+            return failForm('fields_not_found', false, undefined, fence, {
+              rejectReason: advanced.reason,
+              rejectContext: await rejectContext(page, undefined, undefined, loginHttpStatus),
+            });
+          }
+          usernameFilled = true;
+        } catch (err) {
+          if (input.signal?.aborted) return failForm('not_authorized', false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');
+          if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
+          if (navigationRejected(err, fence, true)) return failForm('origin_rejected', false, undefined, fence);
+          throw redactError(err, secrets);
+        }
+        if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
+        if (fence.originRejected || !(await onPolicy(page, policy))) return failForm('origin_rejected', false, undefined, fence);
+        if (!(await formPostsToPolicy(page, policy))) {
+          return failForm('origin_rejected', false, 'Our test couldn\'t complete the run because the sign-in form posts off the authorized origin. The password was not typed. This is not a verified run.');
+        }
+      }
+      const loginPageUrl = page.url();
       let filledField: AuthFieldDescriptor | undefined;
       try {
-        const filled = await fillLogin(page, policy, taken.username, taken.password, timeout);
+        const filled = await fillLogin(page, policy, taken.username, taken.password, timeout, usernameFilled);
         if (!filled.ok) {
           return failForm('fields_not_found', false, undefined, fence, {
             rejectReason: filled.reason,
@@ -521,7 +618,7 @@ interface LoginCandidate {
 }
 
 async function loginCandidates(frame: Frame): Promise<LoginCandidate[]> {
-  return frame.locator('input, button').evaluateAll(elements => elements.map((el, index) => {
+  return frame.locator(LOGIN_CONTROL_SELECTOR).evaluateAll(elements => elements.map((el, index) => {
     const input = el as HTMLInputElement;
     const form = input.form ?? el.closest('form');
     const action = form?.getAttribute('action') || '';
@@ -542,6 +639,19 @@ async function loginCandidates(frame: Frame): Promise<LoginCandidate[]> {
     }
     const labelEl = input.labels && input.labels.length ? input.labels[0] : el.closest('label');
     const box = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const hidden = Boolean(el.closest('[aria-hidden="true"]'))
+      || el.getAttribute('aria-hidden') === 'true'
+      || style.display === 'none'
+      || style.visibility === 'hidden'
+      || style.visibility === 'collapse'
+      || Number(style.opacity) === 0
+      || box.width <= 0
+      || box.height <= 0
+      || box.right < 0
+      || box.bottom < 0
+      || box.left < -40
+      || box.top < -40;
     return {
       index,
       tag: el.tagName.toLowerCase(),
@@ -557,8 +667,8 @@ async function loginCandidates(frame: Frame): Promise<LoginCandidate[]> {
       inChrome: Boolean(el.closest('header, nav')),
       formIndex,
       container,
-      visible: !!(box.width || box.height),
-      enabled: !input.disabled && !input.readOnly,
+      visible: !hidden,
+      enabled: !input.disabled && !input.readOnly && el.getAttribute('aria-disabled') !== 'true',
       top: box.top,
     };
   }));
@@ -613,6 +723,7 @@ async function fillLogin(
   username: string,
   password: string,
   timeout: number,
+  usernameFilled = false,
 ): Promise<{ ok: true; field: AuthFieldDescriptor } | { ok: false; reason: AuthRejectReason; field?: AuthFieldDescriptor }> {
   for (const frame of page.frames()) {
     if (!frameOnPolicy(frame, policy)) continue;
@@ -628,31 +739,34 @@ async function fillLogin(
       && (
         (field.tag === 'button' && (field.type === 'submit' || field.type === ''))
         || (field.tag === 'input' && field.type === 'submit')
+        || (field.role === 'button' && field.tag !== 'input')
       ));
     const submit = submits.sort((a, b) => Math.abs(a.top - pass.top) - Math.abs(b.top - pass.top))[0];
     const ranked = fields
       .map(field => ({ field, score: usernameScore(field, pass, submit) }))
       .filter(item => item.score >= MIN_USERNAME_SCORE)
       .sort((a, b) => b.score - a.score);
-    if (!ranked.length) return { ok: false, reason: 'username_field_not_found', field: descriptor(pass) };
-    if (ranked.length > 1 && ranked[0]!.score - ranked[1]!.score < SCORE_GAP) {
-      return { ok: false, reason: 'username_field_not_found', field: descriptor(ranked[0]!.field) };
+    const skipUsername = usernameFilled && (!ranked.length || await usernameAlreadyPresent(page, policy, username));
+    if (!skipUsername) {
+      if (!ranked.length) return { ok: false, reason: 'username_field_not_found', field: descriptor(pass) };
+      if (ranked.length > 1 && ranked[0]!.score - ranked[1]!.score < SCORE_GAP) {
+        return { ok: false, reason: 'username_field_not_found', field: descriptor(ranked[0]!.field) };
+      }
     }
-    if (!submit) return { ok: false, reason: 'submit_not_found', field: descriptor(ranked[0]!.field) };
-    const chosen = ranked[0]!.field;
+    if (!submit) return { ok: false, reason: 'submit_not_found', field: descriptor(skipUsername ? pass : ranked[0]!.field) };
+    const chosen = skipUsername ? pass : ranked[0]!.field;
     if (!chosen.enabled || !pass.enabled || !submit.enabled) {
       return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
     }
-    const controls = frame.locator('input, button');
-    const userLoc = controls.nth(chosen.index);
+    const controls = frame.locator(LOGIN_CONTROL_SELECTOR);
     const passLoc = controls.nth(pass.index);
     try {
-      await userLoc.fill(username, { timeout });
+      if (!skipUsername) await controls.nth(chosen.index).fill(username, { timeout });
       await passLoc.fill(password, { timeout });
     } catch {
       return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
     }
-    if (!(await valueStuck(userLoc, username, false)) || !(await valueStuck(passLoc, password, true))) {
+    if ((!skipUsername && !(await valueStuck(controls.nth(chosen.index), username, false))) || !(await valueStuck(passLoc, password, true))) {
       return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
     }
     const startUrl = page.url();
@@ -680,7 +794,7 @@ async function fillLogin(
 async function formPostsToPolicy(page: Page, policy: AuthOriginPolicy): Promise<boolean> {
   for (const frame of page.frames()) {
     if (!frameOnPolicy(frame, policy)) continue;
-    const form = frame.locator('form').filter({ has: frame.locator('input[type="password"]') }).first();
+    const form = frame.locator('form').filter({ has: frame.locator('input[type="password"], input[type="email"], input[autocomplete="username"], input[autocomplete="email"]') }).first();
     if (!(await form.count())) continue;
     const action = await form.getAttribute('action');
     if (!action || action === '#') return true;
@@ -725,7 +839,7 @@ function loginLinkScore(pathname: string, text: string, aria: string): number {
   return score;
 }
 
-/** One same-origin anchor or role=link. Never a button, and never an off-origin href. */
+/** One same-origin anchor or role=link. Never an off-origin href. Buttons are handled separately. */
 async function findLoginLink(page: Page, policy: AuthOriginPolicy): Promise<string | undefined> {
   let best: { url: string; score: number; index: number } | undefined;
   let index = 0;
@@ -779,7 +893,7 @@ async function classifyPage(page: Page, policy: AuthOriginPolicy, phase: 'before
     const fields = frame.locator('input[type="password"]');
     const count = await fields.count();
     for (let i = 0; i < count; i++) {
-      if (await fields.nth(i).isVisible().catch(() => false)) passwords += 1;
+      if (await controlShown(fields.nth(i))) passwords += 1;
     }
     text += `\n${await frame.locator('body').innerText().catch(() => '')}`;
   }

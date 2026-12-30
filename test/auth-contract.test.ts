@@ -313,6 +313,40 @@ describe('loginUrl resolution', () => {
     expect(leaked.ok).toBe(false);
     if (!leaked.ok) expect(leaked.detail).not.toContain(PASSWORD);
   });
+
+  it('preserves hash-route login fragments and still rejects cross-origin or unsafe schemes', () => {
+    const hashPath = resolveLoginUrl('https://www.bananabeings.com', '/#/login');
+    expect(hashPath.ok).toBe(true);
+    if (hashPath.ok) {
+      expect(hashPath.url).toBe('https://www.bananabeings.com/#/login');
+      expect(hashPath.path).toBe('/');
+    }
+    const hashSignin = resolveLoginUrl('https://www.bananabeings.com', '#/signin');
+    expect(hashSignin.ok).toBe(true);
+    if (hashSignin.ok) expect(hashSignin.url).toBe('https://www.bananabeings.com/#/signin');
+    const hashBang = resolveLoginUrl('https://www.bananabeings.com', '/#!/login');
+    expect(hashBang.ok).toBe(true);
+    if (hashBang.ok) expect(hashBang.url).toBe('https://www.bananabeings.com/#!/login');
+    const ordinary = resolveLoginUrl('https://www.bananabeings.com', '/login#session');
+    expect(ordinary.ok).toBe(true);
+    if (ordinary.ok) {
+      expect(ordinary.url).toBe('https://www.bananabeings.com/login');
+      expect(ordinary.url).not.toContain('#');
+    }
+    const cross = resolveLoginUrl('https://www.bananabeings.com', 'https://evil.example/#/login');
+    expect(cross.ok).toBe(false);
+    if (!cross.ok) {
+      expect(cross.detail).toMatch(/login URL/);
+      expect(cross.detail).not.toMatch(/evil\.example/);
+    }
+    const scheme = resolveLoginUrl('https://www.bananabeings.com', 'javascript:alert(1)');
+    expect(scheme.ok).toBe(false);
+    const data = resolveLoginUrl('https://www.bananabeings.com', 'data:text/html,login');
+    expect(data.ok).toBe(false);
+    const leaked = resolveLoginUrl('https://www.bananabeings.com', `/#/login?password=${PASSWORD}`);
+    expect(leaked.ok).toBe(false);
+    if (!leaked.ok) expect(leaked.detail).not.toContain(PASSWORD);
+  });
 });
 
 describe('local session file', () => {
