@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.6] — 2026-12-30
+
+Stable 0.7.6. Includes the login-discovery hardening in PR #63.
+
+### Added
+- `<button>` / `[role="button"]` sign-in / log-in trigger discovery, handling both SPA navigation and in-page login modals/drawers, while excluding Sign out, Sign up/Register, OAuth, and checkout/payment controls (#63).
+- Two-step login flow support (email/username → Next/Continue → password), failing closed on magic-link/SSO-only pages (#63).
+- Sign-up → Sign-in tab/toggle switching inside auth pages and modals (#63).
+- Safe common same-origin login-path fallbacks (`/login`, `/signin`, `/sign-in`, `/auth/login`, `/account/login`) when no `loginUrl` or landing-page trigger exists (#63).
+- Hash-router fragment preservation (`/#/login`, `#/signin`) in `resolveLoginUrl` (#63).
+
+### Fixed
+- Ignored hidden, disabled, `aria-hidden`, zero-size, and offscreen honeypot inputs during login field discovery (#63).
+
+### Changed
+- `server.json` (MCP Registry metadata) now points at `@monkeytestai/monkeytester@0.7.6`.
+
 ## [0.7.5] — 2026-12-29
 
 Stable 0.7.5. Includes the engine false-positive, recall, and signed-in ergonomics changes in PR #62.

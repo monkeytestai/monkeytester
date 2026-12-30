@@ -238,7 +238,9 @@ export const AUTH_PROVIDER_ABI = Object.freeze({
   /**
    * `loginUrl` is optional. A path or absolute http(s) URL is resolved
    * against the target origin, including the www/apex twin. When it is
-   * omitted, one same-origin login link may be opened with `page.goto`.
+   * omitted, one same-origin login link may be opened with `page.goto`,
+   * a same-origin sign-in button may be clicked, and a short list of
+   * common same-origin login paths may be tried.
    */
   authLoginUrl: true as const,
   /** `RuntimeAuthProvider.open` may repeat until `close`. That is not `createAuthProvider`. */

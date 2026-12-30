@@ -270,10 +270,17 @@ export function siteHostKey(hostname: string): string {
 
 const LOGIN_URL_REJECTED = 'The login URL is not an http(s) page on the authorized origin. Nothing was submitted. This is not a verified run.';
 
+/** Hash-router fragments such as `#/login` or `#!/signin`. Ordinary anchors are not routes. */
+export function isHashRouteFragment(hash: string): boolean {
+  return /^#!?\//.test(hash);
+}
+
 /**
  * Resolve `loginUrl` against the target origin. A path (`/login`) or an
- * absolute http(s) URL is accepted. The fragment is removed. The result
- * must be the target origin or its www/apex twin. The detail names no URL.
+ * absolute http(s) URL is accepted. Hash-route fragments (`/#/login`,
+ * `#/signin`) are kept so a hash-routed SPA can be opened. Other fragments
+ * are removed. The result must be the target origin or its www/apex twin.
+ * The detail names no URL.
  */
 export function resolveLoginUrl(targetOrigin: string, loginUrl: string):
   | { ok: true; url: string; path: string }
@@ -285,8 +292,8 @@ export function resolveLoginUrl(targetOrigin: string, loginUrl: string):
   let url: URL;
   try { url = new URL(raw, policy.policy.targetOrigin); }
   catch { return { ok: false, detail: LOGIN_URL_REJECTED }; }
-  url.hash = '';
-  if (url.username || url.password || /[?&](?:password|passwd|pwd|token|secret|code)=/i.test(url.search)) {
+  if (!isHashRouteFragment(url.hash)) url.hash = '';
+  if (url.username || url.password || /[?&](?:password|passwd|pwd|token|secret|code)=/i.test(`${url.search}${url.hash}`)) {
     return { ok: false, detail: LOGIN_URL_REJECTED };
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {

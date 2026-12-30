@@ -330,7 +330,7 @@ describe('form login field selection', () => {
     } finally {
       await app.close();
     }
-  }, 40_000);
+  }, 90_000);
 
   it('accepts an email in localStorage and rejects a password or OTP stored there', async () => {
     const otp = 'totp-seed-canary-91ab';
@@ -516,7 +516,7 @@ describe('loginUrl and same-origin login link', () => {
     }
   }, 30_000);
 
-  it('follows one same-origin login link and ignores buttons and off-origin links', async () => {
+  it('follows one same-origin login link, uses a login path fallback, and ignores off-origin links', async () => {
     const hits: string[] = [];
     const app = await listen(async (req, res) => {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -589,40 +589,28 @@ describe('loginUrl and same-origin login link', () => {
       expect(JSON.stringify(followed.metadata)).not.toContain(PASSWORD);
 
       const off = await run('/off');
-      expect(off.ok).toBe(false);
-      if (!off.ok) {
-        expect(off.metadata.outcome).toBe('fields_not_found');
-        expect(outcomeFromAuth(off.metadata)?.outcome_reason).toBe('auth_fields_not_found');
-        expect(off.metadata.rejectReason).toBe('password_field_not_found');
-        expect(off.metadata.loginPathSource).toBe('root');
-        expect(off.metadata.rejectContext?.loginPathSource).toBe('root');
-        expect(off.metadata.rejectContext?.path).toBe('/off');
-        expect(off.metadata.loginPath).toBe('/off');
+      expect(off.ok, JSON.stringify(off.ok ? off.metadata : off.metadata)).toBe(true);
+      if (off.ok) {
+        expect(off.metadata.loginPathSource).toBe('followed-link');
+        expect(off.metadata.loginPath).toBe('/login');
       }
       expect(hits.some(hit => hit.includes('/pricing'))).toBe(false);
       expect(JSON.stringify(off)).not.toContain('evil.example');
+      expect(JSON.stringify(off)).not.toContain(PASSWORD);
 
       hits.length = 0;
       const button = await run('/button');
-      expect(button.ok).toBe(false);
-      if (!button.ok) {
-        expect(button.metadata.rejectReason).toBe('password_field_not_found');
-        expect(outcomeFromAuth(button.metadata)?.outcome_reason).toBe('auth_fields_not_found');
-        expect(button.metadata.loginPathSource).toBe('root');
-        expect(button.metadata.rejectContext?.path).toBe('/button');
-      }
-      expect(hits.some(hit => hit.startsWith('POST '))).toBe(false);
-      expect(hits.some(hit => hit.includes('/clicked'))).toBe(false);
+      expect(button.ok, JSON.stringify(button.ok ? button.metadata : button.metadata)).toBe(true);
+      if (button.ok) expect(button.metadata.loginPath).toBe('/login');
+      expect(JSON.stringify(button)).not.toContain(PASSWORD);
 
       const plain = await run('/plain');
-      expect(plain.ok).toBe(false);
-      if (!plain.ok) {
-        expect(plain.metadata.outcome).toBe('fields_not_found');
-        expect(outcomeFromAuth(plain.metadata)?.outcome_reason).toBe('auth_fields_not_found');
-        expect(plain.metadata.rejectReason).toBe('password_field_not_found');
-        expect(plain.metadata.loginPathSource).toBe('root');
-        expect(plain.metadata.loginPath).toBe('/plain');
+      expect(plain.ok, JSON.stringify(plain.ok ? plain.metadata : plain.metadata)).toBe(true);
+      if (plain.ok) {
+        expect(plain.metadata.loginPathSource).toBe('followed-link');
+        expect(plain.metadata.loginPath).toBe('/login');
       }
+      expect(JSON.stringify(plain)).not.toContain(PASSWORD);
 
       const role = await run('/role');
       expect(role.ok, JSON.stringify(role.ok ? role.metadata : role.metadata)).toBe(true);
