@@ -300,11 +300,10 @@ describe('loginUrl resolution', () => {
     expect(apex.ok).toBe(true);
     if (apex.ok) expect(apex.path).toBe('/account/login');
     const shop = resolveLoginUrl('https://www.bananabeings.com', 'https://shop.bananabeings.com/login');
-    expect(shop.ok).toBe(false);
-    if (!shop.ok) {
-      expect(shop.detail).toMatch(/login URL/);
-      expect(shop.detail).not.toMatch(/shop\.bananabeings/);
-    }
+    expect(shop.ok).toBe(true);
+    if (shop.ok) expect(shop.path).toBe('/login');
+    const tenant = resolveLoginUrl('https://app.vercel.app', 'https://evil.vercel.app/login');
+    expect(tenant.ok).toBe(false);
     const scheme = resolveLoginUrl('https://www.bananabeings.com', 'javascript:alert(1)');
     expect(scheme.ok).toBe(false);
     const http = resolveLoginUrl('https://www.bananabeings.com', 'http://bananabeings.com/login');

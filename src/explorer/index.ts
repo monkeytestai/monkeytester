@@ -33,7 +33,7 @@ import type { APIRequestContext, Browser, Page } from 'playwright';
 import { openFencedContext } from '../auth/browser.js';
 import type { AuthOriginPolicy, AuthStorageState } from '../auth/contract.js';
 import { launchFencedBrowser } from '../auth/egress.js';
-import { originAllowed } from '../auth/origins.js';
+import { sessionScopeAllowed } from '../auth/origins.js';
 import { captureDisabled, redactValue, secretNeedles } from '../auth/redact.js';
 import { publicMetadata } from '../auth/report.js';
 import { CANCELLED_DETAIL } from '../outcome.js';
@@ -615,7 +615,7 @@ async function listedSiteUrls(
 function discoveryAllowed(url: string, scope: string, policy?: AuthOriginPolicy): boolean {
   if (!isSameCrawlSite(url, scope)) return false;
   if (!policy) return true;
-  try { return originAllowed(new URL(url, scope), policy); }
+  try { return sessionScopeAllowed(new URL(url, scope), policy); }
   catch { return false; }
 }
 

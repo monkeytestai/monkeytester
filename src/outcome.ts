@@ -20,6 +20,9 @@ import { isPublicAuthScreen } from './explorer/screens.js';
 import type { BugText } from './automation/signatures.js';
 import { resolveFlowStatus } from './runner/flowStatus.js';
 import { isRequestBlockedStep, isRequestBlockedText } from './runner/browserError.js';
+import { isPageCheckFlowId } from './checks/plan.js';
+import { isAuthNegativeFlowId } from './planner/authNegative.js';
+import { isSignupFlowId } from './signup/plan.js';
 import { isContactSubmitBlock } from './runner/sensitive.js';
 import type {
   FlowResult,
@@ -571,6 +574,8 @@ export function deriveRunOutcome(run: RunResult, ctx: OutcomeContext = {}): Deri
   const reasons = run.flows
     .map(flow => flow.outcome_reason)
     .filter((reason): reason is OutcomeReason => Boolean(reason));
+  const userJourneys = run.flows.filter(flow => isUserJourney(flow.flowId));
+  const anyUserPassed = userJourneys.some(flow => flow.status === 'passed');
   const anyPassed = run.flows.some(flow => flow.status === 'passed');
   const nothingRan = run.flows.length === 0 || ctx.pagesVisited === 0;
   const onlyUnreachable = run.flows.length > 0
@@ -584,6 +589,20 @@ export function deriveRunOutcome(run: RunResult, ctx: OutcomeContext = {}): Deri
       outcome: 'could_not_test',
       outcome_reason,
       outcome_detail: runDetail('could_not_test', outcome_reason, 0),
+    }, ctx, 0);
+  }
+
+  // Page checks passing is not a clean run when every user journey failed to load,
+  // was blocked, or stayed inconclusive.
+  if (userJourneys.length > 0 && !anyUserPassed) {
+    const journeyReasons = userJourneys
+      .map(flow => flow.outcome_reason)
+      .filter((reason): reason is OutcomeReason => Boolean(reason));
+    const outcome_reason = pickInconclusive(journeyReasons.length > 0 ? journeyReasons : reasons);
+    return applyLoginOnly({
+      outcome: 'inconclusive',
+      outcome_reason,
+      outcome_detail: runDetail('inconclusive', outcome_reason, 0),
     }, ctx, 0);
   }
 
@@ -601,6 +620,12 @@ export function deriveRunOutcome(run: RunResult, ctx: OutcomeContext = {}): Deri
     ctx,
     0,
   );
+}
+
+function isUserJourney(flowId: string | undefined): boolean {
+  const id = flowId || '';
+  if (!id) return true;
+  return !isPageCheckFlowId(id) && !isAuthNegativeFlowId(id) && !isSignupFlowId(id);
 }
 
 export function attachRunOutcome(run: RunResult, ctx: OutcomeContext = {}): RunResult {

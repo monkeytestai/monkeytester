@@ -756,6 +756,7 @@ function authBind(prepared: PreparedAuth, opts: CommonOpts) {
   return {
     targetOrigin: prepared.authOrigin.targetOrigin,
     idpOrigins: prepared.authOrigin.idpOrigins,
+    ...(prepared.authOrigin.canonicalOrigin ? { canonicalOrigin: prepared.authOrigin.canonicalOrigin } : {}),
     storageState: prepared.storageState,
     ...(prepared.metadata.expiresAt ? { expiresAt: prepared.metadata.expiresAt } : {}),
     ...(opts.postLoginUrl ? { postLoginUrl: opts.postLoginUrl } : {}),

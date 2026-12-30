@@ -7,7 +7,7 @@
 import type { BrowserContext, Page } from 'playwright';
 import type { AuthOriginPolicy, AuthStorageState } from './contract.js';
 import { launchFencedBrowser } from './egress.js';
-import { originAllowed, sameSiteUrl } from './origins.js';
+import { originAllowed, sameSiteUrl, sessionScopeAllowed } from './origins.js';
 import { openFencedContext } from './browser.js';
 
 const provedJars = new WeakSet<object>();
@@ -35,7 +35,7 @@ export async function genericLoginProved(
   let pageUrl: URL;
   try { pageUrl = new URL(page.url()); }
   catch { return false; }
-  if (!sameSiteUrl(pageUrl, policy) && !originAllowed(pageUrl, policy)) return false;
+  if (!sessionScopeAllowed(pageUrl, policy) && !sameSiteUrl(pageUrl, policy) && !originAllowed(pageUrl, policy)) return false;
   if (await passwordFieldVisible(page)) return false;
   if (await loginErrorVisible(page)) return false;
   const moved = normalisePath(pageUrl) !== normalisePath(safeUrl(loginUrl));
@@ -95,7 +95,7 @@ export async function loginProved(
   let pageUrl: URL;
   try { pageUrl = new URL(page.url()); }
   catch { return false; }
-  if (!sameSiteUrl(pageUrl, policy) && !originAllowed(pageUrl, policy)) return false;
+  if (!sessionScopeAllowed(pageUrl, policy) && !sameSiteUrl(pageUrl, policy) && !originAllowed(pageUrl, policy)) return false;
   if (postLoginUrl) {
     let want: URL;
     try { want = new URL(postLoginUrl, policy.targetOrigin); }

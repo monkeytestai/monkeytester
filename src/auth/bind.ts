@@ -13,6 +13,7 @@ import { publicMetadata } from './report.js';
 export interface AuthBindInput {
   targetOrigin: string;
   idpOrigins?: string[];
+  canonicalOrigin?: string;
   storageState: AuthStorageState;
   /** Caller envelope expiry. The server uses 120 seconds. Past this, the jar is not applied. */
   expiresAt?: string;
@@ -42,7 +43,9 @@ export async function bindAuthProvider(input: AuthBindInput): Promise<AuthResult
       }),
     };
   }
-  const policy = policyResult.policy;
+  const policy = input.canonicalOrigin
+    ? { ...policyResult.policy, canonicalOrigin: input.canonicalOrigin }
+    : policyResult.policy;
   const now = input.nowMs ?? Date.now();
   if (input.expiresAt !== undefined) {
     const expiresMs = Date.parse(input.expiresAt);

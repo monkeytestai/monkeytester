@@ -82,6 +82,9 @@ export function authBindFromResolution(
   return {
     targetOrigin: resolution.result.authOrigin.targetOrigin || url,
     idpOrigins: resolution.result.authOrigin.idpOrigins,
+    ...(resolution.result.authOrigin.canonicalOrigin
+      ? { canonicalOrigin: resolution.result.authOrigin.canonicalOrigin }
+      : {}),
     storageState: resolution.result.storageState,
     ...(resolution.result.metadata.expiresAt ? { expiresAt: resolution.result.metadata.expiresAt } : {}),
     ...(args.postLoginUrl ? { postLoginUrl: args.postLoginUrl } : {}),

@@ -94,7 +94,8 @@ describe('www and apex post-login paths', () => {
     if (!policy.ok) return;
     expect(sameSiteUrl(new URL('https://bananabeings.com/account/'), policy.policy)).toBe(true);
     expect(sameSiteUrl(new URL('https://www.bananabeings.com/account'), policy.policy)).toBe(true);
-    expect(sameSiteUrl(new URL('https://shop.bananabeings.com/account'), policy.policy)).toBe(false);
+    expect(sameSiteUrl(new URL('https://shop.bananabeings.com/account'), policy.policy)).toBe(true);
+    expect(sameSiteUrl(new URL('https://evil.example/account'), policy.policy)).toBe(false);
     expect(sameSiteUrl(new URL('http://bananabeings.com/account'), policy.policy)).toBe(false);
   });
 });

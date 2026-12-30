@@ -161,6 +161,11 @@ export interface AuthStorageState {
 export interface AuthOriginPolicy {
   targetOrigin: string;
   idpOrigins: string[];
+  /**
+   * Origin the browser landed on after a same-site login redirect, such as
+   * apex → www. Additive. Post-login requests to this origin stay in scope.
+   */
+  canonicalOrigin?: string;
 }
 
 export interface AuthSecretProvider {
@@ -243,6 +248,12 @@ export const AUTH_PROVIDER_ABI = Object.freeze({
    * common same-origin login paths may be tried.
    */
   authLoginUrl: true as const,
+  /**
+   * During sign-in, HTTPS fetch/XHR auth API calls may leave the page
+   * origin. Same-site subdomains stay in scope. Plain http on a
+   * non-loopback host is still refused. Additive.
+   */
+  authCredentialDestinations: 'https-auth-api' as const,
   /** `RuntimeAuthProvider.open` may repeat until `close`. That is not `createAuthProvider`. */
   runtimeSession: 'repeatable-until-close' as const,
   hostedProduct: false as const,
