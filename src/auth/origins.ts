@@ -5,6 +5,7 @@
  */
 
 import type { AuthOriginPolicy, AuthStorageState } from './contract.js';
+import { sameRegistrableDomain } from './publicSuffix.js';
 
 const LOOPBACK = /^(?:localhost|.*\.localhost|127(?:\.\d{1,3}){3}|::1)$/i;
 
@@ -263,6 +264,75 @@ export function originAllowed(url: URL, policy: AuthOriginPolicy): boolean {
   return url.origin === policy.targetOrigin || policy.idpOrigins.includes(url.origin);
 }
 
+function compareUrl(url: URL): URL | undefined {
+  if (url.protocol === 'http:' || url.protocol === 'https:') return url;
+  if (url.protocol === 'ws:' || url.protocol === 'wss:') {
+    try { return new URL(`${url.protocol === 'wss:' ? 'https:' : 'http:'}//${url.host}${url.pathname}${url.search}`); }
+    catch { return undefined; }
+  }
+  return undefined;
+}
+
+/**
+ * Same site as the named target: exact origin, www/apex twin, or another
+ * subdomain of the same registrable domain. Multi-tenant public suffixes
+ * stay isolated. An https target never accepts an http sibling.
+ */
+export function sameSiteScopeUrl(url: URL, policy: AuthOriginPolicy): boolean {
+  if (originAllowed(url, policy) || sameSiteUrl(url, policy)) return true;
+  const parsed = compareUrl(url);
+  if (!parsed) return false;
+  let target: URL;
+  try { target = new URL(policy.targetOrigin); }
+  catch { return false; }
+  if (parsed.protocol !== target.protocol) return false;
+  if ((parsed.port || '') !== (target.port || '')) return false;
+  if (isLoopbackHost(parsed.hostname) || isLoopbackHost(target.hostname)) return false;
+  return sameRegistrableDomain(parsed.hostname, target.hostname);
+}
+
+/**
+ * During sign-in, HTTPS fetch/XHR auth API calls may leave the page origin.
+ * Loopback http is allowed for local dev. Plain http on any other host is not.
+ * Address checks (public vs private) still run at connection time.
+ */
+export function loginAuthApiAllowed(url: URL): boolean {
+  if (url.protocol === 'https:' || url.protocol === 'wss:') return true;
+  if (url.protocol !== 'http:' && url.protocol !== 'ws:') return false;
+  return isLoopbackHost(url.hostname);
+}
+
+/**
+ * Post-login session scope: the named origin, www/apex, same-site subdomains,
+ * an explicit IdP origin, and the canonical origin recorded after login.
+ */
+export function sessionScopeAllowed(url: URL, policy: AuthOriginPolicy): boolean {
+  if (sameSiteScopeUrl(url, policy)) return true;
+  if (!policy.canonicalOrigin) return false;
+  const parsed = compareUrl(url);
+  if (!parsed) return false;
+  try {
+    const canonical = new URL(policy.canonicalOrigin);
+    if (parsed.origin === canonical.origin) return true;
+    if (parsed.protocol !== canonical.protocol || parsed.port !== canonical.port) return false;
+    if (siteHostKey(parsed.hostname) === siteHostKey(canonical.hostname)) return true;
+    return sameRegistrableDomain(parsed.hostname, canonical.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Record the origin the browser landed on after login when it is still in site scope. */
+export function withCanonicalOrigin(policy: AuthOriginPolicy, pageUrl: string): AuthOriginPolicy {
+  let landed: URL;
+  try { landed = new URL(pageUrl); }
+  catch { return policy; }
+  if (landed.protocol !== 'http:' && landed.protocol !== 'https:') return policy;
+  if (landed.origin === policy.targetOrigin) return policy;
+  if (sameSiteScopeUrl(landed, policy)) return { ...policy, canonicalOrigin: landed.origin };
+  return policy;
+}
+
 /** `www.example.com` and `example.com` only. Other subdomains stay distinct. */
 export function siteHostKey(hostname: string): string {
   return hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
@@ -305,8 +375,9 @@ export function resolveLoginUrl(targetOrigin: string, loginUrl: string):
 }
 
 /**
- * The target origin, an allowed IdP, or the www/apex twin of the target.
- * Same protocol and port. `shop.example.com` does not match `example.com`.
+ * The target origin, an allowed IdP, the www/apex twin, or another subdomain
+ * of the same registrable domain. Same protocol and port.
+ * `evil.vercel.app` does not match `app.vercel.app`.
  */
 export function sameSiteUrl(url: URL, policy: AuthOriginPolicy): boolean {
   if (originAllowed(url, policy)) return true;
@@ -315,7 +386,9 @@ export function sameSiteUrl(url: URL, policy: AuthOriginPolicy): boolean {
   try { target = new URL(policy.targetOrigin); }
   catch { return false; }
   if (url.protocol !== target.protocol || url.port !== target.port) return false;
-  return siteHostKey(url.hostname) === siteHostKey(target.hostname);
+  if (siteHostKey(url.hostname) === siteHostKey(target.hostname)) return true;
+  if (isLoopbackHost(url.hostname) || isLoopbackHost(target.hostname)) return false;
+  return sameRegistrableDomain(url.hostname, target.hostname);
 }
 
 export interface BindingCheck {
@@ -340,7 +413,7 @@ export function assertSessionBound(state: AuthStorageState, policy: AuthOriginPo
     try { origin = new URL(entry.origin).origin; } catch { origin = ''; }
     let parsed: URL | undefined;
     try { parsed = new URL(entry.origin); } catch { parsed = undefined; }
-    if (!origin || !parsed || !sameSiteUrl(parsed, policy)) {
+    if (!origin || !parsed || !sessionScopeAllowed(parsed, policy)) {
       return { ok: false, detail: 'The session has web storage for an origin that was not authorized. It was not loaded.' };
     }
   }
@@ -362,7 +435,10 @@ function hostOnPolicy(domain: string, policy: AuthOriginPolicy, hosts: string[])
   let target: URL;
   try { target = new URL(policy.targetOrigin); }
   catch { return false; }
-  return siteHostKey(domain) === siteHostKey(target.hostname);
+  if (siteHostKey(domain) === siteHostKey(target.hostname)) return true;
+  if (!policy.canonicalOrigin) return false;
+  try { return siteHostKey(domain) === siteHostKey(new URL(policy.canonicalOrigin).hostname); }
+  catch { return false; }
 }
 
 function storageItemsOk(items: Array<{ name: string; value: string }>): boolean {
@@ -436,7 +512,12 @@ export function acceptSessionMaterial(state: AuthStorageState): BindingCheck {
 
 export function allowedHosts(policy: AuthOriginPolicy): string[] {
   const hosts: string[] = [];
-  for (const origin of [policy.targetOrigin, ...policy.idpOrigins]) {
+  const origins = [
+    policy.targetOrigin,
+    ...policy.idpOrigins,
+    ...(policy.canonicalOrigin ? [policy.canonicalOrigin] : []),
+  ];
+  for (const origin of origins) {
     try {
       const host = new URL(origin).hostname.toLowerCase();
       if (!hosts.includes(host)) hosts.push(host);

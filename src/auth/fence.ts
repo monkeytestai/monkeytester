@@ -11,7 +11,7 @@ import type { BrowserContext, Page, Route } from 'playwright';
 import type { AuthOriginPolicy } from './contract.js';
 import type { EgressPin } from './egress.js';
 import { connectionAllowed, subresourceAddressAllowed } from './egress.js';
-import { originAllowed, sameSiteUrl } from './origins.js';
+import { loginAuthApiAllowed, originAllowed, sameSiteUrl, sessionScopeAllowed } from './origins.js';
 import { activeNeedles, registerSecrets } from './secrets.js';
 import { blockSensitiveRequest } from '../runner/sensitive.js';
 
@@ -103,9 +103,12 @@ async function allowRequest(
   pin: EgressPin,
   onReject?: () => void,
   sameSite = false,
+  loginPhase = false,
 ): Promise<boolean> {
-  const allowed = originAllowed(url, policy) || (sameSite && sameSiteUrl(url, policy));
-  if (!allowed || secretInUrl(url) || !(await connectionAllowed(url, policy, pin, sameSite))) {
+  const allowed = sessionScopeAllowed(url, policy)
+    || (loginPhase && loginAuthApiAllowed(url))
+    || (sameSite && sameSiteUrl(url, policy));
+  if (!allowed || secretInUrl(url) || !(await connectionAllowed(url, policy, pin, sameSite || loginPhase, loginPhase))) {
     onReject?.();
     return false;
   }
@@ -131,6 +134,7 @@ async function safeFulfill(
   pin: EgressPin,
   onReject?: () => void,
   sameSite = false,
+  loginPhase = false,
 ): Promise<void> {
   let url: URL;
   try { url = new URL(route.request().url()); }
@@ -139,7 +143,7 @@ async function safeFulfill(
     await deny(route);
     return;
   }
-  if (!(await allowRequest(url, policy, pin, onReject, sameSite))) {
+  if (!(await allowRequest(url, policy, pin, onReject, sameSite, loginPhase))) {
     await deny(route);
     return;
   }
@@ -157,7 +161,7 @@ async function safeFulfill(
     if (location) {
       try { next = new URL(location, url); } catch { next = undefined; }
     }
-    if (!next || !(await allowRequest(next, policy, pin, onReject, true))) {
+    if (!next || !(await allowRequest(next, policy, pin, onReject, true, false))) {
       onReject?.();
       await deny(route);
       return;
@@ -222,23 +226,39 @@ async function dispatchAuth(route: Route, policy: AuthOriginPolicy, pin: EgressP
     }
     const page = request.frame()?.page();
     if (page && await blockSensitiveRequest(route, page)) return;
-    await safeFulfill(route, policy, pin);
+    await safeFulfill(route, policy, pin, undefined, false, true);
     return;
   }
 
-  // www and the apex host are the same site. A login GET, or a form POST
-  // to that twin, is not a third-party request. Any other origin stays below.
-  const twinNavigation = mainDocument && (method === 'GET' || method === 'HEAD') && sameSiteUrl(url, policy);
-  const twinWrite = MUTATING.has(method) && sameSiteUrl(url, policy);
-  if (twinNavigation || twinWrite) {
-    if (secretInUrl(url) || !(await connectionAllowed(url, policy, pin, true))) {
+  // www, apex, and same-site subdomains stay in scope for login navigation
+  // and form posts. Multi-tenant public suffixes stay isolated.
+  const siteNavigation = mainDocument && (method === 'GET' || method === 'HEAD') && sameSiteUrl(url, policy);
+  const siteWrite = MUTATING.has(method) && sameSiteUrl(url, policy);
+  if (siteNavigation || siteWrite) {
+    if (secretInUrl(url) || !(await connectionAllowed(url, policy, pin, true, true))) {
       state.originRejected = true;
       await deny(route);
       return;
     }
     const page = request.frame()?.page();
     if (page && await blockSensitiveRequest(route, page)) return;
-    await safeFulfill(route, policy, pin, undefined, true);
+    await safeFulfill(route, policy, pin, undefined, true, true);
+    return;
+  }
+
+  // HTTPS fetch/XHR auth API calls (Supabase, Firebase, custom backends)
+  // may carry credentials during sign-in. HTTP non-loopback stays denied.
+  const authApi = !mainDocument && (request.resourceType() === 'xhr' || request.resourceType() === 'fetch');
+  if (authApi && loginAuthApiAllowed(url)) {
+    if (secretInUrl(url) || !(await connectionAllowed(url, policy, pin, true, true))) {
+      if (credential && MUTATING.has(method)) state.credentialLeak = true;
+      else state.originRejected = true;
+      await deny(route);
+      return;
+    }
+    const page = request.frame()?.page();
+    if (page && await blockSensitiveRequest(route, page)) return;
+    await safeFulfill(route, policy, pin, undefined, true, true);
     return;
   }
 
@@ -280,12 +300,12 @@ function wrapRoute(route: Route, policy: AuthOriginPolicy, pin: EgressPin, state
             try {
               const next = new URL(overrides.url, target.request().url());
               if (state) {
-                if (!originAllowed(next, policy)) {
+                if (!originAllowed(next, policy) && !sameSiteUrl(next, policy) && !loginAuthApiAllowed(next)) {
                   state.originRejected = true;
                   await deny(target);
                   return;
                 }
-              } else if (!(await allowRequest(next, policy, pin, undefined))) {
+              } else if (!(await allowRequest(next, policy, pin, undefined, true))) {
                 await deny(target);
                 return;
               }
@@ -296,7 +316,7 @@ function wrapRoute(route: Route, policy: AuthOriginPolicy, pin: EgressPin, state
             }
           }
           if (state) await dispatchAuth(target, policy, pin, state);
-          else await safeFulfill(target, policy, pin);
+          else await safeFulfill(target, policy, pin, undefined, true);
         };
       }
       if (prop === 'fetch') {
@@ -339,7 +359,7 @@ function patchPage(page: Page, policy: AuthOriginPolicy, pin: EgressPin, state?:
           await deny(route);
           return;
         }
-        if (!(await allowRequest(parsed, policy, pin))) {
+        if (!(await allowRequest(parsed, policy, pin, undefined, true))) {
           await deny(route);
           return;
         }
@@ -391,7 +411,7 @@ async function installFence(
           await deny(route);
           return;
         }
-        if (!(await allowRequest(parsed, policy, pin))) {
+        if (!(await allowRequest(parsed, policy, pin, undefined, true))) {
           await deny(route);
           return;
         }
@@ -411,13 +431,13 @@ async function installFence(
       await deny(route);
       return;
     }
-    if (!(await allowRequest(parsed, policy, pin))) {
+    if (!(await allowRequest(parsed, policy, pin, undefined, true))) {
       await deny(route);
       return;
     }
     const page = route.request().frame()?.page();
     if (page && await blockSensitiveRequest(route, page)) return;
-    await safeFulfill(route, policy, pin);
+    await safeFulfill(route, policy, pin, undefined, true);
   });
 
   await originalSocket(/.*/, async ws => {

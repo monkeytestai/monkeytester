@@ -13,6 +13,7 @@
  */
 
 import { contextMatchScore } from '../context.js';
+import { sameRegistrableDomain } from '../auth/publicSuffix.js';
 
 export interface DiscoveredLink {
   url: string;
@@ -161,9 +162,10 @@ export function sameCrawlPage(a: string, b: string): boolean {
 
 /**
  * True when `href` is an http(s) document on the same site as `scope`.
- * `www` and the apex host match. `http` and `https` match. A non-default
- * port must match. Other subdomains, other hosts, `mailto:`, and common
- * asset types are not crawl targets.
+ * `www` and the apex host match, and so do other subdomains of the same
+ * registrable domain. Multi-tenant public suffixes stay isolated.
+ * `http` and `https` match. A non-default port must match. Other hosts,
+ * `mailto:`, and common asset types are not crawl targets.
  */
 export function isSameCrawlSite(href: string, scope: string): boolean {
   let target: URL;
@@ -175,7 +177,7 @@ export function isSameCrawlSite(href: string, scope: string): boolean {
     return false;
   }
   if (!isHttpProtocol(target) || !isHttpProtocol(base)) return false;
-  if (siteHost(target) !== siteHost(base)) return false;
+  if (siteHost(target) !== siteHost(base) && !sameRegistrableDomain(target.hostname, base.hostname)) return false;
   if ((target.port || '') !== (base.port || '')) return false;
   if (CRAWL_ASSET.test(target.pathname)) return false;
   return true;

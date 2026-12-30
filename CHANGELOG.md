@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.7] — 2026-12-31
+
+Stable 0.7.7. Includes the signed-in auth-guard and outcome fixes in PR #65.
+
+### Changed
+- Simplified sign-in auth guards to allow public HTTPS `fetch`/XHR auth API calls (Supabase, Firebase, Auth0, Clerk, custom HTTPS backends) when credentials are explicitly provided, while continuing to block non-loopback plain `http://` credential submission, private/link-local/metadata SSRF targets, and destructive actions (#65).
+- `server.json` (MCP Registry metadata) now points at `@monkeytestai/monkeytester@0.7.7`.
+
+### Fixed
+- Kept `apex ↔ www` and same-registrable-domain subdomains in scope during login and post-login exploration so canonical redirects (such as `bananabeings.com` → `www.bananabeings.com/account`) no longer fail with `net::ERR_BLOCKED_BY_CLIENT`, while keeping multi-tenant hosting suffixes (`*.vercel.app`, `*.co.uk`, etc.) isolated (#65).
+- Prevented runs where all user journeys fail to load or stay inconclusive from reporting `outcome: clean` or claiming journeys worked smoothly (#65).
+
 ## [0.7.6] — 2026-12-30
 
 Stable 0.7.6. Includes the login-discovery hardening in PR #63.

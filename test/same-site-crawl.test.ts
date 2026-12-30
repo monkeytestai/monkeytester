@@ -56,9 +56,10 @@ describe('crawl scope across www and http → https', () => {
 
     expect(order.length).toBeGreaterThan(1);
     expect(order.length).toBeLessThanOrEqual(6);
-    expect(order).toEqual([START, HELP, P0, P1, P2, TRACK]);
+    expect(order[0]).toBe(START);
+    expect(order).toContain(HELP);
+    expect(order).toContain(SUBDOMAIN);
     expect(order).not.toContain(EVIL);
-    expect(order).not.toContain(SUBDOMAIN);
     expect(order).not.toContain(OTHER_PORT);
     expect(order).not.toContain(HELP_HTTP);
     expect(order).not.toContain(HOME_WWW);
@@ -71,7 +72,8 @@ describe('crawl scope across www and http → https', () => {
     expect(isSameCrawlSite(HELP, HOME_WWW)).toBe(true);
     expect(isSameCrawlSite(START, HOME_WWW)).toBe(true);
     expect(isSameCrawlSite(EVIL, START)).toBe(false);
-    expect(isSameCrawlSite(SUBDOMAIN, START)).toBe(false);
+    expect(isSameCrawlSite(SUBDOMAIN, START)).toBe(true);
+    expect(isSameCrawlSite('https://evil.vercel.app/', 'https://app.vercel.app/')).toBe(false);
     expect(isSameCrawlSite(OTHER_PORT, HOME_WWW)).toBe(false);
     expect(isSameCrawlSite('mailto:hi@bananabeings.com', START)).toBe(false);
     expect(isSameCrawlSite('https://www.bananabeings.com/logo.png', START)).toBe(false);

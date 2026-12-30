@@ -27,7 +27,7 @@ import {
   waitForLoginSurface,
 } from './loginDiscover.js';
 import { emptyFenceState, installLoginFence, type FenceState } from './fence.js';
-import { acceptSessionMaterial, assertSessionBound, policyFrom, resolveLoginUrl, sameSiteUrl } from './origins.js';
+import { acceptSessionMaterial, assertSessionBound, loginAuthApiAllowed, policyFrom, resolveLoginUrl, sameSiteUrl, withCanonicalOrigin } from './origins.js';
 import { assertPublicSafe, credentialStorageNeedles, redactError, storageContainsSecret } from './redact.js';
 import { publicMetadata } from './report.js';
 import { activeNeedles, rememberSecrets, withSensitiveSinks } from './secrets.js';
@@ -357,10 +357,11 @@ export async function establishFormAuth(input: {
       }))) {
         return failForm('storage_unsafe', false, undefined, fence);
       }
-      const bound = assertSessionBound(state, policy);
+      const boundPolicy = withCanonicalOrigin(policy, page.url());
+      const bound = assertSessionBound(state, boundPolicy);
       if (!bound.ok) return failForm('origin_rejected', false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`, fence);
       rememberSecrets(state, [...secrets, ...secretValues(state)]);
-      return success('form', policy, state, input.custody ?? 'customer-local', false, input.expiresAt, fence, located, safePath(page));
+      return success('form', boundPolicy, state, input.custody ?? 'customer-local', false, input.expiresAt, fence, located, safePath(page));
     } finally {
       input.signal?.removeEventListener('abort', onAbort);
       input.provider.release();
@@ -446,10 +447,11 @@ export async function establishManualAuth(input: {
       if (!(await loginProved(page, policy, input.postLoginUrl, input.postLoginSelector))) {
         return failure('manual', 'credentials_rejected', policy, false, 'Our test couldn\'t complete the run because the target did not show the configured post-login URL or selector. The session was not kept. This is not a verified run.');
       }
-      const bound = assertSessionBound(state, policy);
+      const boundPolicy = withCanonicalOrigin(policy, page.url());
+      const bound = assertSessionBound(state, boundPolicy);
       if (!bound.ok) return failure('manual', 'origin_rejected', policy, false, `Our test couldn't complete the run. ${bound.detail} This is not a verified run.`);
       rememberSecrets(state, secretValues(state));
-      return success('manual', policy, state, 'customer-local', false, undefined, fence, undefined, safePath(page));
+      return success('manual', boundPolicy, state, 'customer-local', false, undefined, fence, undefined, safePath(page));
     } finally {
       await context?.close().catch(() => {});
       await browser.close().catch(() => {});

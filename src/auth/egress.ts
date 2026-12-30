@@ -14,8 +14,10 @@ import {
   isLiteralAddress,
   isLoopbackAddress,
   isLoopbackHost,
+  loginAuthApiAllowed,
   originAllowed,
   sameSiteUrl,
+  sessionScopeAllowed,
 } from './origins.js';
 import {
   bypassForPin,
@@ -136,10 +138,15 @@ export async function connectionAllowed(
   policy: AuthOriginPolicy,
   pin: EgressPin,
   sameSite = false,
+  loginPhase = false,
 ): Promise<boolean> {
   if (url.protocol === 'about:' || url.protocol === 'data:' || url.protocol === 'blob:') return true;
   const onOrigin = originAllowed(url, policy);
-  const twin = sameSite && !onOrigin && sameSiteUrl(url, policy);
+  const twin = !onOrigin && (
+    sessionScopeAllowed(url, policy)
+    || (loginPhase && loginAuthApiAllowed(url))
+    || (sameSite && sameSiteUrl(url, policy))
+  );
   if (!onOrigin && !twin) return false;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return false;
