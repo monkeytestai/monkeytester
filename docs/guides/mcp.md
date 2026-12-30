@@ -130,6 +130,7 @@ Every tool accepts `projectDir` (absolute path to your repo root; runs are writt
 
 - `depth`: `basic` (default, Quick pass), `standard`, `deep`, or `shallow`.
 - `url`: `http://` or `https://` only.
+- Signed-in runs, additive from `v0.7.5`: `useSession`, `usernameEnv`, `passwordEnv`, `loginUrl`, `postLoginUrl`, and `postLoginSelector`. Secrets are read only from environment variable names or `.monkeytest/auth/session.json`. Do not pass a password, account name, or raw session token. Form login with `usernameEnv` / `passwordEnv` can omit `postLoginUrl` / `postLoginSelector`; those remain optional stricter overrides. `useSession` still needs a post-login URL or selector.
 
 ### Compact bug shape
 
@@ -152,6 +153,6 @@ Tool errors return `isError: true` with a machine-readable `error` code:
 - **API keys:** read only from the MCP server `env` block, never passed as CLI flags or tool arguments, and never echoed in output.
 - **Single-run lock:** one active run per `.monkeytest/` directory (in-process lock plus `.monkeytest/.mcp.lock`).
 - **Engine deny-list:** contact/feedback submits, payments, password resets, OTP, and account deletion remain blocked.
-- **Anonymous runs only in v1:** signed-in runs are kept out of MCP v1.
+- **Signed-in runs:** from `v0.7.5`, `run_test` accepts the additive auth parameters above. From `v0.7.6`, login discovery can follow a visible Sign in / Log in `<button>` or modal, a two-step email-then-password form, and a hash-route login URL such as `/#/login`.
 
 Next: [GitHub Action](/guides/github-action) · [CI](/guides/ci) · [Rerun and diff](/guides/rerun-and-diff).

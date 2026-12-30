@@ -23,7 +23,7 @@ browser-use is open-source infrastructure for a browser agent. You give it a tas
 
 Recorders and scripted tools store a session you performed, or a script you authored, and play those steps back.
 
-Nothing here is a score. There is no benchmark on this page. The frozen 10-site protocol is described in [Quality methodology](/guides/quality). Verified suite results, including the `0.7.4` `fp-gate-v1` aggregate rates, are on [Benchmarks](/benchmarks).
+Nothing here is a score. There is no benchmark on this page. The frozen 10-site protocol is described in [Quality methodology](/guides/quality). Verified suite results, including the `0.7.5` `holdout-v1` milestone and the `0.7.4` `fp-gate-v1` aggregate rates, are on [Benchmarks](/benchmarks).
 
 ## What monkeytester does with that freedom
 

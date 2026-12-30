@@ -163,7 +163,7 @@ const saved = saveRun(run, { dir: '.monkeytest' });
 console.log(saved.id, run.outcome, run.bugs.length);
 ```
 
-Accuracy comes before a wider agent surface. The frozen 10-site protocol is described in [Quality methodology](/guides/quality). Aggregate `fp-gate-v1` rates for `0.7.4` are on [Benchmarks](/benchmarks).
+Accuracy comes before a wider agent surface. The frozen 10-site protocol is described in [Quality methodology](/guides/quality). The `0.7.5` `holdout-v1` milestone and aggregate `fp-gate-v1` rates for `0.7.4` are on [Benchmarks](/benchmarks).
 
 ## Embed in your own product
 

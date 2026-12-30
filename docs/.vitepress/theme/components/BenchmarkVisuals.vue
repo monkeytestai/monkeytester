@@ -256,14 +256,15 @@ function fpWidth(rate: number) {
 }
 
 const holdoutRecall = [
-  { label: 'Automated recall', value: '9/15', pct: 60, note: '60.0% · matches the 9/15 v0.7.2 anchor' },
-  { label: 'Manual recall', value: '10/15', pct: 66.7, note: '66.7% after reading the same reports by hand' },
-  { label: 'Business invariants', value: '2/3', pct: 66.7, note: 'HB-05 annual billing and HB-09 promo surcharge' },
+  { label: 'Automated recall', value: '10/15', pct: 66.7, note: '66.7% · up from 9/15 on v0.7.4 · catches HB-06 and HB-14' },
+  { label: 'Manual recall', value: '11/15', pct: 73.3, note: '73.3% after reading the same reports by hand · up from 10/15' },
+  { label: 'False-positive rate', value: '0/22', pct: 0, note: '0.0% automated and manual · down from 9.1% auto / 13.6% manual' },
+  { label: 'Control violations', value: '0', pct: 0, note: 'PulseBoard B4, B7, and B10 false positives eliminated' },
 ];
 
 const snippets = {
   cli: `export OPENROUTER_API_KEY="sk-or-..."
-npx -y @monkeytestai/monkeytester@0.7.4 run http://127.0.0.1:3000 --depth deep \\
+npx -y @monkeytestai/monkeytester@0.7.6 run http://127.0.0.1:3000 --depth deep \\
   --provider openai_compatible \\
   --base-url https://openrouter.ai/api/v1 \\
   --model anthropic/claude-haiku-5.5`,
@@ -273,7 +274,7 @@ npx -y @monkeytestai/monkeytester@0.7.4 run http://127.0.0.1:3000 --depth deep \
       "command": "npx",
       "args": [
         "-y",
-        "@monkeytestai/monkeytester@0.7.4",
+        "@monkeytestai/monkeytester@0.7.6",
         "mcp",
         "--provider",
         "openai_compatible",
@@ -289,7 +290,7 @@ npx -y @monkeytestai/monkeytester@0.7.4 run http://127.0.0.1:3000 --depth deep \
   }
 }`,
   claude: `claude mcp add monkeytester -e OPENAI_COMPATIBLE_API_KEY=sk-or-... -- \\
-  npx -y @monkeytestai/monkeytester@0.7.4 mcp \\
+  npx -y @monkeytestai/monkeytester@0.7.6 mcp \\
   --provider openai_compatible \\
   --base-url https://openrouter.ai/api/v1 \\
   --model anthropic/claude-haiku-5.5`,
@@ -311,42 +312,42 @@ function money(n: number) {
 
 <template>
   <div class="bench-visuals">
-    <section class="bench-kpis bench-fp-kpis" aria-label="v0.7.4 real-world false-positive gate">
+    <section class="bench-kpis bench-fp-kpis" aria-label="v0.7.5 holdout-v1 milestone">
       <article class="bench-kpi">
-        <p class="bench-kicker">Raw FP rate</p>
-        <p class="bench-stat">3.8%</p>
-        <p class="bench-stat-sub">2/53 · was 64.6% on 0.7.3</p>
-        <p class="bench-copy">10-site <code>fp-gate-v1</code> on Claude Haiku 5.5 <code>deep</code>, read-only guarded. Deduplicated raw rate is 6.1% (2/33).</p>
+        <p class="bench-kicker">Holdout FP rate</p>
+        <p class="bench-stat">0.0%</p>
+        <p class="bench-stat-sub">0/22 auto and manual · was 9.1% / 13.6%</p>
+        <p class="bench-copy"><code>holdout-v1</code> on Claude Haiku 5.5 unguided <code>deep</code>. PulseBoard, Kora Goods, CivicDesk. 0 control violations.</p>
       </article>
       <article class="bench-kpi">
-        <p class="bench-kicker">Engine-only FP rate</p>
+        <p class="bench-kicker">Automated recall</p>
+        <p class="bench-stat">10/15</p>
+        <p class="bench-stat-sub">66.7% · was 9/15 on 0.7.4</p>
+        <p class="bench-copy">Catches HB-06 (visible broken <code>&lt;img&gt;</code>) and HB-14 (broken same-site <code>.pdf</code> link) at zero extra LLM cost.</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">Manual recall</p>
+        <p class="bench-stat">11/15</p>
+        <p class="bench-stat-sub">73.3% · was 10/15 on 0.7.4</p>
+        <p class="bench-copy">Same 3 unseen local apps, read by hand. All three v0.7.4 PulseBoard false positives (B4, B7, B10) are gone.</p>
+      </article>
+      <article class="bench-kpi">
+        <p class="bench-kicker">10-site engine FP</p>
         <p class="bench-stat">1.9%</p>
-        <p class="bench-stat-sub">1/52 · was 50.0% on 0.7.3</p>
-        <p class="bench-copy">Deduplicated engine rate is 3.1% (1/32). Both 0.7.4 rates sit under the 10% gate.</p>
+        <p class="bench-stat-sub">1/52 · v0.7.4 fp-gate-v1 baseline</p>
+        <p class="bench-copy">Full 10-site raw FP is 3.8% (2/53). 9/10 sites at 0.0% engine FP, 10/10 completed, 0 timeouts, 16/16 recall, $0.24.</p>
       </article>
       <article class="bench-kpi">
-        <p class="bench-kicker">Site-level precision</p>
-        <p class="bench-stat">9/10</p>
-        <p class="bench-stat-sub">sites with 0.0% engine FP</p>
-        <p class="bench-copy">Aggregate 10-site metrics only. Third-party hosts and their findings stay private.</p>
+        <p class="bench-kicker">v0.7.5 live check</p>
+        <p class="bench-stat">5.3%</p>
+        <p class="bench-stat-sub">engine FP · 4/5 sites at 0.0%</p>
+        <p class="bench-copy">Targeted 5-site verification. Lone v0.7.4 prose <code>NaN</code> FP eliminated. New image and document-link checks added 0 FPs. 0 timeouts.</p>
       </article>
       <article class="bench-kpi">
-        <p class="bench-kicker">Completion</p>
-        <p class="bench-stat">10/10</p>
-        <p class="bench-stat-sub">0 timeouts · was 7/10 valid</p>
-        <p class="bench-copy">Every 0.7.4 deep run finished. Known-defect recall stayed 16/16 (100%).</p>
-      </article>
-      <article class="bench-kpi">
-        <p class="bench-kicker">Holdout recall</p>
-        <p class="bench-stat">9/15</p>
-        <p class="bench-stat-sub">60.0% auto · 10/15 manual</p>
-        <p class="bench-copy">Unguided Haiku 5.5 <code>deep</code> on PulseBoard, Kora Goods, and CivicDesk. 2/3 invariants. No recall regression vs the 9/15 anchor.</p>
-      </article>
-      <article class="bench-kpi">
-        <p class="bench-kicker">10-site cost</p>
-        <p class="bench-stat">$0.24</p>
-        <p class="bench-stat-sub">~$0.024 per deep run</p>
-        <p class="bench-copy">Settled spend across all 10 <code>fp-gate-v1</code> deep runs on 0.7.4.</p>
+        <p class="bench-kicker">Shipped release</p>
+        <p class="bench-stat">0.7.6</p>
+        <p class="bench-stat-sub">npm <code>latest</code> · Apache-2.0</p>
+        <p class="bench-copy"><code>@monkeytestai/monkeytester@0.7.6</code> · commit <code>07e578c</code> · PR #63. Holdout milestone scored on 0.7.5.</p>
       </article>
     </section>
 
@@ -388,12 +389,12 @@ function money(n: number) {
         </div>
         <p class="bench-fp-scale"><span>0%</span><span>70%</span></p>
       </div>
-      <p class="bench-note">0.7.4 deduplicated {{ fpMode === 'raw' ? 'raw' : 'engine-only' }} rate: {{ fpChart.dedup }}. Deduplicated 0.7.3 rates were not published, so this chart compares the raw and engine-only totals.</p>
+      <p class="bench-note">0.7.4 deduplicated {{ fpMode === 'raw' ? 'raw' : 'engine-only' }} rate: {{ fpChart.dedup }}. Deduplicated 0.7.3 rates were not published, so this chart compares the raw and engine-only totals. This remains the full 10-site baseline. A later v0.7.5 targeted live check measured 5.3% engine FP across 5 verified sites, with 4/5 at 0.0% engine FP, 0 timeouts, and 0 false positives from the new broken-image and document-link checks. Third-party hosts stay private.</p>
     </section>
 
-    <section class="bench-panel" aria-labelledby="bench-holdout-074-title">
-      <h3 id="bench-holdout-074-title">holdout-v1 recall check · 0.7.4</h3>
-      <p class="bench-note">Claude Haiku 5.5, unguided <code>deep</code>, 3 unseen local apps. Automated recall stayed at 9/15. Manual review found 10/15. Honest caveat: 3 PulseBoard holdout false positives remain and are slated for 0.7.5.</p>
+    <section class="bench-panel" aria-labelledby="bench-holdout-075-title">
+      <h3 id="bench-holdout-075-title">holdout-v1 · 0.7.5</h3>
+      <p class="bench-note">Claude Haiku 5.5, unguided <code>deep</code>, 3 unseen local apps. Automated recall is 10/15. Manual review found 11/15. False-positive rate is 0.0% (0/22) automated and manual, with 0 control violations.</p>
       <div class="bench-bars">
         <div v-for="row in holdoutRecall" :key="row.label" class="bench-bar-row">
           <div class="bench-bar-label">
@@ -441,9 +442,9 @@ function money(n: number) {
       </article>
       <article class="bench-kpi">
         <p class="bench-kicker">Shipped release</p>
-        <p class="bench-stat">0.7.4</p>
+        <p class="bench-stat">0.7.6</p>
         <p class="bench-stat-sub">npm <code>latest</code> · Apache-2.0</p>
-        <p class="bench-copy"><code>@monkeytestai/monkeytester@0.7.4</code> · commit <code>e33b6ad</code> · PR #59.</p>
+        <p class="bench-copy"><code>@monkeytestai/monkeytester@0.7.6</code> · commit <code>07e578c</code> · PR #63.</p>
       </article>
     </section>
 
@@ -460,7 +461,7 @@ function money(n: number) {
         </article>
         <article>
           <p class="bench-kicker">Open source</p>
-          <p>These scores are for the Apache-2.0 package <code>@monkeytestai/monkeytester@0.7.4</code>. A developer or team can run the same CLI and MCP server with their own LLM key. Benchmark v2 cells below remain the 0.7.2 / 0.7.3 loopback record.</p>
+          <p>These scores are for the Apache-2.0 package. Current release is <code>@monkeytestai/monkeytester@0.7.6</code>. A developer or team can run the same CLI and MCP server with their own LLM key. Benchmark v2 cells below remain the 0.7.2 / 0.7.3 loopback record.</p>
         </article>
       </div>
     </section>
@@ -682,7 +683,7 @@ function money(n: number) {
       <div class="bench-hooks">
         <article>
           <p class="bench-kicker">Noise / false alarms</p>
-          <p>On 0.7.4, <code>fp-gate-v1</code> engine-only FP is 1.9% (1/52) and raw FP is 3.8% (2/53), both under 10%. Adjudicated FP across the earlier 9 v2 cells is 0%–4.8%. Honest caveats: <code>S0</code> still reported 4 major bugs on a clean control, and 3 PulseBoard holdout false positives remain for 0.7.5. Third-party site findings stay private.</p>
+          <p>On 0.7.5, <code>holdout-v1</code> FP is 0.0% (0/22) automated and manual, with 10/15 automated and 11/15 manual recall. The 0.7.4 <code>fp-gate-v1</code> 10-site baseline remains engine-only FP 1.9% (1/52) and raw FP 3.8% (2/53). The 0.7.5 targeted live check measured 5.3% engine FP across 5 verified sites. Adjudicated FP across the earlier 9 v2 cells is 0%–4.8%. Honest caveat: <code>S0</code> still reported 4 major bugs on a clean control. Third-party site findings stay private.</p>
         </article>
         <article>
           <p class="bench-kicker">Context bloat</p>
@@ -696,8 +697,8 @@ function money(n: number) {
     </section>
 
     <section class="bench-panel" aria-labelledby="bench-start-title">
-      <h3 id="bench-start-title">Copy-ready 0.7.4 CLI + MCP quickstart</h3>
-      <p class="bench-note">Pin <code>@monkeytestai/monkeytester@0.7.4</code>. OpenRouter flags match the scored runs: <code>--provider openai_compatible --base-url https://openrouter.ai/api/v1 --model anthropic/claude-haiku-5.5</code>.</p>
+      <h3 id="bench-start-title">Copy-ready 0.7.6 CLI + MCP quickstart</h3>
+      <p class="bench-note">Pin <code>@monkeytestai/monkeytester@0.7.6</code>. OpenRouter flags match the scored runs: <code>--provider openai_compatible --base-url https://openrouter.ai/api/v1 --model anthropic/claude-haiku-5.5</code>.</p>
       <div class="bench-copygrid">
         <article>
           <div class="bench-copyhead">
