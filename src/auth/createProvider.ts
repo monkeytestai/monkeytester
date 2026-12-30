@@ -201,6 +201,7 @@ function buildProvider(copied: CopiedInput): AuthProvider {
         ...(egressProxy !== undefined ? { egressProxy } : {}),
         ...(allowHostedAuthWithoutProxy !== undefined ? { allowHostedAuthWithoutProxy } : {}),
         ...(loginUrl ? { loginUrl } : {}),
+        ...(!postLoginUrl && !postLoginSelector ? { genericProof: true } : {}),
       });
       if (abort.signal.aborted || released) {
         return fail('not_authorized', false, 'Our test couldn\'t complete the run because sign-in was cancelled. The session was not kept. This is not a verified run.');

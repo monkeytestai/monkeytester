@@ -21,6 +21,12 @@ import { locateActionTarget } from './locate.js';
 import { inspectUiDefects, snapshotFeedback, snapshotLoading } from './uiDefects.js';
 import { blockSensitiveClick, isGuardBlockPageText, sensitiveKindFromText } from './sensitive.js';
 import { judgeStateDelta, type StateJudgeFinding } from '../outcome/stateJudge.js';
+import {
+  refreshStaleNoResultsObservation,
+  refreshStaleNoResultsState,
+  settleEmptySearchResults,
+  stepLooksLikeSearch,
+} from './searchSettle.js';
 import { isThirdPartyClientNoise } from '../checks/party.js';
 import { openFencedContext } from '../auth/browser.js';
 import { installDialogPolicy, installSubmissionGuards } from './sensitive.js';
@@ -296,6 +302,7 @@ async function explorePage(
 
     for (let turn = 1; turn <= budget.turnsPerPage; turn++) {
       if (opts.signal?.aborted || Date.now() >= deadline) break;
+      before = await refreshStaleNoResultsState(page, before);
       const action = await decideExploratoryAction(
         opts.llm,
         before,
@@ -320,6 +327,9 @@ async function explorePage(
       await settleSPA(page);
       await Promise.all(pendingBodies.splice(0)).catch(() => {});
       await settleExploratoryUrl(page, outcome.observation);
+      if (stepLooksLikeSearch(`${describeAction(action)} ${action.target || ''} ${action.value || ''} ${action.rationale || ''}`)) {
+        await settleEmptySearchResults(page);
+      }
       const pageUrl = readLiveUrl(page, pageInfo.url);
       const stepGuards = guardBlocks.slice(guardBefore);
       const relevantNetwork = networkErrors.filter(line => {
@@ -332,7 +342,8 @@ async function explorePage(
         await settleSPA(page);
         await page.waitForLoadState('domcontentloaded', { timeout: 1_500 }).catch(() => {});
       }
-      const after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
+      let after = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
+      after = await refreshStaleNoResultsState(page, after);
       after.url = readLiveUrl(page, after.url || pageUrl);
       if (action.tool === 'back') {
         const settled = await observePage(page, { consoleErrors: [...consoleErrors], networkErrors: [...relevantNetwork] });
@@ -358,7 +369,7 @@ async function explorePage(
           actions: [
             ...history.filter(line => !/\bskipped\b/i.test(line)),
             `${describeAction(action)} ${outcome.status}`,
-            outcome.observation,
+            refreshStaleNoResultsObservation(outcome.observation, after.visibleText),
           ],
           deterministicErrors: [
             ...(defect ? [defect.error, defect.observation] : []),
@@ -379,8 +390,9 @@ async function explorePage(
       const status = outcome.status === 'skipped' || guarded
         ? 'skipped' as const
         : outcome.status === 'failed' || defect || findings.length > 0 ? 'failed' as const : outcome.status;
+      const settledObservation = refreshStaleNoResultsObservation(outcome.observation, after.visibleText);
       const observation = [
-        outcome.observation,
+        settledObservation,
         defect?.observation,
         findings[0] && !guarded ? `${findings[0].title}: ${findings[0].observed}` : '',
         guarded && guardCaused ? 'A mutating request was blocked by the read-only guard. The outcome is inconclusive (request_blocked).' : '',

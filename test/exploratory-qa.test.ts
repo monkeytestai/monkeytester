@@ -234,7 +234,7 @@ describe('before/after state judge FP discipline', () => {
     const reload = deterministicStateFindings({
       before: state({ visibleText: 'monkeytester persistence probe' }),
       after: state({ visibleText: 'Welcome back' }),
-      actions: ['Reload the page'],
+      actions: ['Click "Save" passed', 'Reload the page'],
     });
     expect(reload.some(item => item.category === 'interaction')).toBe(true);
 

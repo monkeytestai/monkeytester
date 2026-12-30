@@ -690,11 +690,14 @@ Form login, instead of the headed browser:
   monkeytest run <url> --username-env MONKEYTEST_USERNAME --password-env MONKEYTEST_PASSWORD
   monkeytest run <url> --username-env MONKEYTEST_USERNAME --password-stdin
 
-Those are variable names, not secret values. Form and manual sign-in also need
---post-login-url or --post-login-selector. Without that proof the run is
-could_not_test, not a pass. A rerun does not reuse the session unless you pass
---use-session or a new password reference. An expired session is expired. It
-is not a verified run.`,
+Those are variable names, not secret values. Form login with --username-env
+and --password-env can omit --post-login-url and --post-login-selector: success
+is then the password field gone, the login URL left or a session cookie or
+auth storage entry set, and no login error. Those flags remain optional
+stricter overrides. Manual sign-in and --use-session still need a post-login
+URL or selector. A failed login is could_not_test / auth_rejected, not a pass.
+A rerun does not reuse the session unless you pass --use-session or a new
+password reference. An expired session is expired. It is not a verified run.`,
   };
   console.log(text[cmd] || `No help for "${cmd}". Try \`monkeytest help\`.`);
 

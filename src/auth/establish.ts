@@ -13,7 +13,7 @@ import type {
 } from './contract.js';
 import { blockUnroutableEgress } from './browser.js';
 import { launchFencedBrowser } from './egress.js';
-import { genericLoginProved, loginProved, passwordFieldVisible } from './proof.js';
+import { genericLoginProved, loginProved, passwordFieldVisible, readAuthStorageEntries } from './proof.js';
 import { emptyFenceState, installLoginFence, type FenceState } from './fence.js';
 import { acceptSessionMaterial, assertSessionBound, policyFrom, resolveLoginUrl, sameSiteUrl } from './origins.js';
 import { assertPublicSafe, credentialStorageNeedles, redactError, storageContainsSecret } from './redact.js';
@@ -192,6 +192,7 @@ export async function establishFormAuth(input: {
       located.loginPath = safePath(page);
       const loginPageUrl = page.url();
       const cookiesBefore = (await context.cookies().catch(() => [])).map(cookie => `${cookie.name}=${cookie.value}`);
+      const storageBefore = await readAuthStorageEntries(page);
       if (!(await formPostsToPolicy(page, policy))) {
         return failForm('origin_rejected', false, 'Our test couldn\'t complete the run because the sign-in form posts off the authorized origin. The password was not typed. This is not a verified run.');
       }
@@ -218,7 +219,7 @@ export async function establishFormAuth(input: {
       if (fence.originRejected || after === 'off') return failForm('origin_rejected', false, undefined, fence);
       if (after === 'mfa') return failForm('mfa_required', false);
       const proved = input.genericProof && !input.postLoginUrl && !input.postLoginSelector
-        ? await genericLoginProved(page, policy, loginPageUrl, cookiesBefore)
+        ? await genericLoginProved(page, policy, loginPageUrl, cookiesBefore, storageBefore)
         : await loginProved(page, policy, input.postLoginUrl, input.postLoginSelector);
       if (after === 'login' && !proved) {
         const errored = await loginErrorText(page);

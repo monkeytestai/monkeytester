@@ -43,6 +43,11 @@ import {
   type ObservedRequest,
   type SampledAnchor,
 } from './http.js';
+import {
+  DOCUMENT_PROBE_TIMEOUT_MS,
+  findBrokenVisibleImages,
+  isDocumentAssetUrl,
+} from './assets.js';
 import { axeBugSeverity, readMissingLoginAutocomplete, runAxe } from './axe.js';
 import { judgeMeta, readMetaInPage } from './meta.js';
 import { judgeMobile, MOBILE_VIEWPORT, readMobileInPage } from './mobile.js';
@@ -498,7 +503,8 @@ async function judgeHttpStep(
     ...collected.requests.filter(item => isReportableRequest(item, url)),
   ]);
   const broken = await probeLinks(page, url, linkBudget);
-  if (requests.length === 0 && broken.length === 0) {
+  const images = captureDisabled(page) ? [] : await findBrokenVisibleImages(page, url, collected.requests);
+  if (requests.length === 0 && broken.length === 0 && images.length === 0) {
     return passed('Same-site requests and sampled links responded.');
   }
   const lines = [
@@ -508,11 +514,24 @@ async function judgeHttpStep(
     ...broken.slice(0, 4).map(link => link.status
       ? `Link ${link.url} returned HTTP ${link.status}.`
       : `Link ${link.url} failed.`),
+    ...images.slice(0, 4).map(image => image.status
+      ? `Image ${image.src} returned HTTP ${image.status}.`
+      : `Image ${image.src} failed to load.`),
   ];
-  const lead = requests[0] ?? broken[0];
+  const lead = requests[0] ?? broken[0] ?? (images[0] ? { url: images[0].src, status: images[0].status } : undefined);
   const code = lead?.status;
   const error = code ? `http-${code}` : 'request-failed';
-  const network = [...requestEvidence(requests), ...linkEvidence(broken)];
+  const network = [
+    ...requestEvidence(requests),
+    ...linkEvidence(broken),
+    ...images.slice(0, 8).map(image => ({
+      url: image.src,
+      method: 'GET',
+      ...(image.status ? { status: image.status } : {}),
+      ...(image.failureText ? { failureText: image.failureText } : {}),
+      resourceType: 'image',
+    })),
+  ];
   const severity = sitemapDocumentSeverity(requests, broken, sitemapOnlyUrls);
   return failed(lines.join(' '), error, {
     networkFailures: network,
@@ -551,10 +570,10 @@ async function probeLinks(
   }).catch(() => [] as SampledAnchor[]);
   const split = splitSampledLinks(anchors, pageUrl);
   const links = linksToProbe(anchors, pageUrl, budget.remaining);
-  const pagination = new Set(split.pagination);
+  const reserved = new Set([...split.pagination, ...split.documents]);
   const broken: { url: string; status?: number; failureText?: string }[] = [];
   for (const link of links) {
-    if (!pagination.has(link)) {
+    if (!reserved.has(link)) {
       if (budget.remaining <= 0) continue;
       budget.remaining -= 1;
     }
@@ -571,7 +590,9 @@ async function probeLinks(
         }
         if (linkUrl.origin !== current.origin) continue;
       }
-      const response = await probeLink(page, link, signedIn);
+      const response = isDocumentAssetUrl(link)
+        ? await probeDocument(page, link)
+        : await probeLink(page, link, signedIn);
       if (!response) continue;
       if (signedIn && response.status() >= 300 && response.status() < 400) continue;
       if (isBrokenStatus(response.status())) broken.push({ url: link, status: response.status() });
@@ -582,6 +603,32 @@ async function probeLinks(
     }
   }
   return broken;
+}
+
+async function probeDocument(
+  page: Page,
+  link: string,
+): Promise<APIResponse | undefined> {
+  try {
+    const head = await page.request.head(link, {
+      timeout: DOCUMENT_PROBE_TIMEOUT_MS,
+      failOnStatusCode: false,
+      maxRedirects: 2,
+    });
+    if (head.status() !== 405 && head.status() !== 501) return head;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/ERR_ABORTED|ERR_BLOCKED_BY_CLIENT/i.test(message)) return undefined;
+  }
+  try {
+    return await page.request.get(link, {
+      timeout: DOCUMENT_PROBE_TIMEOUT_MS,
+      failOnStatusCode: false,
+      maxRedirects: 2,
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 async function probeLink(
