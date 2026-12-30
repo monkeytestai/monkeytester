@@ -37,7 +37,7 @@ monkeytest run https://app.example.com \
 
 `--password-env` is the name of an environment variable, not the password. The same is true of `--username-env`. `--password-stdin` reads a hidden prompt, or one line from a pipe when there is no terminal. There is no flag that puts the password on the command line.
 
-Form and manual sign-in also need `--post-login-url` or `--post-login-selector`. That check has to be visible on the target after a real sign-in. Without it the result is `could_not_test`, not a pass. An empty session, an expired session, a second factor, or a redirect off the named origin is `could_not_test` as well.
+Form login with `--username-env` / `--password-env` (or `hosted_credentials`) auto-detects login success when `--post-login-url` and `--post-login-selector` are omitted. Success is then the password field gone, the login URL left or a session cookie or auth storage entry set, and no login error. Those flags remain optional stricter overrides. A failed login still fails closed as `could_not_test` / `auth_rejected`, not a pass. Manual sign-in and a saved session still need `--post-login-url` or `--post-login-selector`. An empty session, an expired session, a second factor, or a redirect off the named origin is `could_not_test` as well.
 
 Environment variables are visible to the shell, to CI logs, and to other users who can read the process table. They are not a hidden channel. Command examples use names such as `MONKEYTEST_PASSWORD`. They do not contain a real password.
 
