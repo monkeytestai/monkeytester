@@ -86,6 +86,7 @@ import {
 import { decideAuthGated, screenFingerprint } from './screens.js';
 import { signedInPageRecord } from './signedInPage.js';
 import { applicationContextBlock, contextMatchScore } from '../context.js';
+import { activateFlutterSemantics } from '../browser/flutterSemantics.js';
 
 export interface ExploreOptions {
   /** Hard cap on how many pages the explorer visits. Default 8. */
@@ -297,6 +298,9 @@ async function exploreScoped(
         // The URL is read after that, so a client-side redirect to /signin
         // is the page we store.
         await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
+        // Flutter Web paints to canvas until accessibility is enabled. Activate
+        // before the text wait so crawl snapshots can see semantics nodes.
+        await activateFlutterSemantics(page);
         await page.waitForFunction(
           () => (document.body?.innerText || '').replace(/\s+/g, '').length > 30,
           undefined,
@@ -308,6 +312,7 @@ async function exploreScoped(
         // when none is in the DOM yet. Anonymous pages are unchanged.
         if (signedIn) await waitForInteractive(page, 4_000);
         await waitForSettledLocation(page);
+        await activateFlutterSemantics(page);
         const url = crawledPageUrl(requestedUrl, page.url(), startUrl);
         const identity = signedIn ? signedInPageUrl(url) : url;
         rememberVisited(visited, identity);
@@ -649,11 +654,11 @@ async function readDiscoveryText(
 
 /** Signed-in pages can hydrate after the first text paint. Anonymous crawls do not use this. */
 async function waitForInteractive(page: Page, timeoutMs: number): Promise<void> {
-  const selector = 'a[href], button, [role="button"], input:not([type="hidden"]), textarea, select, [role="link"]';
+  const selector = 'a[href], button, [role="button"], [role="textbox"], input:not([type="hidden"]), textarea, select, [role="link"]';
   const present = await page.locator(selector).count().catch(() => 0);
   if (present > 0) return;
   await page.waitForFunction(() => {
-    return document.querySelectorAll('a[href], button, [role="button"], input:not([type="hidden"]), textarea, select, [role="link"]').length > 0;
+    return document.querySelectorAll('a[href], button, [role="button"], [role="textbox"], input:not([type="hidden"]), textarea, select, [role="link"]').length > 0;
   }, undefined, { timeout: timeoutMs }).catch(() => {});
 }
 
@@ -694,12 +699,29 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
       return (el.textContent || '').trim().replace(/\s+/g, ' ');
     }
 
-    const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
+    function all(selector: string): Element[] {
+      const seen = new Set<Element>();
+      const out: Element[] = [];
+      const add = (nodes: ArrayLike<Element>) => {
+        for (const node of Array.from(nodes)) {
+          if (seen.has(node)) continue;
+          seen.add(node);
+          out.push(node);
+        }
+      };
+      add(document.querySelectorAll(selector));
+      for (const host of Array.from(document.querySelectorAll('flutter-view, flt-glass-pane, flt-semantics-host'))) {
+        if (host.shadowRoot) add(host.shadowRoot.querySelectorAll(selector));
+      }
+      return out;
+    }
+
+    const headings = all('h1, h2, h3, flt-semantics[role="heading"], [role="heading"]')
       .map(txt)
       .filter(Boolean)
       .slice(0, 20);
 
-    const landmarks = Array.from(document.querySelectorAll('main, nav, header, footer, [role="main"], [role="navigation"], [role="banner"], [role="contentinfo"], [role="search"]'))
+    const landmarks = all('main, nav, header, footer, [role="main"], [role="navigation"], [role="banner"], [role="contentinfo"], [role="search"]')
       .map(el => (el.getAttribute('role') || el.tagName.toLowerCase()).toLowerCase())
       .filter((value, index, all) => value && all.indexOf(value) === index)
       .slice(0, 8);
@@ -721,12 +743,12 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
     }
 
     const anchors = [
-      ...Array.from(document.querySelectorAll('a[href]')).map(a => ({
+      ...all('a[href]').map(a => ({
         url: (a as HTMLAnchorElement).href,
         text: txt(a).slice(0, 80),
         visible: isShown(a),
       })),
-      ...Array.from(document.querySelectorAll('[role="link"], [data-href]')).map(el => ({
+      ...all('[role="link"], [data-href]').map(el => ({
         url: absolute(el.getAttribute('href') || el.getAttribute('data-href') || ''),
         text: txt(el).slice(0, 80),
         visible: isShown(el),
@@ -830,7 +852,10 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
       if (existing) return existing;
       const control = el as HTMLInputElement;
       const tag = el.tagName.toLowerCase();
-      const type = (tag === 'input' ? (control.type || 'text') : tag).toLowerCase();
+      const hinted = `${control.getAttribute('aria-label') || ''} ${txt(el)}`;
+      const type = (tag === 'input'
+        ? (control.type || 'text')
+        : (el.getAttribute('role') === 'textbox' && /password|passwd/i.test(hinted) ? 'password' : (el.getAttribute('role') === 'textbox' ? 'text' : tag))).toLowerCase();
       const name = control.name || '';
       const placeholder = control.placeholder || '';
       const label = fieldLabel(el);
@@ -863,7 +888,7 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
       return type === 'hidden' || type === 'submit' || type === 'button' || type === 'image' || type === 'reset';
     }
 
-    const pageInputs = Array.from(document.querySelectorAll('input, textarea, select')).flatMap(el => {
+    const pageInputs = all('input, textarea, select, [role="textbox"]:not(input)').flatMap(el => {
       if (isSkippableControl(el)) return [];
       const describedControl = describeControl(el);
       if (!describedControl.token) return [];
@@ -881,9 +906,9 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
       }];
     }).slice(0, 25);
 
-    const forms = Array.from(document.querySelectorAll('form')).slice(0, 10).map(f => {
+    const forms = all('form').slice(0, 10).map(f => {
       const form = f as HTMLFormElement;
-      const controls = Array.from(form.querySelectorAll('input, textarea, select')).flatMap(el => {
+      const controls = Array.from(form.querySelectorAll('input, textarea, select, [role="textbox"]:not(input)')).flatMap(el => {
         if (isSkippableControl(el)) return [];
         const describedControl = describeControl(el);
         if (!describedControl.token) return [];
@@ -937,7 +962,7 @@ async function scrapePageSkeleton(page: Page): Promise<PageSkeleton> {
       return ((el as HTMLInputElement).value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     }
 
-    const buttonControls = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]'))
+    const buttonControls = all('button, [role="button"], input[type="submit"], input[type="button"]')
       .filter(isShown)
       .map(b => {
         const label = buttonLabel(b);
