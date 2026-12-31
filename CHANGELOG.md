@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.8] — 2026-12-31
+
+Stable 0.7.8. Includes Flutter Web semantics activation and canvas-app login diagnostics in PR #66.
+
+### Added
+- `activateFlutterSemantics(page)` helper to detect and activate `flt-semantics-placeholder` (in light DOM or `flt-glass-pane` shadow root) during login discovery, crawl scrapes, and exploration snapshots so Flutter Web CanvasKit apps mount their `<flt-semantics>` tree for Playwright interaction (#66).
+
+### Changed
+- Canvas-rendered pages (`<canvas>` / `<flutter-view>`) that still expose no HTML login inputs after semantics activation now include a clearer canvas-app diagnostic while continuing to fail closed as `could_not_test` / `auth_fields_not_found` (#66).
+- `server.json` (MCP Registry metadata) now points at `@monkeytestai/monkeytester@0.7.8`.
+
 ## [0.7.7] — 2026-12-31
 
 Stable 0.7.7. Includes the signed-in auth-guard and outcome fixes in PR #65.
