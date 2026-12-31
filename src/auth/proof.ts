@@ -113,15 +113,21 @@ export async function loginProved(
 }
 
 export async function passwordFieldVisible(page: Page): Promise<boolean> {
-  const fields = page.locator('input[type="password"]');
+  const fields = page.locator('input[type="password"], [role="textbox"]');
   const count = await fields.count().catch(() => 0);
   for (let i = 0; i < count; i++) {
     const field = fields.nth(i);
     const shown = await field.evaluate(el => {
       const node = el as HTMLElement;
       if (node.closest('[aria-hidden="true"]') || node.getAttribute('aria-hidden') === 'true') return false;
+      const type = (node.getAttribute('type') || '').toLowerCase();
+      const passwordInput = node.tagName === 'INPUT' && type === 'password';
+      const passwordTextbox = node.getAttribute('role') === 'textbox'
+        && /password|passwd/i.test(`${node.getAttribute('aria-label') || ''} ${node.getAttribute('placeholder') || ''} ${node.textContent || ''}`);
+      if (!passwordInput && !passwordTextbox) return false;
+      const flutterEdit = Boolean(node.closest('flt-text-editing-host'));
       const style = getComputedStyle(node);
-      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+      if (style.display === 'none' || style.visibility === 'hidden' || (!flutterEdit && Number(style.opacity) === 0)) return false;
       const box = node.getBoundingClientRect();
       if (box.width <= 0 || box.height <= 0) return false;
       if (box.right < 0 || box.bottom < 0 || box.left < -40 || box.top < -40) return false;

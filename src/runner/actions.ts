@@ -4,6 +4,7 @@
  */
 
 import type { Locator, Page } from 'playwright';
+import { activateFlutterSemantics } from '../browser/flutterSemantics.js';
 import { z } from 'zod';
 import { clipText, coerceEnum, coerceToString, unwrapModelObject } from '../llm/coerce.js';
 import type { LLM } from '../llm/index.js';
@@ -1309,15 +1310,17 @@ async function waitForClickEffect(page: Page, beforeUrl: string, destination: st
 }
 
 export async function settleSPA(page: Page): Promise<void> {
+  await activateFlutterSemantics(page).catch(() => {});
   const ready = await page.evaluate(() => {
     const text = (document.body?.innerText || '').replace(/\s+/g, '');
-    return text.length > 20 || Boolean(document.querySelector('form, button, a, input, [role="button"]'));
+    return text.length > 20 || Boolean(document.querySelector('form, button, a, input, [role="button"], [role="textbox"]'));
   }).catch(() => true);
   if (ready) return;
   await page.waitForLoadState('networkidle', { timeout: 400 }).catch(() => {});
+  await activateFlutterSemantics(page).catch(() => {});
   await page.waitForFunction(
     () => (document.body?.innerText || '').replace(/\s+/g, '').length > 20
-      || Boolean(document.querySelector('form, button, [role="button"]')),
+      || Boolean(document.querySelector('form, button, [role="button"], [role="textbox"]')),
     undefined,
     { timeout: 800 },
   ).catch(() => {});

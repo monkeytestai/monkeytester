@@ -379,7 +379,7 @@ function typeEquals(control: SnapControl, implied: string): boolean {
 }
 
 function isField(control: SnapControl): boolean {
-  return control.tag === 'input' || control.tag === 'textarea' || control.tag === 'select';
+  return control.tag === 'input' || control.tag === 'textarea' || control.tag === 'select' || control.role === 'textbox';
 }
 
 function tokens(value: string): string[] {
@@ -618,10 +618,10 @@ function snapshotControls(): SnapControl[] {
 
   const controls: SnapControl[] = [];
   let ref = 0;
-  const nodes = Array.from(document.querySelectorAll('input, textarea, select, button, a[href], [role="button"]'));
+  const nodes = Array.from(document.querySelectorAll('input, textarea, select, button, a[href], [role="button"], [role="textbox"]'));
   for (const el of nodes) {
     const tag = el.tagName.toLowerCase();
-    const type = (tag === 'input' ? ((el as HTMLInputElement).type || 'text') : tag).toLowerCase();
+    const type = (tag === 'input' ? ((el as HTMLInputElement).type || 'text') : (el.getAttribute('role') === 'textbox' ? 'text' : tag)).toLowerCase();
     if (type === 'hidden') continue;
     ref += 1;
     const ctx = context(el);

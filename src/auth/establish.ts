@@ -11,6 +11,7 @@ import type {
   AuthFieldDescriptor, AuthLoginPathSource, AuthOriginPolicy, AuthPublicMetadata, AuthRejectContext, AuthRejectReason,
   AuthSecretProvider, AuthStorageState, RuntimeAuthProvider,
 } from './contract.js';
+import { activateFlutterSemantics, CANVAS_LOGIN_DETAIL, pageLooksCanvasRendered } from '../browser/flutterSemantics.js';
 import { blockUnroutableEgress } from './browser.js';
 import { launchFencedBrowser } from './egress.js';
 import { genericLoginProved, loginProved, passwordFieldVisible, readAuthStorageEntries } from './proof.js';
@@ -20,7 +21,10 @@ import {
   advanceUsernameStep,
   clickLoginTrigger,
   controlShown,
+  fillLoginControl,
   hasLoginSurface,
+  isPasswordControl,
+  loginControlHasValue,
   switchSignupToSignin,
   usernameAlreadyPresent,
   visiblePasswordCount,
@@ -182,6 +186,7 @@ export async function establishFormAuth(input: {
         located.loginPath = safePath(page);
         if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
         if (fence.originRejected || !(await onPolicy(page, policy))) return failForm('origin_rejected', false, undefined, fence);
+        await activateFlutterSemantics(page);
         return undefined;
       };
       const opened = await openDocument(startUrl);
@@ -248,6 +253,7 @@ export async function establishFormAuth(input: {
           if (fence.credentialLeak) return failForm('credential_leak', false, undefined, fence);
           if (fence.originRejected || !(await onPolicy(page, policy))) return failForm('origin_rejected', false, undefined, fence);
           if (status !== 200) continue;
+          await activateFlutterSemantics(page);
           before = await maybeSwitchSignup();
           if (before === 'login') {
             located.loginPathSource = 'followed-link';
@@ -258,7 +264,9 @@ export async function establishFormAuth(input: {
       if (before === 'off') return failForm('origin_rejected', false);
       if (before === 'mfa' || before === 'sso') return failForm('mfa_required', false);
       if (before !== 'login') {
-        return failForm('fields_not_found', false, undefined, undefined, {
+        await activateFlutterSemantics(page);
+        const canvas = await pageLooksCanvasRendered(page);
+        return failForm('fields_not_found', false, canvas ? CANVAS_LOGIN_DETAIL : undefined, undefined, {
           rejectReason: 'password_field_not_found',
           rejectContext: await rejectContext(page),
         });
@@ -631,7 +639,7 @@ async function loginCandidates(frame: Frame): Promise<LoginCandidate[]> {
       let node = el.parentElement;
       let depth = 0;
       while (node && node !== document.body && depth < 6) {
-        if (node.querySelector('input[type="password"]')) {
+        if (node.querySelector('input[type="password"], [role="textbox"]')) {
           container = node.id ? `id:${node.id}` : `tag:${node.tagName.toLowerCase()}:${depth}`;
           break;
         }
@@ -642,12 +650,13 @@ async function loginCandidates(frame: Frame): Promise<LoginCandidate[]> {
     const labelEl = input.labels && input.labels.length ? input.labels[0] : el.closest('label');
     const box = el.getBoundingClientRect();
     const style = getComputedStyle(el);
+    const flutterEdit = Boolean(el.closest('flt-text-editing-host'));
     const hidden = Boolean(el.closest('[aria-hidden="true"]'))
       || el.getAttribute('aria-hidden') === 'true'
       || style.display === 'none'
       || style.visibility === 'hidden'
       || style.visibility === 'collapse'
-      || Number(style.opacity) === 0
+      || (!flutterEdit && Number(style.opacity) === 0)
       || box.width <= 0
       || box.height <= 0
       || box.right < 0
@@ -657,7 +666,7 @@ async function loginCandidates(frame: Frame): Promise<LoginCandidate[]> {
     return {
       index,
       tag: el.tagName.toLowerCase(),
-      type: (el.getAttribute('type') || (el.tagName === 'BUTTON' ? 'submit' : 'text')).toLowerCase(),
+      type: (el.getAttribute('type') || (el.tagName === 'BUTTON' ? 'submit' : (el.getAttribute('role') === 'textbox' && /password|passwd/i.test(`${el.getAttribute('aria-label') || ''} ${el.textContent || ''}`) ? 'password' : 'text'))).toLowerCase(),
       name: el.getAttribute('name') || '',
       id: el.id || '',
       autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
@@ -689,8 +698,10 @@ function sameContainer(field: LoginCandidate, password: LoginCandidate): boolean
 }
 
 function usernameScore(field: LoginCandidate, password: LoginCandidate, submit?: LoginCandidate): number {
-  if (!field.visible || field.tag !== 'input' || searchControl(field)) return -1;
+  const usernameLike = field.tag === 'input' || field.role === 'textbox';
+  if (!field.visible || !usernameLike || searchControl(field)) return -1;
   if (field.inChrome && !sameContainer(field, password)) return -1;
+  if (isPasswordControl({ ...field, text: field.ariaLabel || field.label || field.placeholder })) return -1;
   if (['hidden', 'password', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'range', 'color'].includes(field.type)) return -1;
   if (!sameContainer(field, password)) return -1;
   let score = 0;
@@ -700,6 +711,7 @@ function usernameScore(field: LoginCandidate, password: LoginCandidate, submit?:
   if (/email/i.test(hints)) score += 30;
   else if (/user|login/i.test(hints)) score += 25;
   else if (/phone|tel/i.test(hints) || field.type === 'tel') score += 20;
+  if (field.role === 'textbox' && /email|user|login/i.test(hints)) score += 15;
   if (field.formIndex >= 0 && field.formIndex === password.formIndex) score += 20;
   if (Math.abs(field.top - password.top) < 240) score += 10;
   if (submit && Math.abs(field.top - submit.top) < 280) score += 6;
@@ -730,7 +742,12 @@ async function fillLogin(
   for (const frame of page.frames()) {
     if (!frameOnPolicy(frame, policy)) continue;
     const fields = await loginCandidates(frame);
-    const passwords = fields.filter(field => field.tag === 'input' && field.type === 'password' && field.visible && field.enabled);
+    const passwordFields = fields.filter(field => field.visible && field.enabled && isPasswordControl({
+      ...field,
+      text: field.ariaLabel || field.label || field.placeholder,
+    }));
+    const passwordInputs = passwordFields.filter(field => field.tag === 'input' && field.type === 'password');
+    const passwords = passwordInputs.length ? passwordInputs : passwordFields;
     if (!passwords.length) continue;
     if (passwords.length > 1) return { ok: false, reason: 'password_field_not_found', field: descriptor(passwords[0]!) };
     const pass = passwords[0]!;
@@ -744,10 +761,12 @@ async function fillLogin(
         || (field.role === 'button' && field.tag !== 'input')
       ));
     const submit = submits.sort((a, b) => Math.abs(a.top - pass.top) - Math.abs(b.top - pass.top))[0];
-    const ranked = fields
+    const rankedAll = fields
       .map(field => ({ field, score: usernameScore(field, pass, submit) }))
       .filter(item => item.score >= MIN_USERNAME_SCORE)
       .sort((a, b) => b.score - a.score);
+    const rankedInputs = rankedAll.filter(item => item.field.tag === 'input');
+    const ranked = rankedInputs.length ? rankedInputs : rankedAll;
     const skipUsername = usernameFilled && (!ranked.length || await usernameAlreadyPresent(page, policy, username));
     if (!skipUsername) {
       if (!ranked.length) return { ok: false, reason: 'username_field_not_found', field: descriptor(pass) };
@@ -761,14 +780,22 @@ async function fillLogin(
       return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
     }
     const controls = frame.locator(LOGIN_CONTROL_SELECTOR);
-    const passLoc = controls.nth(pass.index);
     try {
-      if (!skipUsername) await controls.nth(chosen.index).fill(username, { timeout });
-      await passLoc.fill(password, { timeout });
+      if (!skipUsername && !(await fillLoginControl(frame, chosen.index, username, timeout))) {
+        return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
+      }
+      if (!(await fillLoginControl(frame, pass.index, password, timeout))) {
+        return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
+      }
     } catch {
       return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
     }
-    if ((!skipUsername && !(await valueStuck(controls.nth(chosen.index), username, false))) || !(await valueStuck(passLoc, password, true))) {
+    const usernameStuck = skipUsername
+      || await loginControlHasValue(frame, chosen.index, username)
+      || await valueStuck(controls.nth(chosen.index), username, false);
+    const passwordStuck = await loginControlHasValue(frame, pass.index, password)
+      || await valueStuck(controls.nth(pass.index), password, true);
+    if (!usernameStuck || !passwordStuck) {
       return { ok: false, reason: 'field_not_interactable', field: descriptor(chosen) };
     }
     const startUrl = page.url();
@@ -883,6 +910,7 @@ async function findLoginLink(page: Page, policy: AuthOriginPolicy): Promise<stri
 
 async function classifyPage(page: Page, policy: AuthOriginPolicy, phase: 'before' | 'after'): Promise<'off' | 'mfa' | 'sso' | 'login' | 'in'> {
   if (!(await onPolicy(page, policy))) return 'off';
+  await activateFlutterSemantics(page);
   let otp = 0;
   let passwords = 0;
   let text = '';
@@ -892,10 +920,18 @@ async function classifyPage(page: Page, policy: AuthOriginPolicy, phase: 'before
     catch { continue; }
     if (!sameSiteUrl(frameUrl, policy)) continue;
     otp += await frame.locator('input[autocomplete="one-time-code"], input[name*="otp" i], input[name*="totp" i], input[name*="mfa" i]').count();
-    const fields = frame.locator('input[type="password"]');
+    const fields = frame.locator('input[type="password"], [role="textbox"]');
     const count = await fields.count();
     for (let i = 0; i < count; i++) {
-      if (await controlShown(fields.nth(i))) passwords += 1;
+      const field = fields.nth(i);
+      if (!(await controlShown(field))) continue;
+      const passwordLike = await field.evaluate(el => {
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        if (el.tagName === 'INPUT' && type === 'password') return true;
+        const hint = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('placeholder') || ''} ${el.textContent || ''}`;
+        return el.getAttribute('role') === 'textbox' && /password|passwd/i.test(hint);
+      }).catch(() => false);
+      if (passwordLike) passwords += 1;
     }
     text += `\n${await frame.locator('body').innerText().catch(() => '')}`;
   }
